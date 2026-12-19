@@ -105,7 +105,18 @@ fn classify_gate(name: &str) -> Option<GateKind> {
         ("XNOR", 6),
     ] {
         if let Some(rest) = up.strip_prefix(prefix) {
-            if !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()) {
+            if rest.is_empty() {
+                // Dynamic gate with the default two inputs (`AND`, `OR`, ...).
+                return Some(match kind {
+                    1 => GateKind::Nand(2),
+                    2 => GateKind::And(2),
+                    3 => GateKind::Nor(2),
+                    4 => GateKind::Or(2),
+                    5 => GateKind::Xor(2),
+                    _ => GateKind::Xnor(2),
+                });
+            }
+            if rest.chars().all(|c| c.is_ascii_digit()) {
                 let n: usize = rest.parse().unwrap_or(2).clamp(2, 16);
                 return Some(match kind {
                     1 => GateKind::Nand(n),
@@ -231,7 +242,30 @@ pub fn simulate_digital(sch: &Schematic, opts: &SimOptions) -> Result<DigitalRes
         match &c.kind {
             ElementKind::External { library, name } if library.eq_ignore_ascii_case("DIGITAL") => {
                 let up = name.to_ascii_uppercase();
-                if matches!(up.as_str(), "PROBER" | "PROBEB" | "PROBE" | "VOLT" | "LOGICPROBE") {
+                if up == "VOLT" {
+                    // DIGITAL:Volt is EWB's +Vcc power terminal: a constant
+                    // logic-high source, not a probe.
+                    if let Some(&node) = circuit.pin_node.get(&(c.id, 0)) {
+                        if node != 0 {
+                            touched[node] = true;
+                            drivers[node] = Some(true);
+                        }
+                        inputs.push(DigitalSignal {
+                            element: c.id,
+                            pin: 0,
+                            label: if c.ref_id.is_empty() {
+                                format!("Volt#{}", c.id)
+                            } else {
+                                c.ref_id.clone()
+                            },
+                            kind: SignalKind::Input,
+                            value: true,
+                            node,
+                        });
+                    }
+                    continue;
+                }
+                if matches!(up.as_str(), "PROBER" | "PROBEB" | "PROBE" | "LOGICPROBE") {
                     let node = circuit.pin_node.get(&(c.id, 0)).copied();
                     if let Some(node) = node {
                         if node != 0 {

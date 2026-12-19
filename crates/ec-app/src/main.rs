@@ -314,6 +314,12 @@ struct WordGenUi {
     pattern_pos: Pos2,
     list_scroll: u16,
     list_rows: usize,
+    /// Inline word editing in the WORDS buffer list.
+    inline_addr: Option<u16>,
+    inline_text: String,
+    inline_focus: bool,
+    last_row_click: Option<(u16, f64)>,
+    last_size: Vec2,
     cycle_last: f64,
 }
 
@@ -346,6 +352,11 @@ impl Default for WordGenUi {
             pattern_pos: Pos2::new(-1.0, -1.0),
             list_scroll: 0,
             list_rows: 15,
+            inline_addr: None,
+            inline_text: String::new(),
+            inline_focus: false,
+            last_row_click: None,
+            last_size: Vec2::ZERO,
             cycle_last: 0.0,
         }
     }
@@ -486,6 +497,10 @@ struct LogicAnalyzerUi {
     show_clock_set: bool,
     show_trigger_set: bool,
     scroll_samples: f32,
+    show_scrollbar: bool,
+    chan_scroll: usize,
+    connected: [bool; 16],
+    last_size: Vec2,
 }
 
 impl Default for LogicAnalyzerUi {
@@ -519,6 +534,10 @@ impl Default for LogicAnalyzerUi {
             show_clock_set: false,
             show_trigger_set: false,
             scroll_samples: 0.0,
+            show_scrollbar: true,
+            chan_scroll: 0,
+            connected: [false; 16],
+            last_size: Vec2::ZERO,
         }
     }
 }
@@ -539,6 +558,7 @@ impl LogicAnalyzerUi {
         self.t2 = 0.0;
         self.trigger_pos = None;
         self.scroll_samples = 0.0;
+        self.chan_scroll = 0;
         self.last_clock = false;
     }
 
@@ -625,6 +645,8 @@ struct App {
     wire_color_popup: Option<WireColorPopup>,
     component_props: Option<ComponentProps>,
     help_open: bool,
+    settings_open: bool,
+    gost_style: bool,
     sim: SimPanel,
     wordgen: WordGenUi,
     logic_analyzer: LogicAnalyzerUi,
@@ -726,6 +748,9 @@ impl App {
         if start_blank && app.doc.is_none() {
             app.new_blank();
         }
+        if std::env::var_os("EC_GOST").is_some() {
+            app.gost_style = true;
+        }
         app
     }
 
@@ -756,6 +781,8 @@ impl App {
             wire_color_popup: None,
             component_props: None,
             help_open: false,
+            settings_open: false,
+            gost_style: false,
             sim: SimPanel::default(),
             wordgen: WordGenUi::default(),
             logic_analyzer: LogicAnalyzerUi::default(),
@@ -871,6 +898,10 @@ impl App {
                 if let Some(id) = wg {
                     self.open_wordgen(id);
                 }
+                if std::env::var_os("EC_DEMO_BURST").is_some() && self.wordgen.element.is_some() {
+                    self.logic_analyzer.clear_capture();
+                    self.wordgen_burst();
+                }
                 self.error = None;
             }
             Err(e) => {
@@ -938,6 +969,7 @@ impl App {
             for p in &d.probes {
                 if p.element == id && p.pin < 16 {
                     snap[p.pin as usize] = Some(p.value);
+                    self.logic_analyzer.connected[p.pin as usize] = true;
                 }
             }
         } else {
@@ -1683,9 +1715,8 @@ fn palette_item_label(item: PaletteItem) -> String {
     }
 }
 
-const DIGITAL_LIBRARY_CHIPS: [&str; 15] = [
-    "Not", "And2", "And3", "And4", "Nand2", "Nand3", "Nand4", "Nand5", "Or2", "Or4", "Nor2",
-    "Xor2", "ProbeR", "ProbeB", "Volt",
+const DIGITAL_LIBRARY_CHIPS: [&str; 10] = [
+    "Not", "AND", "NAND", "OR", "NOR", "XOR", "XNOR", "ProbeR", "ProbeB", "Volt",
 ];
 
 fn fmt_bytes(n: usize) -> String {
@@ -1786,6 +1817,35 @@ fn hit_pin_at(sch: &Schematic, w: Vec2, tol: f32) -> Option<(Endpoint, Vec2)> {
         }
     }
     best.map(|(ep, p, _)| (ep, p))
+}
+
+
+/// If `w` is over a dynamic DIGITAL gate body, returns
+/// `(element, new input pin, world position of that new input)`.
+fn gate_expand_target(sch: &Schematic, w: Vec2) -> Option<(usize, u32, Vec2)> {
+    for c in &sch.components {
+        let Some(n) = Schematic::gate_input_count(c) else {
+            continue;
+        };
+        if n >= 16 {
+            continue;
+        }
+        let (min, max) = symbols::component_bounds(sch, c);
+        if w.x < min.x - 2.0 || w.x > max.x + 2.0 || w.y < min.y - 2.0 || w.y > max.y + 2.0 {
+            continue;
+        }
+        let ElementKind::External { name, .. } = &c.kind else {
+            continue;
+        };
+        let prefix = name.trim_end_matches(|ch: char| ch.is_ascii_digit());
+        let new_name = format!("{}{}", if prefix.is_empty() { name.as_str() } else { prefix }, n + 1);
+        let offs = ec_core::edit::digital_pin_offsets(&new_name)?;
+        let &(_, dx, dy) = offs.iter().find(|(p, _, _)| *p == n)?;
+        let (dx, dy) = ec_core::orientation_transform(c.rotation, dx, dy);
+        let ghost = Vec2::new((c.position.x + dx) as f32, (c.position.y + dy) as f32);
+        return Some((c.id, n, ghost));
+    }
+    None
 }
 
 fn make_ghost(sch: &Schematic, item: PaletteItem, pos: Point, quarter: u32) -> ec_core::Component {
@@ -1894,6 +1954,9 @@ impl App {
                     }
                     if tb_button(ui, "Browser", self.left_open, "Toggle schematic browser (B)").clicked() {
                         do_left = true;
+                    }
+                    if tb_button(ui, "Settings", self.settings_open, "Symbol style: EWB (non-GOST) or GOST").clicked() {
+                        self.settings_open = !self.settings_open;
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if let Some(doc) = &self.doc {
@@ -2044,7 +2107,11 @@ impl App {
                                 ui,
                                 name,
                                 group_color(catalog::PartGroup::Digital),
-                                &format!("DIGITAL:{name} — click to place"),
+                                &if matches!(name, "AND" | "NAND" | "OR" | "NOR" | "XOR" | "XNOR") {
+                                    format!("DIGITAL:{name} — dynamic gate: place, then bring Wire to its body to add inputs")
+                                } else {
+                                    format!("DIGITAL:{name} — click to place")
+                                },
                                 active,
                             );
                             if resp.clicked() {
@@ -2283,6 +2350,7 @@ impl App {
                 status,
                 wire_color_popup,
                 component_props,
+                gost_style,
                 sim: sim_panel,
                 ..
             } = self;
@@ -2503,6 +2571,7 @@ impl App {
                     let mut hovered_comp: Option<usize> = None;
                     let mut hovered_wire: Option<usize> = None;
                     let mut hovered_pin: Option<(Endpoint, Vec2)> = None;
+                    let mut expand_gate: Option<(usize, u32, Vec2)> = None;
                     let mut pointer_world: Option<Vec2> = None;
                     if let Some(p) = pointer {
                         let w = xf.world(p);
@@ -2513,6 +2582,9 @@ impl App {
                         }
                         if *tool == Tool::Wire {
                             hovered_pin = hit_pin_at(sch, w, 10.0 / xf.zoom);
+                            if hovered_pin.is_none() {
+                                expand_gate = gate_expand_target(sch, w);
+                            }
                         }
                     }
 
@@ -2586,6 +2658,35 @@ impl App {
                                             *selection = Some(Selection::Wire(wi));
                                             *wire_start = None;
                                             status_override = Some("Wire added".to_string());
+                                        }
+                                    }
+                                } else if let Some((gid, _, _)) = expand_gate {
+                                    undo_stack.push(sch.clone());
+                                    redo_stack.clear();
+                                    doc.modified = true;
+                                    if let Some(new_pin) = sch.expand_gate_inputs(gid) {
+                                        doc.nets = sch.nets();
+                                        let ep = Endpoint { element: gid, pin: new_pin };
+                                        match *wire_start {
+                                            None => {
+                                                *wire_start = Some(ep);
+                                                status_override = Some(format!(
+                                                    "Added input pin {} to dynamic gate — click the other pin",
+                                                    new_pin
+                                                ));
+                                            }
+                                            Some(start) if start == ep => {
+                                                *wire_start = None;
+                                            }
+                                            Some(start) => {
+                                                let wi = sch.add_wire(start, ep);
+                                                doc.nets = sch.nets();
+                                                *selection = Some(Selection::Wire(wi));
+                                                *wire_start = None;
+                                                status_override = Some(
+                                                    "Wired to new gate input".to_string(),
+                                                );
+                                            }
                                         }
                                     }
                                 } else if wire_start.is_some() {
@@ -2663,6 +2764,7 @@ impl App {
                         zoom: xf.zoom,
                         ink: symbols::INK,
                         signals: &probe_states,
+                        gost: *gost_style,
                     };
 
                     // Components (EWB hides node markers by default).
@@ -2737,11 +2839,26 @@ impl App {
                         );
                         painter.circle_filled(sp, 3.0, symbols::HOVER);
                     }
+                    if let Some((_, _, gw)) = expand_gate {
+                        let sp = xf.w(gw);
+                        painter.circle_stroke(sp, 7.0, Stroke::new(2.2_f32, ACCENT));
+                        painter.line_segment(
+                            [sp - Vec2::new(4.0, 0.0), sp + Vec2::new(4.0, 0.0)],
+                            Stroke::new(2.0_f32, ACCENT),
+                        );
+                        painter.line_segment(
+                            [sp - Vec2::new(0.0, 4.0), sp + Vec2::new(0.0, 4.0)],
+                            Stroke::new(2.0_f32, ACCENT),
+                        );
+                    }
                     if let Some(start_ep) = *wire_start {
                         if let Some(p0) = sch.pin_position(start_ep.element, start_ep.pin) {
                             let s = xf.p(p0);
-                            let e = match (hovered_pin, pointer) {
-                                (Some((_, pw)), _) => xf.w(pw),
+                            let preview_target = hovered_pin
+                                .map(|(_, pw)| pw)
+                                .or_else(|| expand_gate.map(|(_, _, pw)| pw));
+                            let e = match (preview_target, pointer) {
+                                (Some(pw), _) => xf.w(pw),
                                 (None, Some(p)) => p,
                                 _ => s,
                             };
@@ -2848,6 +2965,9 @@ impl App {
 
         // ── save dialog ──
         self.show_save_dialog(ctx);
+
+        // ── settings dialog ──
+        self.show_settings(ctx);
 
         // ── wire color palette ──
         self.show_wire_color_popup(ctx);
@@ -3482,6 +3602,10 @@ impl App {
         let mut pattern_pos = self.wordgen.pattern_pos;
         let mut list_scroll = self.wordgen.list_scroll;
         let mut list_rows = self.wordgen.list_rows.max(1);
+        let mut inline_addr = self.wordgen.inline_addr;
+        let mut inline_text = self.wordgen.inline_text.clone();
+        let mut inline_focus = self.wordgen.inline_focus;
+        let mut last_row_click = self.wordgen.last_row_click;
         let mut action: Option<u8> = None; // 1 step, 2 burst, 4 cycle on, 5 cycle off
         let mut word_edited = false;
         let mut data_changed = false;
@@ -3502,13 +3626,14 @@ impl App {
         }
         let word_of = |a: u16, d: &HashMap<u16, u16>| -> u16 { d.get(&a).copied().unwrap_or(0) };
 
-        egui::Window::new("ewb_wordgen")
+        let mut titlebar_dragged = false;
+        let win_resp = egui::Window::new("ewb_wordgen")
             .title_bar(false)
             .collapsible(false)
             .resizable(true)
             .default_size([WG_DEFAULT_SIZE[0], WG_DEFAULT_SIZE[1]])
             .min_size([WG_MIN_SIZE[0], WG_MIN_SIZE[1]])
-            .fixed_pos(pos)
+            .current_pos(pos)
             .frame(modern_window_frame())
             .show(ctx, |ui| {
                 modern_scope(ui, |ui| {
@@ -3520,6 +3645,7 @@ impl App {
                         &mut open,
                     ) {
                         auto_pos = false;
+                        titlebar_dragged = true;
                     }
                     modern_window_body(ui, |ui| {
                         let avail_w = ui.available_width();
@@ -3678,6 +3804,7 @@ impl App {
                                         },
                                     );
                                     // Buffer rows: word values, unfilled are 0000.
+                                    // Double-click a row to edit its hex word inline.
                                     for i in 0..rows {
                                         let a = (list_scroll as usize + i) as u16;
                                         let row = Rect::from_min_size(
@@ -3690,6 +3817,67 @@ impl App {
                                                 17.0,
                                             ),
                                         );
+                                        if inline_addr == Some(a) {
+                                            p.rect(
+                                                row,
+                                                5.0,
+                                                FIELD_BG,
+                                                Stroke::new(1.2_f32, ACCENT),
+                                                StrokeKind::Inside,
+                                            );
+                                            let er = Rect::from_min_size(
+                                                pos2(row.left() + 5.0, row.top() + 1.0),
+                                                vec2((row.width() - 10.0).max(40.0), row.height() - 2.0),
+                                            );
+                                            let inner = ui
+                                                .scope_builder(
+                                                    egui::UiBuilder::new()
+                                                        .max_rect(er)
+                                                        .layout(Layout::left_to_right(Align::Center)),
+                                                    |ui| {
+                                                        ui.add(
+                                                            egui::TextEdit::singleline(&mut inline_text)
+                                                                .font(FontId::monospace(13.0))
+                                                                .frame(false)
+                                                                .text_color(TEXT)
+                                                                .desired_width(er.width() - 4.0),
+                                                        )
+                                                    },
+                                                )
+                                                .inner;
+                                            if inline_focus {
+                                                inner.request_focus();
+                                                inline_focus = false;
+                                            }
+                                            if inner.changed() {
+                                                inline_text = inline_text
+                                                    .chars()
+                                                    .filter(|c| c.is_ascii_hexdigit())
+                                                    .take(4)
+                                                    .collect::<String>()
+                                                    .to_ascii_uppercase();
+                                                let v = u16::from_str_radix(&inline_text, 16).unwrap_or(0);
+                                                if v == 0 {
+                                                    data.remove(&a);
+                                                } else {
+                                                    data.insert(a, v);
+                                                }
+                                                word_edited = true;
+                                            }
+                                            let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                                            if inner.lost_focus() || enter {
+                                                let v = u16::from_str_radix(&inline_text, 16).unwrap_or(0);
+                                                if v == 0 {
+                                                    data.remove(&a);
+                                                } else {
+                                                    data.insert(a, v);
+                                                }
+                                                inline_addr = None;
+                                                inline_focus = false;
+                                                word_edited = true;
+                                            }
+                                            continue;
+                                        }
                                         let resp = ui
                                             .interact(
                                                 row,
@@ -3697,7 +3885,7 @@ impl App {
                                                 Sense::click(),
                                             )
                                             .on_hover_text(format!(
-                                                "Address {a:04X} — click to edit this word"
+                                                "Address {a:04X} — click to select, double-click to edit the word"
                                             ));
                                         if a == current_addr {
                                             p.rect_filled(row, 5.0, ACCENT_DIM);
@@ -3717,10 +3905,8 @@ impl App {
                                                 StrokeKind::Inside,
                                             );
                                         }
-                                        if resp.hovered() && a != current_addr {
-                                            if a != address_edit {
-                                                p.rect_filled(row, 5.0, BTN_HOVER);
-                                            }
+                                        if resp.hovered() && a != current_addr && a != address_edit {
+                                            p.rect_filled(row, 5.0, BTN_HOVER);
                                         }
                                         p.text(
                                             pos2(row.left() + 10.0, row.center().y),
@@ -3729,9 +3915,24 @@ impl App {
                                             FontId::monospace(13.0),
                                             if a == current_addr { ACCENT } else { TEXT },
                                         );
-                                        if resp.clicked() {
+                                        let now = ui.input(|i| i.time);
+                                        let dbl = resp.double_clicked()
+                                            || (resp.clicked()
+                                                && matches!(
+                                                    last_row_click,
+                                                    Some((pa, t)) if pa == a && (now - t).abs() < 0.45
+                                                ));
+                                        if dbl {
                                             address_edit = a;
                                             edit_text = format!("{a:04X}");
+                                            inline_addr = Some(a);
+                                            inline_text = format!("{:04X}", word_of(a, &data));
+                                            inline_focus = true;
+                                            last_row_click = None;
+                                        } else if resp.clicked() {
+                                            address_edit = a;
+                                            edit_text = format!("{a:04X}");
+                                            last_row_click = Some((a, now));
                                         }
                                     }
                                     });
@@ -4111,6 +4312,20 @@ impl App {
                     });
                 });
             });
+        let mut last_size = self.wordgen.last_size;
+        let pointer_active = ctx.input(|i| i.pointer.any_down() || i.pointer.any_released());
+        if let Some(r) = win_resp {
+            let rect = r.response.rect;
+            let size = rect.size();
+            let size_changed = (size - last_size).length() > 0.5;
+            if auto_pos && pointer_active && size_changed {
+                auto_pos = false;
+            }
+            if !auto_pos && !titlebar_dragged {
+                pos = rect.min;
+            }
+            last_size = size;
+        }
 
         // ── Pattern presets dialog (native modern resizable window) ──
         if pattern_open {
@@ -4261,6 +4476,11 @@ impl App {
         self.wordgen.pattern_pos = pattern_pos;
         self.wordgen.list_scroll = list_scroll;
         self.wordgen.list_rows = list_rows;
+        self.wordgen.inline_addr = inline_addr;
+        self.wordgen.inline_text = inline_text;
+        self.wordgen.inline_focus = inline_focus;
+        self.wordgen.last_row_click = last_row_click;
+        self.wordgen.last_size = last_size;
 
         if freq_changed {
             let period_ms = 1000.0 / self.wordgen.freq_hz.max(0.001);
@@ -4356,6 +4576,9 @@ impl App {
         let mut show_clock_set = self.logic_analyzer.show_clock_set;
         let mut show_trigger_set = self.logic_analyzer.show_trigger_set;
         let mut scroll = self.logic_analyzer.scroll_samples;
+        let mut show_scrollbar = self.logic_analyzer.show_scrollbar;
+        let mut chan_scroll = self.logic_analyzer.chan_scroll;
+        let connected = self.logic_analyzer.connected;
 
         if auto_pos {
             let screen = ctx.input(|i| i.screen_rect());
@@ -4367,13 +4590,20 @@ impl App {
             );
         }
 
-        egui::Window::new("ewb_logic_analyzer")
+        let mut titlebar_dragged = false;
+        let win_resp = egui::Window::new("ewb_logic_analyzer")
             .title_bar(false)
             .collapsible(false)
             .resizable(true)
-            .default_size([LA_DEFAULT_SIZE[0], LA_DEFAULT_SIZE[1]])
-            .min_size([LA_MIN_SIZE[0], LA_MIN_SIZE[1]])
-            .fixed_pos(pos)
+            .default_size([
+                LA_DEFAULT_SIZE[0],
+                if std::env::var_os("EC_LA_SMALL").is_some() { 478.0 } else { LA_DEFAULT_SIZE[1] },
+            ])
+            .min_size([
+                LA_MIN_SIZE[0],
+                if std::env::var_os("EC_LA_SMALL").is_some() { 460.0 } else { LA_MIN_SIZE[1] },
+            ])
+            .current_pos(pos)
             .frame(modern_window_frame())
             .show(ctx, |ui| {
                 modern_scope(ui, |ui| {
@@ -4385,6 +4615,7 @@ impl App {
                         &mut open,
                     ) {
                         auto_pos = false;
+                        titlebar_dragged = true;
                     }
                     modern_window_body(ui, |ui| {
                         let avail_w = ui.available_width();
@@ -4417,6 +4648,18 @@ impl App {
                                                 .size(10.0)
                                                 .color(MUTED),
                                             );
+                                            ui.add_space(10.0);
+                                            ui.label(
+                                                RichText::new("Scrollbar")
+                                                    .size(10.0)
+                                                    .color(MUTED),
+                                            );
+                                            if ewb_radio(ui, show_scrollbar)
+                                                .on_hover_text("Show/hide the horizontal scrollbar strip")
+                                                .clicked()
+                                            {
+                                                show_scrollbar = !show_scrollbar;
+                                            }
                                         },
                                     );
                                 });
@@ -4440,16 +4683,35 @@ impl App {
                                     pos2(rect.left() + label_w, rect.top() + 6.0),
                                     pos2(rect.right() - 6.0, rect.bottom() - 16.0),
                                 );
-                                let row_h = plot.height() / 16.0;
+                                let any_connected = connected.iter().any(|&v| v);
+                                let base_row_h = plot.height() / 16.0;
+                                // In a strongly compressed window only connected channels
+                                // are shown; if even those do not fit, the list scrolls.
+                                let compact = base_row_h < 12.0 && any_connected;
+                                let mut channels: Vec<usize> = if compact {
+                                    (0..16usize).filter(|k| connected[*k]).collect()
+                                } else {
+                                    (0..16usize).collect()
+                                };
+                                if channels.is_empty() {
+                                    channels = (0..16usize).collect();
+                                }
+                                let min_row_h = 12.0_f32;
+                                let visible_count = ((plot.height() / min_row_h).floor() as usize)
+                                    .clamp(1, channels.len());
+                                let max_chan_scroll = channels.len().saturating_sub(visible_count);
+                                chan_scroll = chan_scroll.min(max_chan_scroll);
+                                let row_h = plot.height() / visible_count as f32;
                                 let div_w = plot.width() / 10.0;
                                 // Row backgrounds + channel labels.
-                                for k in 0..16usize {
-                                    let y0 = plot.top() + k as f32 * row_h;
+                                for row in 0..visible_count {
+                                    let k = channels[chan_scroll + row];
+                                    let y0 = plot.top() + row as f32 * row_h;
                                     let band = Rect::from_min_size(
                                         pos2(plot.left(), y0),
                                         vec2(plot.width(), row_h),
                                     );
-                                    if k % 2 == 1 {
+                                    if row % 2 == 1 {
                                         p.rect_filled(band, 0.0, Color32::from_rgb(15, 20, 28));
                                     }
                                     let y = y0 + row_h * 0.5;
@@ -4506,8 +4768,9 @@ impl App {
                                 let x_of = |s: f32| plot.left() + 8.0 + (s - scroll) * px_per_sample;
                                 let clipped = p.with_clip_rect(plot.shrink(0.5));
                                 if n > 0 {
-                                    for k in 0..16usize {
-                                        let row_y = plot.top() + (k as f32 + 0.5) * row_h;
+                                    for row in 0..visible_count {
+                                        let k = channels[chan_scroll + row];
+                                        let row_y = plot.top() + (row as f32 + 0.5) * row_h;
                                         let hi = row_y - row_h * 0.32;
                                         let lo = row_y + row_h * 0.32;
                                         let mut prev: Option<bool> = None;
@@ -4524,14 +4787,8 @@ impl App {
                                                 let y = if val { hi } else { lo };
                                                 clipped.line_segment(
                                                     [
-                                                        pos2(
-                                                            xa.max(plot.left() - 1.0),
-                                                            y,
-                                                        ),
-                                                        pos2(
-                                                            xb.min(plot.right() + 1.0),
-                                                            y,
-                                                        ),
+                                                        pos2(xa.max(plot.left() - 1.0), y),
+                                                        pos2(xb.min(plot.right() + 1.0), y),
                                                     ],
                                                     Stroke::new(1.7_f32, TRACE_CYAN),
                                                 );
@@ -4554,13 +4811,6 @@ impl App {
                                             p.line_segment(
                                                 [pos2(xt, plot.top()), pos2(xt, plot.bottom())],
                                                 Stroke::new(1.3_f32, OK_GREEN),
-                                            );
-                                            p.text(
-                                                pos2(xt + 4.0, plot.top() + 4.0),
-                                                Align2::LEFT_TOP,
-                                                "TRG",
-                                                FontId::monospace(8.5),
-                                                OK_GREEN,
                                             );
                                         }
                                     }
@@ -4615,10 +4865,7 @@ impl App {
                                         [pos2(x2, plot.top()), pos2(x2, plot.bottom())],
                                         Stroke::new(1.5_f32, CURSOR_BLUE),
                                     );
-                                    for (x, col, lbl) in [
-                                        (x1, CURSOR_RED, "T1"),
-                                        (x2, CURSOR_BLUE, "T2"),
-                                    ] {
+                                    for (x, col) in [(x1, CURSOR_RED), (x2, CURSOR_BLUE)] {
                                         p.add(Shape::convex_polygon(
                                             vec![
                                                 pos2(x - 4.5, plot.top() - 9.0),
@@ -4628,38 +4875,64 @@ impl App {
                                             col,
                                             Stroke::NONE,
                                         ));
-                                        let lx = if lbl == "T1" {
-                                            (x + 5.0).min(plot.right() - 18.0)
-                                        } else {
-                                            (x - 20.0).max(plot.left() + 2.0)
-                                        };
-                                        p.text(
-                                            pos2(lx, plot.top() + 4.0),
-                                            Align2::LEFT_TOP,
-                                            lbl,
-                                            FontId::monospace(8.5),
-                                            col,
-                                        );
                                     }
                                 }
-                                // Horizontal scrollbar.
-                                let sb = Rect::from_min_size(
-                                    pos2(plot.left(), rect.bottom() - 10.0),
-                                    vec2(plot.width(), 6.0),
-                                );
-                                p.rect_filled(sb, 3.0, Color32::from_rgb(26, 33, 44));
-                                let sb_resp = ui.interact(
-                                    sb,
-                                    ui.id().with("la_scrollbar"),
-                                    Sense::click_and_drag(),
-                                );
-                                if max_scroll > 0.0 {
+                                // Vertical channel scrollbar when connected channels overflow.
+                                if max_chan_scroll > 0 {
+                                    let vsb = Rect::from_min_size(
+                                        pos2(plot.right() - 5.0, plot.top() + 2.0),
+                                        vec2(4.0, plot.height() - 4.0),
+                                    );
+                                    let vresp = ui.interact(
+                                        vsb,
+                                        ui.id().with("la_chan_scrollbar"),
+                                        Sense::click_and_drag(),
+                                    );
+                                    p.rect_filled(vsb, 2.0, Color32::from_rgb(24, 31, 42));
+                                    let frac = chan_scroll as f32 / max_chan_scroll as f32;
+                                    let th =
+                                        (vsb.height() * visible_count as f32 / channels.len() as f32)
+                                            .clamp(18.0, vsb.height());
+                                    let ty = vsb.top() + frac * (vsb.height() - th);
+                                    let thumb = Rect::from_min_size(
+                                        pos2(vsb.left(), ty),
+                                        vec2(vsb.width(), th),
+                                    );
+                                    p.rect_filled(
+                                        thumb,
+                                        2.0,
+                                        if vresp.hovered() || vresp.dragged() {
+                                            ACCENT
+                                        } else {
+                                            Color32::from_rgb(78, 92, 112)
+                                        },
+                                    );
+                                    if (vresp.clicked() || vresp.dragged()) && vresp.hovered() || vresp.dragged() {
+                                        if let Some(pp) = vresp.interact_pointer_pos() {
+                                            let avail = (vresp.rect.height() - th).max(1.0);
+                                            let f = ((pp.y - vresp.rect.top() - th * 0.5) / avail)
+                                                .clamp(0.0, 1.0);
+                                            chan_scroll =
+                                                (f * max_chan_scroll as f32).round() as usize;
+                                        }
+                                    }
+                                }
+                                // Horizontal scrollbar (only when needed and enabled).
+                                if max_scroll > 0.0 && show_scrollbar {
+                                    let sb = Rect::from_min_size(
+                                        pos2(plot.left(), rect.bottom() - 10.0),
+                                        vec2(plot.width(), 6.0),
+                                    );
+                                    p.rect_filled(sb, 3.0, Color32::from_rgb(26, 33, 44));
+                                    let sb_resp = ui.interact(
+                                        sb,
+                                        ui.id().with("la_scrollbar"),
+                                        Sense::click_and_drag(),
+                                    );
                                     if (sb_resp.clicked() || sb_resp.dragged())
                                         && sb.width() > 1.0
                                     {
                                         if let Some(pp) = sb_resp.interact_pointer_pos() {
-                                            let frac = ((pp.x - sb.left()) / sb.width())
-                                                .clamp(0.0, 1.0);
                                             let thumb_w = (sb.width()
                                                 * (visible / n as f32))
                                                 .clamp(24.0, sb.width());
@@ -4671,7 +4944,6 @@ impl App {
                                             } else {
                                                 0.0
                                             };
-                                            let _ = frac;
                                         }
                                     }
                                     let thumb_w =
@@ -4692,18 +4964,37 @@ impl App {
                                         },
                                     );
                                 }
-                                // Mouse wheel scrolls the captured samples.
+                                // Mouse wheel: over the plot scrolls samples; over the
+                                // channel-label column or with Shift scrolls channels.
                                 if response.hovered() {
-                                    let (sy, sx) = ui.input(|i| {
-                                        (i.smooth_scroll_delta.y, i.smooth_scroll_delta.x)
+                                    let (ptr, sy, sx, shift) = ui.input(|i| {
+                                        (
+                                            i.pointer.hover_pos(),
+                                            i.smooth_scroll_delta.y,
+                                            i.smooth_scroll_delta.x,
+                                            i.modifiers.shift,
+                                        )
                                     });
-                                    if sy.abs() > 0.0 && max_scroll > 0.0 {
-                                        scroll = (scroll - sy * 0.12 / px_per_sample)
-                                            .clamp(0.0, max_scroll);
-                                    }
-                                    if sx.abs() > 0.0 && max_scroll > 0.0 {
-                                        scroll = (scroll + sx * 0.12 / px_per_sample)
-                                            .clamp(0.0, max_scroll);
+                                    let over_labels = ptr
+                                        .map(|p| p.x < plot.left())
+                                        .unwrap_or(false);
+                                    if (over_labels || shift) && max_chan_scroll > 0 && sy.abs() > 0.0
+                                    {
+                                        let step = (((sy.abs() / 40.0).ceil()) as usize).max(1);
+                                        if sy < 0.0 {
+                                            chan_scroll = (chan_scroll + step).min(max_chan_scroll);
+                                        } else {
+                                            chan_scroll = chan_scroll.saturating_sub(step);
+                                        }
+                                    } else {
+                                        if sy.abs() > 0.0 && max_scroll > 0.0 {
+                                            scroll = (scroll - sy * 0.12 / px_per_sample)
+                                                .clamp(0.0, max_scroll);
+                                        }
+                                        if sx.abs() > 0.0 && max_scroll > 0.0 {
+                                            scroll = (scroll + sx * 0.12 / px_per_sample)
+                                                .clamp(0.0, max_scroll);
+                                        }
                                     }
                                 }
                                 });
@@ -4858,6 +5149,21 @@ impl App {
                     });
                 });
             });
+        let mut last_size = self.logic_analyzer.last_size;
+        let pointer_active = ctx.input(|i| i.pointer.any_down() || i.pointer.any_released());
+        if let Some(r) = win_resp {
+            let rect = r.response.rect;
+            let size = rect.size();
+            let size_changed = (size - last_size).length() > 0.5;
+            if auto_pos && pointer_active && size_changed {
+                auto_pos = false;
+            }
+            if !auto_pos && !titlebar_dragged {
+                pos = rect.min;
+            }
+            last_size = size;
+        }
+        self.logic_analyzer.last_size = last_size;
         self.logic_analyzer.open = open;
         self.logic_analyzer.pos = pos;
         self.logic_analyzer.auto_pos = auto_pos;
@@ -4872,6 +5178,8 @@ impl App {
         self.logic_analyzer.show_clock_set = show_clock_set;
         self.logic_analyzer.show_trigger_set = show_trigger_set;
         self.logic_analyzer.scroll_samples = scroll;
+        self.logic_analyzer.show_scrollbar = show_scrollbar;
+        self.logic_analyzer.chan_scroll = chan_scroll;
         match action {
             Some(1) => {
                 self.wordgen.cycle = false;
@@ -5290,6 +5598,77 @@ impl App {
         }
     }
 
+    fn show_settings(&mut self, ctx: &egui::Context) {
+        if !self.settings_open {
+            return;
+        }
+        let mut open = self.settings_open;
+        egui::Window::new("Settings")
+            .id(egui::Id::new("ec_settings"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_size([430.0, 280.0])
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.label(RichText::new("Schematic symbol style").size(13.0).strong().color(TEXT));
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    let ewb_selected = !self.gost_style;
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new("EWB / non-GOST").size(12.5).color(if ewb_selected { ACCENT } else { TEXT }),
+                            )
+                            .fill(if ewb_selected { ACCENT_DIM } else { PANEL_HI })
+                            .stroke(Stroke::new(1.0_f32, if ewb_selected { ACCENT } else { BORDER }))
+                            .corner_radius(7),
+                        )
+                        .clicked()
+                    {
+                        self.gost_style = false;
+                    }
+                    let gost_selected = self.gost_style;
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new("GOST (ГОСТ)").size(12.5).color(if gost_selected { ACCENT } else { TEXT }),
+                            )
+                            .fill(if gost_selected { ACCENT_DIM } else { PANEL_HI })
+                            .stroke(Stroke::new(1.0_f32, if gost_selected { ACCENT } else { BORDER }))
+                            .corner_radius(7),
+                        )
+                        .clicked()
+                    {
+                        self.gost_style = true;
+                    }
+                });
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new(
+                        "EWB / non-GOST — классические символы Electronics Workbench: вентили D-образные/каплевидные, размер зависит от числа входов, резисторы зигзагом, приборы EWB.",
+                    )
+                    .size(11.0)
+                    .color(MUTED),
+                );
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(
+                        "GOST (ГОСТ) — единообразные элементы одинакового размера: логические элементы прямоугольниками с обозначениями & / 1 / =1, резисторы прямоугольником, конденсаторы, катушки, источники и ключи в ГОСТ-начертании.",
+                    )
+                    .size(11.0)
+                    .color(MUTED),
+                );
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new("Стиль применяется ко всем открытым и новым схемам; переключается мгновенно.")
+                        .size(10.5)
+                        .color(MUTED),
+                );
+            });
+        self.settings_open = open;
+    }
+
     fn show_help(&mut self, ctx: &egui::Context) {
         if !self.help_open {
             return;
@@ -5309,8 +5688,10 @@ impl App {
                         "• Select: клик — выбор; перетаскивание компонента — перемещение по сетке 10; перетаскивание сегмента провода — развести/обойти провода (шаг 10); стрелки — сдвиг на 10, R — поворот 90°, Del — удалить.",
                         "• Wire (W): клик по выводу первого компонента, затем по выводу второго.",
                         "• Двойной клик по компоненту в Select — свойства (Reference, номинал, единицы, Model).",
-                        "• Двойной клик по Word Generator или Logic Analyzer открывает современные тёмные приборные окна (перетаскиваются за заголовок, изменяются по размеру за правый нижний угол или края). Word Generator: паттерн из .ewb загружается в список слов, поля Edit/Initial/Final/Frequency редактируются, LED-биты и биты в Binary/ASCII меняют слово по адресу Edit, Pattern... показывает слова диапазона и пресеты (Clear/Up/Down/Shift); Step/Burst/Cycle/Breakpoint реально прогоняют последовательность.",
-                        "• Logic Analyzer: масштаб Clocks per division редактируется (поле и стрелки) и сжимает/растягивает диаграммы; курсоры T1/T2 перетаскиваются мышью и показывают время и слово канала; Clock Set задаёт период/канал, External/Qualifier реально управляют захватом; Trigger Set задаёт шаблон и фронт, Run/Reset/Stop работают.",
+                        "• Двойной клик по Word Generator или Logic Analyzer открывает современные тёмные приборные окна (перетаскиваются за заголовок, изменяются по размеру за правый нижний угол или края). Word Generator: паттерн из .ewb загружается в список слов, двойной клик по строке списка открывает встроенное редактирование слова (ввод 10 → 0010, ABC → 0ABC, Enter/потеря фокуса подтверждают); поля Edit/Initial/Final/Frequency редактируются, LED-биты и биты в Binary/ASCII меняют слово по адресу Edit, Pattern... показывает слова диапазона и пресеты (Clear/Up/Down/Shift); Step/Burst/Cycle/Breakpoint реально прогоняют последовательность.",
+                        "• Logic Analyzer: масштаб Clocks per division редактируется (поле и стрелки) и сжимает/растягивает диаграммы; при сжатии окна показываются только подключённые каналы компактными строками (остальные скрываются, при переполнении — вертикальная прокрутка); курсоры T1/T2 перетаскиваются мышью и показывают время и слово канала; Clock Set задаёт период/канал, External/Qualifier реально управляют захватом; Trigger Set задаёт шаблон и фронт, Run/Reset/Stop работают; переключатель Scrollbar скрывает/показывает синюю горизонтальную полосу прокрутки.",
+                        "• Палитра Digital: Not, AND, NAND, OR, NOR, XOR, XNOR, ProbeR, ProbeB, Volt — по одному динамическому элементу на тип. Наведи Wire на корпус вентиля — появится призрак нового входа; клик добавляет вход (AND → AND3 → AND4…), перенумеровывает выводы и переносит провода. Вентили из импортированных .ewb поворачиваются вместе с выводами.",
+                        "• Settings: стиль символов EWB / non-GOST (классические D-образные вентили, зигзаг-резисторы, приборные иконки) или GOST (ГОСТ: все элементы единого размера — прямоугольные вентили с &/1/=1, резисторы прямоугольником, катушки, ключи и т. д.); переключается мгновенно для всех схем.",
                         "• Выделенный компонент подсвечивается красным контуром (без заливки), как в EWB; на листе скрыты служебные NODE-маркеры. Провода рисуются поверх корпусов и входят прямо в кружки-выводы приборов.",
                         "• Индикаторы ProbeR/ProbeB загораются только когда на входе логическая 1 (в выключенном состоянии — светлый кружок).",
                         "• Двойной клик по проводу — палитра цветов: 10 базовых + Custom (любой цвет); перетаскивание сегмента провода — изменение трассы.",
@@ -6696,6 +7077,17 @@ mod tests {
         }
     }
 
+    fn double_click(ctx: &egui::Context, app: &mut App, pos: Pos2) {
+        frame(ctx, app, vec![Event::PointerMoved(pos)], egui::Modifiers::NONE);
+        for _ in 0..2 {
+            frame(ctx, app, vec![pointer_btn(pos, true)], egui::Modifiers::NONE);
+            frame(ctx, app, vec![pointer_btn(pos, false)], egui::Modifiers::NONE);
+        }
+        for _ in 0..3 {
+            frame_plain(ctx, app);
+        }
+    }
+
     fn xf_of(app: &App) -> Xf {
         let rect = app.canvas_rect.expect("canvas rect captured");
         Xf {
@@ -7263,7 +7655,8 @@ mod tests {
                 }
                 _ => panic!("expected external gate"),
             }
-            assert_eq!(c.pins.as_ref().unwrap().len(), 3);
+            assert!(c.pins.is_none());
+            assert_eq!(c.known_pins().unwrap().len(), 3);
             assert_eq!(sch.component_pins(0).len(), 3);
         }
         // Place a ProbeR and a Word Generator instrument from the palette.
@@ -7466,6 +7859,18 @@ mod tests {
         // Edit the ASCII byte for the same address (low byte 01 -> 0A).
         replace_text(&ctx, &mut app, wg + vec2(230.0, 470.0), "0A", ctrl);
         assert_eq!(app.wordgen.word_at(2), 0x800A, "ASCII field edits the word low byte");
+        // Inline editing in the WORDS buffer list: double-click row address 2,
+        // type "ABC" (without leading zero) and confirm; value becomes 0ABC.
+        double_click(&ctx, &mut app, wg + vec2(70.0, 139.5));
+        frame_plain(&ctx, &mut app);
+        frame_plain(&ctx, &mut app);
+        assert_eq!(app.wordgen.inline_addr, Some(2), "double-click opens inline word editor");
+        frame(&ctx, &mut app, vec![key_ev(egui::Key::A, ctrl)], ctrl);
+        frame(&ctx, &mut app, vec![Event::Text("ABC".into())], ctrl);
+        frame(&ctx, &mut app, vec![key_ev(egui::Key::Enter, egui::Modifiers::NONE)], egui::Modifiers::NONE);
+        frame_plain(&ctx, &mut app);
+        assert_eq!(app.wordgen.word_at(2), 0x0ABC, "short hex input is zero-padded to 4 digits");
+        assert_eq!(app.wordgen.inline_addr, None, "Enter closes the inline editor");
         // In the 1200x800 test viewport the two floating windows overlap; close the
         // Word Generator first so clicks reach the Logic Analyzer underneath.
         app.wordgen.open = false;
@@ -7621,6 +8026,23 @@ mod tests {
             rows0,
             app.wordgen.list_rows
         );
+        // Dragging the left edge must resize the whole window directly, without
+        // fighting auto-position or resizing only the WORDS section.
+        let start = pos2(r1.left() + 2.0, r1.center().y);
+        let end = start - vec2(45.0, 0.0);
+        frame(&ctx, &mut app, vec![Event::PointerMoved(start)], egui::Modifiers::NONE);
+        frame(&ctx, &mut app, vec![pointer_btn(start, true)], egui::Modifiers::NONE);
+        frame(&ctx, &mut app, vec![Event::PointerMoved(start - vec2(20.0, 0.0))], egui::Modifiers::NONE);
+        frame(&ctx, &mut app, vec![Event::PointerMoved(end)], egui::Modifiers::NONE);
+        frame(&ctx, &mut app, vec![pointer_btn(end, false)], egui::Modifiers::NONE);
+        for _ in 0..4 {
+            frame_plain(&ctx, &mut app);
+        }
+        let r2 = ctx.memory(|m| m.area_rect(wg_id)).expect("WordGen rect after left resize");
+        assert!(
+            r2.min.x < r1.min.x - 25.0 && r2.width() > r1.width() + 25.0,
+            "left-edge drag should resize the whole window: before {r1:?} after {r2:?}"
+        );
         // Logic Analyzer resizes too; its waveform plot grows with the window.
         app.wordgen.open = false;
         frame_plain(&ctx, &mut app);
@@ -7641,6 +8063,65 @@ mod tests {
             a1.height() > a0.height() + 25.0 && a1.width() < a0.width() - 25.0,
             "Logic Analyzer should resize: before {a0:?} after {a1:?}"
         );
+    }
+
+    #[test]
+    fn stepdrv_rotation_clock_gost_and_dynamic_gates() {
+        let ctx = test_ctx();
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../EWB512/CIRCUITS/STEPDRV.EWB");
+        if !path.is_file() {
+            return;
+        }
+        let mut app = App::fresh(None);
+        app.load_path(&path);
+        {
+            let sch = &app.doc.as_ref().unwrap().schematic;
+            // Rotated ProbeR (orientation 5) pin must be below the circle anchor.
+            let probe = sch
+                .components
+                .iter()
+                .find(|c| matches!(&c.kind, ElementKind::External { library, name }
+                    if library.eq_ignore_ascii_case("DIGITAL") && name.eq_ignore_ascii_case("ProbeR") && c.rotation == 5))
+                .expect("rotated ProbeR");
+            let p = probe.pin_position(0).unwrap();
+            assert_eq!((p.x, p.y), (probe.position.x, probe.position.y - 20));
+        }
+        for _ in 0..2 {
+            frame_plain(&ctx, &mut app);
+        }
+        // GOST style renders the same schematic without panicking, as does EWB style.
+        app.gost_style = true;
+        frame_plain(&ctx, &mut app);
+        frame_plain(&ctx, &mut app);
+        app.gost_style = false;
+        frame_plain(&ctx, &mut app);
+        // Dynamic palette: one AND gate chip instead of And2/And3/And4/AndN.
+        assert_eq!(DIGITAL_LIBRARY_CHIPS, ["Not", "AND", "NAND", "OR", "NOR", "XOR", "XNOR", "ProbeR", "ProbeB", "Volt"]);
+        // Place an AND gate on a blank project and grow it by feeding a wire to its body.
+        app.new_blank();
+        frame_plain(&ctx, &mut app);
+        let gate = app
+            .doc
+            .as_mut()
+            .unwrap()
+            .schematic
+            .add_external("DIGITAL", "AND", Point::new(100, 100));
+        assert_eq!(Schematic::gate_input_count(&app.doc.as_ref().unwrap().schematic.components[gate]), Some(2));
+        // Programmatic expansion mirrors the Wire hover action.
+        let new_pin = app
+            .doc
+            .as_mut()
+            .unwrap()
+            .schematic
+            .expand_gate_inputs(gate)
+            .unwrap();
+        assert_eq!(new_pin, 2);
+        assert_eq!(
+            Schematic::gate_input_count(&app.doc.as_ref().unwrap().schematic.components[gate]),
+            Some(3)
+        );
+        frame_plain(&ctx, &mut app);
     }
 
 }

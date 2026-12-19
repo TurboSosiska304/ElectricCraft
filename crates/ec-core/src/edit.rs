@@ -136,7 +136,13 @@ pub fn digital_gate_inputs(name: &str) -> Option<(bool, usize)> {
     }
     for prefix in ["AND", "NAND", "OR", "NOR", "XOR", "XNOR"] {
         if let Some(rest) = up.strip_prefix(prefix) {
-            if !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()) {
+            // A bare gate name (`AND`, `NAND`, `OR`, ...) is the dynamic gate
+            // with the default two inputs; suffixed names (`And3`, `NAND4`)
+            // are the imported/expanded forms.
+            if rest.is_empty() {
+                return Some((false, 2));
+            }
+            if rest.chars().all(|c| c.is_ascii_digit()) {
                 let n: usize = rest.parse().ok()?;
                 if (2..=16).contains(&n) {
                     return Some((false, n));
@@ -210,11 +216,9 @@ pub fn instrument_pin_offsets(partnum: u32, pin: u32) -> Option<(i32, i32)> {
 }
 
 pub fn make_external(library: &str, name: &str, id: usize, position: Point) -> Component {
-    let pins = if library.eq_ignore_ascii_case("DIGITAL") {
-        digital_pin_offsets(name)
-    } else {
-        None
-    };
+    // External DIGITAL geometry is derived from the library name plus the
+    // component orientation code (rotation/reflection), so no fixed per-pin
+    // offsets are stored here.
     Component {
         id,
         kind: ElementKind::External {
@@ -224,7 +228,7 @@ pub fn make_external(library: &str, name: &str, id: usize, position: Point) -> C
         ref_id: String::new(),
         position,
         rotation: 0,
-        pins,
+        pins: None,
         values: Vec::new(),
         model_units: vec![0],
         model_name: "ideal".to_string(),
@@ -260,6 +264,14 @@ impl Schematic {
             .into_iter()
             .map(|(p, dx, dy)| (p, c.position.offset(dx, dy)))
             .collect();
+        if out.is_empty() && matches!(c.kind, ElementKind::External { .. }) {
+            if let Some(kp) = c.known_pins() {
+                out = kp
+                    .into_iter()
+                    .map(|(p, dx, dy)| (p, c.position.offset(dx, dy)))
+                    .collect();
+            }
+        }
         if out.is_empty() {
             for (&(el, pin), p) in &self.derived_pins {
                 if el == id {
@@ -438,25 +450,88 @@ impl Schematic {
         let Some(comp) = self.components.get(id).cloned() else {
             return;
         };
-        let ElementKind::Builtin(pn) = comp.kind else {
-            return;
-        };
-        if matches!(pn, 8 | 9 | 39) {
-            return;
-        }
-        let base: Vec<(u32, i32, i32)> = if let Some(p) = &comp.pins {
-            p.clone()
-        } else if let Some(p) = catalog::pin_offsets(pn, comp.rotation) {
-            p.to_vec()
-        } else {
-            editor_base_pins(pn).1
-        };
-        let new_pins = rotate_offsets(&base);
-        if let Some(c) = self.components.get_mut(id) {
-            c.pins = Some(new_pins);
-            c.rotation = (c.rotation + 1) % 8;
+        match &comp.kind {
+            ElementKind::Builtin(pn) => {
+                if matches!(pn, 8 | 9 | 39) {
+                    return;
+                }
+                let base: Vec<(u32, i32, i32)> = if let Some(p) = &comp.pins {
+                    p.clone()
+                } else if let Some(p) = catalog::pin_offsets(*pn, comp.rotation) {
+                    p.to_vec()
+                } else {
+                    editor_base_pins(*pn).1
+                };
+                let new_pins = rotate_offsets(&base);
+                if let Some(c) = self.components.get_mut(id) {
+                    c.pins = Some(new_pins);
+                    c.rotation = (c.rotation + 1) % 8;
+                }
+            }
+            ElementKind::External { library, name }
+                if library.eq_ignore_ascii_case("DIGITAL")
+                    && digital_pin_offsets(name).is_some() =>
+            {
+                if let Some(c) = self.components.get_mut(id) {
+                    c.rotation = (c.rotation + 1) % 8;
+                }
+            }
+            _ => return,
         }
         self.reroute_wires_touching(&[id]);
+    }
+
+    /// Number of inputs of a DIGITAL gate component, if it is a combinational
+    /// gate that can grow dynamically.
+    pub fn gate_input_count(comp: &Component) -> Option<u32> {
+        let ElementKind::External { library, name } = &comp.kind else {
+            return None;
+        };
+        if !library.eq_ignore_ascii_case("DIGITAL") {
+            return None;
+        }
+        let (single, n) = digital_gate_inputs(name)?;
+        if single {
+            None
+        } else {
+            Some(n as u32)
+        }
+    }
+
+    /// Add one more input pin to a dynamic DIGITAL gate (`And2` -> `And3`,
+    /// `AND` -> `AND3`). Existing wires keep their input pins; a wire on the
+    /// old output pin is moved to the new output pin. Returns the pin number of
+    /// the freshly added input.
+    pub fn expand_gate_inputs(&mut self, id: usize) -> Option<u32> {
+        let comp = self.components.get(id)?.clone();
+        let old_n = Self::gate_input_count(&comp)?;
+        if old_n >= 16 {
+            return None;
+        }
+        let ElementKind::External { name, .. } = &comp.kind else {
+            return None;
+        };
+        let prefix = name.trim_end_matches(|c: char| c.is_ascii_digit());
+        let prefix = if prefix.is_empty() { name.as_str() } else { prefix };
+        let new_name = format!("{prefix}{}", old_n + 1);
+        if let Some(c) = self.components.get_mut(id) {
+            if let ElementKind::External { name, .. } = &mut c.kind {
+                *name = new_name;
+            }
+        }
+        let old_output = old_n;
+        let new_output = old_n + 1;
+        for w in &mut self.wires {
+            if w.from.element == id && w.from.pin == old_output {
+                w.from.pin = new_output;
+            }
+            if w.to.element == id && w.to.pin == old_output {
+                w.to.pin = new_output;
+            }
+        }
+        self.reroute_wires_touching(&[id]);
+        // The old output pin number is now the new input pin.
+        Some(old_output)
     }
 
     /// Replace the route of wire `index` with an orthogonal polyline.

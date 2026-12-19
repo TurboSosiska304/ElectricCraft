@@ -2,7 +2,7 @@
 //! thin black line art on a white sheet, blue component labels, black
 //! junction dots and authentic logic-gate / instrument icons.
 
-use ec_core::edit::{digital_gate_inputs, digital_pin_offsets};
+use ec_core::edit::digital_gate_inputs;
 use ec_core::{catalog, Component, ElementKind, Point, Schematic};
 use egui::{Align2, Color32, FontId, Painter, Pos2, Shape, Stroke, Vec2};
 
@@ -163,14 +163,36 @@ fn special_bounds(sch: &Schematic, comp: &Component) -> Option<(Vec2, Vec2)> {
     let pos = pos_of(comp);
     match &comp.kind {
         ElementKind::External { library, name } if library.eq_ignore_ascii_case("DIGITAL") => {
+            let up = name.to_ascii_uppercase();
             let pins = wire_pin_points(sch, comp);
-            if let Some((mut min, mut max)) = pts_bounds(&pins.iter().map(|(_, p)| *p).collect::<Vec<_>>(), 4.0) {
-                // make sure the body is at least reasonably sized
-                let up = name.to_ascii_uppercase();
-                if matches!(up.as_str(), "PROBER" | "PROBEB" | "PROBE" | "VOLT") {
-                    min = min.min(pos + Vec2::new(-22.0, -12.0));
-                    max = max.max(pos + Vec2::new(12.0, 12.0));
+            if matches!(up.as_str(), "PROBER" | "PROBEB" | "PROBE" | "PROBEPROBE") {
+                let mut min = pos - Vec2::new(10.0, 10.0);
+                let mut max = pos + Vec2::new(10.0, 10.0);
+                    let pin = pins
+                    .iter()
+                    .find(|(p, _)| *p == 0)
+                    .map(|(_, p)| *p)
+                    .unwrap_or_else(|| {
+                        let (dx, dy) = ec_core::orientation_transform(comp.rotation, 20, 0);
+                        pos + Vec2::new(dx as f32, dy as f32)
+                    });
+                min = min.min(pin - Vec2::splat(2.0));
+                max = max.max(pin + Vec2::splat(2.0));
+                return Some((min, max));
+            }
+            if up == "VOLT" {
+                let mut min = pos + Vec2::new(-16.0, -6.0);
+                let mut max = pos + Vec2::new(16.0, 12.0);
+                if let Some((_, p)) = pins.first() {
+                    min = min.min(*p - Vec2::splat(2.0));
+                    max = max.max(*p + Vec2::splat(2.0));
                 }
+                return Some((min, max));
+            }
+            if matches!(up.as_str(), "JK3" | "JK") {
+                return Some((pos + Vec2::new(-22.0, -22.0), pos + Vec2::new(42.0, 42.0)));
+            }
+            if let Some((min, max)) = pts_bounds(&pins.iter().map(|(_, p)| *p).collect::<Vec<_>>(), 4.0) {
                 return Some((min, max));
             }
             Some((pos + Vec2::new(-22.0, -14.0), pos + Vec2::new(44.0, 14.0)))
@@ -179,6 +201,18 @@ fn special_bounds(sch: &Schematic, comp: &Component) -> Option<(Vec2, Vec2)> {
             let up = name.to_ascii_uppercase();
             if up == "555" {
                 return Some((pos + Vec2::new(-22.0, -7.0), pos + Vec2::new(72.0, 42.0)));
+            }
+            if up == "CLOCK" {
+                let mut min = pos + Vec2::new(-15.0, -5.0);
+                let mut max = pos + Vec2::new(46.0, 25.0);
+                for (_, p) in wire_pin_points(sch, comp) {
+                    min = min.min(p - Vec2::splat(2.0));
+                    max = max.max(p + Vec2::splat(2.0));
+                }
+                // Include the blue frequency label on the right.
+                max.x = max.x.max(pos.x + 86.0);
+                min.y = min.y.min(pos.y - 10.0);
+                return Some((min, max));
             }
             if up == "POT" {
                 let pins = wire_pin_points(sch, comp);
@@ -349,6 +383,8 @@ pub struct PainterCtx<'a> {
     pub ink: Color32,
     /// Current digital probe values keyed by `(element, pin)`.
     pub signals: &'a std::collections::HashMap<(usize, u32), bool>,
+    /// Draw schematic symbols in the unified-size GOST style.
+    pub gost: bool,
 }
 
 impl<'a> PainterCtx<'a> {
@@ -383,6 +419,13 @@ impl<'a> PainterCtx<'a> {
                 egui::StrokeKind::Inside,
             );
         }
+    }
+    fn polygon(&self, pts: &[Vec2], fill: Color32, stroke: Stroke) {
+        let screen: Vec<Pos2> = pts.iter().map(|v| self.xf.w(*v)).collect();
+        if screen.len() < 3 {
+            return;
+        }
+        self.p.add(Shape::convex_polygon(screen, fill, stroke));
     }
     fn text(&self, at: Vec2, align: Align2, text: &str, size: f32, color: Color32) {
         self.p.text(self.xf.w(at), align, text, FontId::proportional(size), color);
@@ -433,6 +476,7 @@ pub fn draw_component(
         zoom: ctx.zoom,
         ink: if selected { SELECT } else { INK },
         signals: ctx.signals,
+        gost: ctx.gost,
     };
     let _ = hovered;
 
@@ -544,7 +588,266 @@ fn draw_labels(
     }
 }
 
+/// Unified-size GOST-style rendering of built-in schematic parts.
+/// Returns `false` for parts that still use the standard renderer.
+fn draw_builtin_gost(ctx: &PainterCtx, sch: &Schematic, comp: &Component, pn: u32) -> bool {
+    let st = ctx.stroke(1.15);
+    let two = |sch: &Schematic, comp: &Component| -> Option<(Vec2, Vec2)> {
+        Some((pin(sch, comp, 0)?, pin(sch, comp, 1)?))
+    };
+    match pn {
+        1 => {
+            let Some((a, b)) = two(sch, comp) else { return true };
+            let d = b - a;
+            let len = d.length();
+            if len < 1.0 { return true; }
+            let u = d / len;
+            let n = perp(u);
+            let mid = (a + b) / 2.0;
+            let half_len = ((len - 24.0).clamp(26.0, 46.0) / 2.0).min(len / 2.0);
+            let half_w = 7.0;
+            let r = vec![
+                mid - u * half_len - n * half_w,
+                mid + u * half_len - n * half_w,
+                mid + u * half_len + n * half_w,
+                mid - u * half_len + n * half_w,
+            ];
+            ctx.line(a, mid - u * half_len, st);
+            ctx.line(mid + u * half_len, b, st);
+            ctx.polygon(&r, Color32::WHITE, Stroke::NONE);
+            ctx.polyline(&r, st, true);
+            true
+        }
+        3 => {
+            let Some((a, b)) = two(sch, comp) else { return true };
+            let d = b - a;
+            let len = d.length();
+            if len < 1.0 { return true; }
+            let u = d / len;
+            let n = perp(u);
+            let mid = (a + b) / 2.0;
+            let plate = 10.0;
+            let gap = 3.2;
+            ctx.line(a, mid - u * gap, st);
+            ctx.line(mid + u * gap, b, st);
+            ctx.line(mid - u * gap - n * plate, mid - u * gap + n * plate, st);
+            ctx.line(mid + u * gap - n * plate, mid + u * gap + n * plate, st);
+            true
+        }
+        6 => {
+            let Some((a, b)) = two(sch, comp) else { return true };
+            let d = b - a;
+            let len = d.length();
+            if len < 1.0 { return true; }
+            let u = d / len;
+            let n = perp(u);
+            let mid = (a + b) / 2.0;
+            let body = (len - 24.0).clamp(30.0, 48.0).min(len);
+            let r = body / 8.0;
+            let start = mid - u * (body / 2.0);
+            let end = mid + u * (body / 2.0);
+            ctx.line(a, start, st);
+            for j in 0..4 {
+                let c = start + u * (r * (2 * j + 1) as f32);
+                let mut pts = Vec::new();
+                for i in 0..=8 {
+                    let ang = std::f32::consts::PI - std::f32::consts::PI * (i as f32 / 8.0);
+                    pts.push(c + u * (ang.cos() * r) + n * (ang.sin() * r));
+                }
+                ctx.polyline(&pts, st, false);
+            }
+            ctx.line(end, b, st);
+            true
+        }
+        2 => {
+            let Some((a, b)) = two(sch, comp) else { return true };
+            let d = b - a;
+            let len = d.length();
+            if len < 1.0 { return true; }
+            let u = d / len;
+            let n = perp(u);
+            let mid = (a + b) / 2.0;
+            let g1 = mid - u * 3.5;
+            let g2 = mid + u * 3.5;
+            ctx.line(a, g1, st);
+            ctx.line(g2, b, st);
+            ctx.line(g1 - n * 11.0, g1 + n * 11.0, st);
+            ctx.line(g2 - n * 6.0, g2 + n * 6.0, ctx.stroke(2.2));
+            let plus = g1 - u * 8.0 + n * 14.0;
+            ctx.line(plus - n * 3.0, plus + n * 3.0, st);
+            ctx.line(plus - u * 3.0, plus + u * 3.0, st);
+            true
+        }
+        0 => {
+            let Some((a, b)) = two(sch, comp) else { return true };
+            let d = b - a;
+            let len = d.length();
+            if len < 1.0 { return true; }
+            let u = d / len;
+            let n = perp(u);
+            let mid = (a + b) / 2.0;
+            let r = 14.0;
+            ctx.line(a, mid - u * r, st);
+            ctx.line(b, mid + u * r, st);
+            ctx.circle(mid, r, Color32::WHITE, st);
+            let mut pts = Vec::new();
+            for i in 0..=16 {
+                let t = i as f32 / 16.0;
+                let along = (t - 0.5) * 16.0;
+                let across = (t * std::f32::consts::TAU).sin() * 5.0;
+                pts.push(mid + u * along + n * across);
+            }
+            ctx.polyline(&pts, st, false);
+            true
+        }
+        7 | 10 => {
+            let Some((a, b)) = two(sch, comp) else { return true };
+            let d = b - a;
+            let len = d.length();
+            if len < 1.0 { return true; }
+            let u = d / len;
+            let n = perp(u);
+            let mid = (a + b) / 2.0;
+            let r = 14.0;
+            ctx.line(a, mid - u * r, st);
+            ctx.line(b, mid + u * r, st);
+            ctx.circle(mid, r, Color32::WHITE, st);
+            if pn == 7 {
+                let mut pts = Vec::new();
+                for i in 0..=14 {
+                    let t = i as f32 / 14.0;
+                    let along = (t - 0.5) * 14.0;
+                    let across = (t * std::f32::consts::TAU).sin() * 4.0;
+                    pts.push(mid + u * along + n * across);
+                }
+                ctx.polyline(&pts, st, false);
+            } else {
+                let tip = mid + u * 8.0;
+                ctx.line(mid - u * 8.0, tip, st);
+                arrow_head(ctx, tip, u, st);
+            }
+            true
+        }
+        4 | 16 | 17 => {
+            let Some((a, b)) = two(sch, comp) else { return true };
+            let d = b - a;
+            let len = d.length();
+            if len < 1.0 { return true; }
+            let u = d / len;
+            let n = perp(u);
+            let mid = (a + b) / 2.0;
+            let r = 9.0;
+            let tri_a = mid - u * r;
+            let tri_b = mid + u * r;
+            ctx.line(a, tri_a, st);
+            ctx.line(tri_b, b, st);
+            let tri = vec![tri_a, tri_b - n * 8.0, tri_b + n * 8.0];
+            ctx.polygon(&tri, Color32::WHITE, Stroke::NONE);
+            ctx.polyline(&tri, st, true);
+            ctx.line(tri_b - n * 10.0, tri_b + n * 10.0, ctx.stroke(1.5));
+            if pn == 16 {
+                ctx.line(tri_b - n * 10.0, tri_b - n * 10.0 - u * 5.0, st);
+                ctx.line(tri_b + n * 10.0, tri_b + n * 10.0 + u * 5.0, st);
+            }
+            if pn == 17 {
+                for k in [-4.0f32, 3.0] {
+                    let s = mid + n * k + u * 3.0;
+                    let e = s + (n * 0.8 + u * 0.6) * 11.0;
+                    ctx.line(s, e, st);
+                    arrow_head(ctx, e, n * 0.8 + u * 0.6, st);
+                }
+            }
+            true
+        }
+        18 => {
+            let Some((a, b)) = two(sch, comp) else { return true };
+            let d = b - a;
+            let len = d.length();
+            if len < 1.0 { return true; }
+            let u = d / len;
+            let n = perp(u);
+            let mid = (a + b) / 2.0;
+            let r = 12.0;
+            ctx.line(a, mid - u * r, st);
+            ctx.line(b, mid + u * r, st);
+            ctx.circle(mid, r, Color32::WHITE, st);
+            let q = r * 0.62;
+            ctx.line(mid - u * q - n * q, mid + u * q + n * q, st);
+            ctx.line(mid - u * q + n * q, mid + u * q - n * q, st);
+            true
+        }
+        19 => {
+            let Some((a, b)) = two(sch, comp) else { return true };
+            let d = b - a;
+            let len = d.length();
+            if len < 1.0 { return true; }
+            let u = d / len;
+            let n = perp(u);
+            let mid = (a + b) / 2.0;
+            let half_len = ((len - 24.0).clamp(24.0, 40.0) / 2.0).min(len / 2.0);
+            let half_w = 5.0;
+            let r = vec![
+                mid - u * half_len - n * half_w,
+                mid + u * half_len - n * half_w,
+                mid + u * half_len + n * half_w,
+                mid - u * half_len + n * half_w,
+            ];
+            ctx.line(a, mid - u * half_len, st);
+            ctx.line(mid + u * half_len, b, st);
+            ctx.polygon(&r, Color32::WHITE, Stroke::NONE);
+            ctx.polyline(&r, st, true);
+            ctx.line(mid - u * half_len, mid + u * half_len, st);
+            true
+        }
+        38 => {
+            let Some((a, b)) = two(sch, comp) else { return true };
+            let d = b - a;
+            let len = d.length();
+            if len < 1.0 { return true; }
+            let u = d / len;
+            let n = perp(u);
+            let mid = (a + b) / 2.0;
+            let p0 = mid - u * 8.0;
+            let p1 = mid + u * 8.0;
+            let lever = p1 - u * 4.0 + n * 9.0;
+            ctx.line(a, p0, st);
+            ctx.line(p1, b, st);
+            ctx.line(p0, lever, st);
+            ctx.circle(p0, 2.2, Color32::WHITE, st);
+            ctx.circle(p1, 2.2, Color32::WHITE, st);
+            true
+        }
+        15 => {
+            let (Some(i0), Some(i1), Some(out)) = (
+                pin(sch, comp, 0),
+                pin(sch, comp, 1),
+                pin(sch, comp, 2),
+            ) else {
+                return true;
+            };
+            let left = i0.x.max(i1.x) + 10.0;
+            let right = (out.x - 10.0).max(left + 26.0);
+            let ymin = i0.y.min(i1.y) - 12.0;
+            let ymax = i0.y.max(i1.y) + 12.0;
+            let cy = (i0.y + i1.y) / 2.0;
+            let min = Vec2::new(left, ymin);
+            let max = Vec2::new(right, ymax);
+            ctx.line(i0, Vec2::new(left, i0.y), st);
+            ctx.line(i1, Vec2::new(left, i1.y), st);
+            ctx.line(Vec2::new(right, cy), out, st);
+            ctx.rect(min, max, Color32::WHITE, st);
+            let fs = (10.0 * ctx.zoom).clamp(8.0, 16.0);
+            ctx.text(Vec2::new((left + right) / 2.0, cy), Align2::CENTER_CENTER, "DA", fs, INK);
+            true
+        }
+        _ => false,
+    }
+}
+
 fn draw_builtin(ctx: &PainterCtx, sch: &Schematic, comp: &Component, pn: u32) {
+    if ctx.gost && draw_builtin_gost(ctx, sch, comp, pn) {
+        return;
+    }
     let stroke = ctx.stroke(1.15);
     match pn {
         1 => {
@@ -960,6 +1263,10 @@ fn draw_external(
                 draw_pot(ctx, sch, comp);
                 return;
             }
+            "CLOCK" => {
+                draw_clock_source(ctx, sch, comp);
+                return;
+            }
             _ => {}
         }
     }
@@ -1088,207 +1395,391 @@ fn gate_body_points(
     }
 }
 
-fn draw_digital_cell(ctx: &PainterCtx, sch: &Schematic, comp: &Component, name: &str) {
+fn orient_matrix(rot: u8) -> [[f32; 2]; 2] {
+    match rot & 7 {
+        0 => [[1.0, 0.0], [0.0, 1.0]],
+        1 => [[0.0, -1.0], [1.0, 0.0]],
+        2 => [[-1.0, 0.0], [0.0, -1.0]],
+        3 => [[0.0, 1.0], [1.0, 0.0]],
+        4 => [[1.0, 0.0], [0.0, -1.0]],
+        5 => [[0.0, -1.0], [-1.0, 0.0]],
+        6 => [[-1.0, 0.0], [0.0, 1.0]],
+        _ => [[0.0, 1.0], [-1.0, 0.0]],
+    }
+}
+
+fn orient_pt(m: &[[f32; 2]; 2], p: Vec2) -> Vec2 {
+    Vec2::new(m[0][0] * p.x + m[0][1] * p.y, m[1][0] * p.x + m[1][1] * p.y)
+}
+
+fn draw_probe_symbol(ctx: &PainterCtx, sch: &Schematic, comp: &Component, up: &str) {
     let pos = pos_of(comp);
-    let up = name.to_ascii_uppercase();
-    let pins = wire_pin_points(sch, comp);
-    // Probe / Volt indicators
-    if matches!(up.as_str(), "PROBER" | "PROBEB" | "PROBE" | "PROBEPROBE") {
-        let pin_pos = pins
-            .iter()
-            .find(|(p, _)| *p == 0)
-            .map(|(_, p)| *p)
-            .unwrap_or(pos + Vec2::new(20.0, 0.0));
-        let min = pos + Vec2::new(-18.0, -10.0);
-        let max = pos + Vec2::new(8.0, 10.0);
-        ctx.rect(min, max, Color32::WHITE, ctx.stroke(1.2));
-        ctx.line(max, pin_pos, ctx.stroke(1.2));
-        let on = ctx.signals.get(&(comp.id, 0)).copied().unwrap_or(false);
-        let off = Color32::from_rgb(235, 235, 235);
+    let pin_pos = wire_pin_points(sch, comp)
+        .into_iter()
+        .find(|(p, _)| *p == 0)
+        .map(|(_, p)| p)
+        .unwrap_or_else(|| {
+            let (dx, dy) = ec_core::orientation_transform(comp.rotation, 20, 0);
+            pos + Vec2::new(dx as f32, dy as f32)
+        });
+    let st = ctx.stroke(1.25);
+    let d = pin_pos - pos;
+    if d.length() > 9.0 {
+        let edge = pos + d.normalized() * 8.5;
+        ctx.line(edge, pin_pos, st);
+    }
+    let on = ctx.signals.get(&(comp.id, 0)).copied().unwrap_or(false);
+    ctx.circle(pos, 8.5, Color32::WHITE, st);
+    if on {
         let lit = if up == "PROBEB" {
-            Color32::from_rgb(40, 120, 255)
+            Color32::from_rgb(56, 132, 255)
         } else {
-            Color32::from_rgb(255, 30, 30)
+            Color32::from_rgb(255, 54, 54)
         };
-        ctx.circle((min + max) / 2.0, 5.0, if on { lit } else { off }, ctx.stroke(1.0));
-        return;
+        ctx.circle(pos, 5.2, lit, Stroke::NONE);
+        ctx.circle(pos - Vec2::new(1.5, 1.5), 1.2, Color32::from_rgba_unmultiplied(255, 255, 255, 190), Stroke::NONE);
     }
-    if up == "VOLT" {
-        let pin_pos = pins
-            .iter()
-            .find(|(p, _)| *p == 0)
-            .map(|(_, p)| *p)
-            .unwrap_or(pos + Vec2::new(0.0, -20.0));
-        let min = pos + Vec2::new(-15.0, -8.0);
-        let max = pos + Vec2::new(15.0, 8.0);
-        ctx.rect(min, max, Color32::WHITE, ctx.stroke(1.2));
-        ctx.line(Vec2::new(pos.x, min.y), pin_pos, ctx.stroke(1.2));
-        let fs = (8.2 * ctx.zoom).clamp(8.0, 15.0);
-        ctx.text(pos, Align2::CENTER_CENTER, "V", fs, INK);
-        return;
-    }
-    if let Some((single, n)) = digital_gate_inputs(name) {
-        if single {
-            let in_pin = pins
-                .iter()
-                .find(|(p, _)| *p == 0)
-                .map(|(_, p)| *p)
-                .unwrap_or(pos + Vec2::new(-20.0, 0.0));
-            let out_pin = pins
-                .iter()
-                .find(|(p, _)| *p == 1)
-                .map(|(_, p)| *p)
-                .unwrap_or(pos + Vec2::new(20.0, 0.0));
-            let mid_y = (in_pin.y + out_pin.y) * 0.5;
-            let base = Vec2::new(pos.x, mid_y);
-            let is_not = matches!(up.as_str(), "NOT" | "INV" | "INVERTER");
-            // input lead up to the triangle
-            ctx.line(in_pin, base + Vec2::new(-6.0, 0.0), ctx.stroke(1.2));
-            // draw triangle & bubble manually (gate_body uses local y approximation, so draw directly here)
-            let st = ctx.stroke(1.3);
-            let tri = vec![
-                base + Vec2::new(-6.0, -11.0),
-                base + Vec2::new(-6.0, 11.0),
-                base + Vec2::new(9.0, 0.0),
-            ];
-            ctx.polyline(&tri, st, true);
-            if is_not {
-                let c = base + Vec2::new(11.6, 0.0);
-                ctx.circle(c, 2.6, Color32::WHITE, st);
-                ctx.line(c + Vec2::new(2.6, 0.0), out_pin, st);
-            } else {
-                ctx.line(base + Vec2::new(9.0, 0.0), out_pin, st);
-            }
+}
+
+fn draw_volt_symbol(ctx: &PainterCtx, sch: &Schematic, comp: &Component) {
+    let pos = pos_of(comp);
+    let pin_pos = wire_pin_points(sch, comp)
+        .into_iter()
+        .find(|(p, _)| *p == 0)
+        .map(|(_, p)| p)
+        .unwrap_or_else(|| {
+            let (dx, dy) = ec_core::orientation_transform(comp.rotation, 0, -20);
+            pos + Vec2::new(dx as f32, dy as f32)
+        });
+    let st = ctx.stroke(1.2);
+    let d = pin_pos - pos;
+    let dir = if d.length() > 0.1 { d.normalized() } else { Vec2::new(0.0, -1.0) };
+    let n = Vec2::new(-dir.y, dir.x);
+    // Stem from the symbol anchor to the pin.
+    let bar = pos + dir * 2.0;
+    ctx.line(bar, pin_pos, st);
+    // Short power bar perpendicular to the stem.
+    ctx.line(bar - n * 10.0, bar + n * 10.0, ctx.stroke(1.5));
+    let fs = (8.6 * ctx.zoom).clamp(8.0, 16.0);
+    ctx.text(
+        pos - dir * 1.5,
+        Align2::CENTER_BOTTOM,
+        "+Vcc",
+        fs,
+        INK,
+    );
+}
+
+fn draw_jk_symbol(ctx: &PainterCtx, _sch: &Schematic, comp: &Component, up: &str) {
+    let pos = pos_of(comp);
+    let st = ctx.stroke(1.15);
+    let pin_st = ctx.stroke(1.2);
+    let is_jk3 = up == "JK3" || up.starts_with("JK3");
+    let active_low = up.ends_with('N') || up.ends_with('L');
+    let min = pos + Vec2::new(-12.0, -12.0);
+    let max = pos + Vec2::new(32.0, 32.0);
+    // Leads / pins.
+    let lead = |a: Vec2, b: Vec2| ctx.line(a, b, pin_st);
+    lead(pos + Vec2::new(-20.0, 20.0), pos + Vec2::new(-12.0, 20.0)); // J (pin 0)
+    lead(pos + Vec2::new(-20.0, 10.0), pos + Vec2::new(-12.0, 10.0)); // clock (pin 1)
+    lead(pos + Vec2::new(-20.0, 0.0), pos + Vec2::new(-12.0, 0.0)); // K (pin 2)
+    lead(pos + Vec2::new(32.0, 20.0), pos + Vec2::new(40.0, 20.0)); // Q (pin 5)
+    lead(pos + Vec2::new(32.0, 0.0), pos + Vec2::new(40.0, 0.0)); // Q' (pin 6)
+    if is_jk3 {
+        if active_low {
+            let c_top = pos + Vec2::new(10.0, 30.0);
+            let c_bot = pos + Vec2::new(10.0, -10.0);
+            ctx.circle(c_top, 2.2, Color32::WHITE, pin_st);
+            ctx.circle(c_bot, 2.2, Color32::WHITE, pin_st);
+            lead(pos + Vec2::new(10.0, 32.2), pos + Vec2::new(10.0, 40.0));
+            lead(pos + Vec2::new(10.0, -12.2), pos + Vec2::new(10.0, -20.0));
         } else {
-            let mut input_ys: Vec<f32> = Vec::new();
-            let mut any_x = pos.x - 20.0;
-            for pin_i in 0..n as u32 {
-                if let Some((_, p)) = pins.iter().find(|(p, _)| *p == pin_i) {
-                    input_ys.push(p.y);
-                    any_x = any_x.max(p.x);
-                } else {
-                    let offs = digital_pin_offsets(name).unwrap_or_default();
-                    if let Some((_, dx, dy)) = offs.iter().find(|(p, _, _)| *p == pin_i) {
-                        input_ys.push(pos.y + *dy as f32);
-                        any_x = any_x.max(pos.x + *dx as f32);
-                    }
-                }
-            }
-            let out_pin = pins
-                .iter()
-                .find(|(p, _)| *p == n as u32)
-                .map(|(_, p)| *p)
-                .unwrap_or(pos + Vec2::new(40.0, 0.0));
-            let mid_y = (out_pin.y + input_ys.iter().cloned().fold(out_pin.y, f32::min)
-                + input_ys.iter().cloned().fold(out_pin.y, f32::max))
-                / 3.0;
-            let base = Vec2::new(pos.x, mid_y);
-            let max_y = input_ys
-                .iter()
-                .map(|y| (y - base.y).abs())
-                .fold(0.0f32, f32::max);
-            let h = (max_y + 7.0).max(13.0);
-            let is_nand = up.starts_with("NAND") || up == "NAND";
-            let is_nor = up.starts_with("NOR") || up == "NOR";
-            let is_xor = up.starts_with("XOR") || up.starts_with("XNOR");
-            let is_or = up.starts_with("OR") || is_nor || is_xor;
-            let x_left = base.x - 7.0;
-            let x_tip = if is_or {
-                base.x + (14.0 + h * 0.62).min(28.0)
-            } else {
-                base.x + (8.0 + h).min(28.0)
-            };
-            // input leads
-            let st = ctx.stroke(1.3);
-            for &y in &input_ys {
-                let x_end = if is_or { x_left + 2.0 } else { x_left + 2.0 };
-                ctx.line(Vec2::new(any_x, y), Vec2::new(x_end, y), st);
-            }
-            if is_or {
-                let shape = if is_xor { "XOR" } else { "OR" };
-                let mut pts: Vec<Vec2> = Vec::new();
-                let x_back_top = x_left;
-                let x_back_mid = x_left + h * 0.30;
-                for i in 0..=12 {
-                    let t = i as f32 / 12.0;
-                    let y = base.y + h - 2.0 * h * t;
-                    let x = x_back_top + (x_back_mid - x_back_top) * (1.0 - ((y - base.y) / h).abs());
-                    pts.push(Vec2::new(x, y));
-                }
-                let tip = Vec2::new(x_tip, base.y);
-                pts.extend(
-                    bezier(
-                        Vec2::new(x_back_top, base.y - h),
-                        Vec2::new((x_back_top + x_tip) * 0.55, base.y - h),
-                        tip,
-                        12,
-                    )
-                    .into_iter()
-                    .skip(1),
-                );
-                let mut lower = bezier(
-                    Vec2::new(x_back_top, base.y + h),
-                    Vec2::new((x_back_top + x_tip) * 0.55, base.y + h),
-                    tip,
-                    12,
-                );
-                lower.reverse();
-                pts.extend(lower.into_iter().skip(1));
-                ctx.polyline(&pts, st, false);
-                if shape == "XOR" {
-                    let off = 4.5;
-                    let mut extra = Vec::new();
-                    for i in 0..=12 {
-                        let t = i as f32 / 12.0;
-                        let y = base.y + h - 2.0 * h * t;
-                        let x = x_back_top - off
-                            + (x_back_mid - x_back_top) * (1.0 - ((y - base.y) / h).abs());
-                        extra.push(Vec2::new(x, y));
-                    }
-                    ctx.polyline(&extra, st, false);
-                }
-                if is_nand || is_nor || up.starts_with("XNOR") {
-                    let c = Vec2::new(x_tip + 3.0, base.y);
-                    ctx.circle(c, 2.6, Color32::WHITE, st);
-                    ctx.line(c + Vec2::new(2.6, 0.0), out_pin, st);
-                } else {
-                    ctx.line(tip, out_pin, st);
-                }
-            } else {
-                let x_flat = x_left + 6.0;
-                let mut pts = vec![Vec2::new(x_left, base.y + h), Vec2::new(x_flat, base.y + h)];
-                for i in 0..=16 {
-                    let a = -std::f32::consts::FRAC_PI_2
-                        + std::f32::consts::PI * (i as f32 / 16.0);
-                    pts.push(Vec2::new(
-                        x_flat + a.cos() * h,
-                        base.y + a.sin() * h,
-                    ));
-                }
-                pts.push(Vec2::new(x_flat, base.y - h));
-                pts.push(Vec2::new(x_left, base.y - h));
-                ctx.polyline(&pts, st, false);
-                let tip = Vec2::new(x_flat + h, base.y);
-                let has_bubble = is_nand;
-                if has_bubble {
-                    let c = tip + Vec2::new(3.2, 0.0);
-                    ctx.circle(c, 2.6, Color32::WHITE, st);
-                    ctx.line(c + Vec2::new(2.6, 0.0), out_pin, st);
-                } else {
-                    ctx.line(tip, out_pin, st);
-                }
-            }
+            lead(pos + Vec2::new(10.0, 32.0), pos + Vec2::new(10.0, 40.0)); // top (pin 3)
+            lead(pos + Vec2::new(10.0, -12.0), pos + Vec2::new(10.0, -20.0)); // bottom (pin 4)
+        }
+    }
+    ctx.rect(min, max, Color32::WHITE, st);
+    let fs = (7.4 * ctx.zoom).clamp(7.0, 13.0);
+    ctx.text(pos + Vec2::new(-6.5, 19.5), Align2::CENTER_CENTER, "J", fs, INK);
+    ctx.text(pos + Vec2::new(-6.5, 0.0), Align2::CENTER_CENTER, "K", fs, INK);
+    ctx.text(pos + Vec2::new(27.0, 19.5), Align2::CENTER_CENTER, "Q", fs, INK);
+    ctx.text(pos + Vec2::new(26.5, 0.0), Align2::CENTER_CENTER, "Q'", fs, INK);
+    // Clock input: edge triangle with a small bubble at the box edge.
+    ctx.circle(pos + Vec2::new(-11.5, 10.0), 2.0, Color32::WHITE, pin_st);
+    let tri = vec![
+        pos + Vec2::new(-9.0, 6.0),
+        pos + Vec2::new(-9.0, 14.0),
+        pos + Vec2::new(-3.2, 10.0),
+    ];
+    ctx.polyline(&tri, ctx.stroke(1.1), true);
+}
+
+fn draw_clock_source(ctx: &PainterCtx, sch: &Schematic, comp: &Component) {
+    let pos = pos_of(comp);
+    let st = ctx.stroke(1.2);
+    let p0 = pin(sch, comp, 0).unwrap_or(pos + Vec2::new(0.0, 40.0));
+    let p1 = pin(sch, comp, 1).unwrap_or(pos + Vec2::new(0.0, -20.0));
+    let center = pos + Vec2::new(0.0, 10.0);
+    let r = 13.0;
+    // Leads from the circle boundary to the two pins (usually above/below).
+    for p in [p0, p1] {
+        let d = p - center;
+        if d.length() > r {
+            ctx.line(center + d.normalized() * r, p, st);
+        }
+    }
+    ctx.circle(center, r, Color32::WHITE, st);
+    // Square wave glyph.
+    let wave = vec![
+        center + Vec2::new(-8.0, -4.0),
+        center + Vec2::new(-4.0, -4.0),
+        center + Vec2::new(-4.0, 3.0),
+        center + Vec2::new(1.0, 3.0),
+        center + Vec2::new(1.0, -4.0),
+        center + Vec2::new(6.0, -4.0),
+        center + Vec2::new(6.0, 3.0),
+        center + Vec2::new(8.5, 3.0),
+    ];
+    ctx.polyline(&wave, ctx.stroke(1.15), false);
+    // Blue EWB-style value label, e.g. "1 kHz/50%".
+    let freq = comp.values.first().copied().unwrap_or(1.0)
+        * ec_sim_scale_freq(comp.model_units.first().copied().unwrap_or(0));
+    let duty = comp.values.get(1).copied().unwrap_or(50.0);
+    let duty_txt = if (duty - duty.round()).abs() < 1e-9 {
+        format!("{}%", duty.round() as i64)
+    } else {
+        format!("{duty}%")
+    };
+    let text = format!("{}/{}", catalog::format_si(freq, "Hz"), duty_txt);
+    let fs = (8.6 * ctx.zoom).clamp(8.0, 16.0);
+    ctx.text(center + Vec2::new(20.0, 1.0), Align2::LEFT_CENTER, &text, fs, BLUE);
+}
+
+fn ec_sim_scale_freq(code: i64) -> f64 {
+    match code {
+        0 => 1.0,
+        1 => 1e3,
+        2 => 1e6,
+        3 => 1e9,
+        _ => 1.0,
+    }
+}
+
+fn draw_gost_gate(ctx: &PainterCtx, comp: &Component, name: &str, n: usize) {
+    let pos = pos_of(comp);
+    let m = orient_matrix(comp.rotation);
+    let tf = |v: Vec2| pos + orient_pt(&m, v);
+    let st = ctx.stroke(1.25);
+    let up = name.to_ascii_uppercase();
+    // Uniform GOST rectangle for all gates (width 30, height 42 for up to 4 inputs).
+    let offs = ec_core::edit::digital_pin_offsets(name).unwrap_or_default();
+    let mut max_y = 0.0f32;
+    for i in 0..n as u32 {
+        if let Some((_, _, dy)) = offs.iter().find(|(p, _, _)| *p == i) {
+            max_y = max_y.max((*dy as f32).abs());
+        }
+    }
+    let half_h = (max_y + 2.0).max(21.0);
+    let x0 = -12.0f32;
+    let x1 = 16.0f32;
+    let rect = vec![
+        tf(Vec2::new(x0, -half_h)),
+        tf(Vec2::new(x1, -half_h)),
+        tf(Vec2::new(x1, half_h)),
+        tf(Vec2::new(x0, half_h)),
+    ];
+    ctx.polygon(&rect, Color32::WHITE, Stroke::NONE);
+    ctx.polyline(&rect, st, true);
+    // Input leads.
+    for i in 0..n as u32 {
+        if let Some((_, _, dy)) = offs.iter().find(|(p, _, _)| *p == i) {
+            let y = *dy as f32;
+            ctx.line(tf(Vec2::new(-20.0, y)), tf(Vec2::new(x0, y)), st);
+        }
+    }
+    let out_dx = offs
+        .iter()
+        .find(|(p, _, _)| *p == n as u32)
+        .map(|(_, dx, _)| *dx as f32)
+        .unwrap_or(30.0);
+    let is_not = up == "NOT" || up == "INV" || up == "INVERTER";
+    let is_buf = up == "BUF" || up == "BUFFER";
+    let is_nand = up.starts_with("NAND");
+    let is_nor = up.starts_with("NOR");
+    let is_xor = up.starts_with("XOR") || up.starts_with("XNOR");
+    let is_or = up.starts_with("OR") || is_nor || is_xor;
+    let inverted = is_not || is_nand || is_nor || up.starts_with("XNOR");
+    let (txt, font_sz) = if is_not || is_buf {
+        ("1", 15.0)
+    } else if is_nand || (up.starts_with("AND") || up == "AND") {
+        ("&", 17.0)
+    } else if is_xor {
+        ("=1", 12.0)
+    } else if is_or {
+        ("1", 15.0)
+    } else {
+        ("?", 12.0)
+    };
+    let center_local = Vec2::new((x0 + x1) / 2.0, 0.0);
+    let text_sz = (font_sz * ctx.zoom * 0.62).clamp(8.0, 17.0);
+    ctx.text(tf(center_local), Align2::CENTER_CENTER, txt, text_sz, INK);
+    if inverted {
+        let bc = Vec2::new(x1 + 2.6, 0.0);
+        ctx.circle(tf(bc), 2.6, Color32::WHITE, st);
+        ctx.line(tf(Vec2::new(bc.x + 2.6, 0.0)), tf(Vec2::new(out_dx, 0.0)), st);
+    } else {
+        ctx.line(tf(Vec2::new(x1, 0.0)), tf(Vec2::new(out_dx, 0.0)), st);
+    }
+}
+
+fn draw_gate_standard(ctx: &PainterCtx, comp: &Component, name: &str, single: bool, n: usize) {
+    let pos = pos_of(comp);
+    let m = orient_matrix(comp.rotation);
+    let tf = |v: Vec2| pos + orient_pt(&m, v);
+    let st = ctx.stroke(1.3);
+    let up = name.to_ascii_uppercase();
+    let offs = ec_core::edit::digital_pin_offsets(name).unwrap_or_default();
+    let out_local = offs
+        .iter()
+        .find(|(p, _, _)| *p == n as u32)
+        .map(|(_, dx, _)| Vec2::new(*dx as f32, 0.0))
+        .unwrap_or(Vec2::new(if single { 20.0 } else { 40.0 }, 0.0));
+    if single {
+        let is_not = matches!(up.as_str(), "NOT" | "INV" | "INVERTER");
+        let in_local = Vec2::new(-20.0, 0.0);
+        ctx.line(tf(in_local), tf(Vec2::new(-6.0, 0.0)), st);
+        let tri = vec![
+            tf(Vec2::new(-6.0, -11.0)),
+            tf(Vec2::new(-6.0, 11.0)),
+            tf(Vec2::new(9.0, 0.0)),
+        ];
+        ctx.polyline(&tri, st, true);
+        if is_not {
+            ctx.circle(tf(Vec2::new(11.6, 0.0)), 2.6, Color32::WHITE, st);
+            ctx.line(tf(Vec2::new(14.2, 0.0)), tf(out_local), st);
+        } else {
+            ctx.line(tf(Vec2::new(9.0, 0.0)), tf(out_local), st);
         }
         return;
     }
-    // Generic digital block fallback
+    let mut ys: Vec<f32> = Vec::new();
+    for i in 0..n as u32 {
+        if let Some((_, _, dy)) = offs.iter().find(|(p, _, _)| *p == i) {
+            ys.push(*dy as f32);
+        }
+    }
+    if ys.is_empty() {
+        ys = vec![10.0, -10.0];
+    }
+    let max_y = ys.iter().map(|y| y.abs()).fold(0.0f32, f32::max);
+    let h = (max_y + 7.0).max(13.0);
+    let is_nand = up.starts_with("NAND");
+    let is_nor = up.starts_with("NOR");
+    let is_xor = up.starts_with("XOR") || up.starts_with("XNOR");
+    let is_or = up.starts_with("OR") || is_nor || is_xor;
+    let x_left = -7.0f32;
+    let x_tip = if is_or {
+        (14.0 + h * 0.62).min(28.0)
+    } else {
+        (8.0 + h).min(28.0)
+    };
+    // Input leads.
+    for &y in &ys {
+        ctx.line(tf(Vec2::new(-20.0, y)), tf(Vec2::new(x_left + 2.0, y)), st);
+    }
+    let st_body = ctx.stroke(1.3);
+    if is_or {
+        let x_back_top = x_left;
+        let x_back_mid = x_left + h * 0.30;
+        let mut pts: Vec<Vec2> = Vec::new();
+        for i in 0..=12 {
+            let t = i as f32 / 12.0;
+            let y = h - 2.0 * h * t;
+            let x = x_back_top + (x_back_mid - x_back_top) * (1.0 - (y / h).abs());
+            pts.push(tf(Vec2::new(x, y)));
+        }
+        let tip = Vec2::new(x_tip, 0.0);
+        let upper = bezier(Vec2::new(x_back_top, -h), Vec2::new((x_back_top + x_tip) * 0.55, -h), tip, 12);
+        pts.extend(upper.into_iter().skip(1).map(tf));
+        let mut lower = bezier(Vec2::new(x_back_top, h), Vec2::new((x_back_top + x_tip) * 0.55, h), tip, 12);
+        lower.reverse();
+        pts.extend(lower.into_iter().skip(1).map(tf));
+        ctx.polyline(&pts, st_body, true);
+        if is_xor {
+            let off = 4.5;
+            let mut extra = Vec::new();
+            for i in 0..=12 {
+                let t = i as f32 / 12.0;
+                let y = h - 2.0 * h * t;
+                let x = x_back_top - off
+                    + (x_back_mid - x_back_top) * (1.0 - (y / h).abs());
+                extra.push(tf(Vec2::new(x, y)));
+            }
+            ctx.polyline(&extra, st_body, false);
+        }
+        if is_nand || is_nor || up.starts_with("XNOR") {
+            let c = Vec2::new(x_tip + 3.0, 0.0);
+            ctx.circle(tf(c), 2.6, Color32::WHITE, st_body);
+            ctx.line(tf(c + Vec2::new(2.6, 0.0)), tf(out_local), st_body);
+        } else {
+            ctx.line(tf(tip), tf(out_local), st_body);
+        }
+    } else {
+        let x_flat = x_left + 6.0;
+        let mut pts: Vec<Vec2> = Vec::new();
+        pts.push(tf(Vec2::new(x_left, h)));
+        pts.push(tf(Vec2::new(x_flat, h)));
+        for i in 0..=16 {
+            let a = std::f32::consts::FRAC_PI_2
+                - std::f32::consts::PI * (i as f32 / 16.0);
+            pts.push(tf(Vec2::new(x_flat + a.cos() * h, a.sin() * h)));
+        }
+        pts.push(tf(Vec2::new(x_flat, -h)));
+        pts.push(tf(Vec2::new(x_left, -h)));
+        ctx.polyline(&pts, st_body, true);
+        let tip = Vec2::new(x_flat + h, 0.0);
+        if is_nand {
+            let c = tip + Vec2::new(3.2, 0.0);
+            ctx.circle(tf(c), 2.6, Color32::WHITE, st_body);
+            ctx.line(tf(c + Vec2::new(2.6, 0.0)), tf(out_local), st_body);
+        } else {
+            ctx.line(tf(tip), tf(out_local), st_body);
+        }
+    }
+}
+
+fn draw_digital_cell(ctx: &PainterCtx, sch: &Schematic, comp: &Component, name: &str) {
+    let up = name.to_ascii_uppercase();
+    let pins = wire_pin_points(sch, comp);
+    if matches!(up.as_str(), "PROBER" | "PROBEB" | "PROBE" | "PROBEPROBE") {
+        draw_probe_symbol(ctx, sch, comp, &up);
+        return;
+    }
+    if up == "VOLT" {
+        draw_volt_symbol(ctx, sch, comp);
+        return;
+    }
+    if matches!(up.as_str(), "JK3" | "JK3N" | "JK3L" | "JK") {
+        draw_jk_symbol(ctx, sch, comp, &up);
+        return;
+    }
+    if let Some((single, n)) = digital_gate_inputs(name) {
+        if ctx.gost {
+            draw_gost_gate(ctx, comp, name, n);
+        } else {
+            draw_gate_standard(ctx, comp, name, single, n);
+        }
+        return;
+    }
+    // Generic digital block fallback.
     let (min, max) = external_box(sch, comp);
     ctx.rect(min, max, Color32::WHITE, ctx.stroke(1.15));
     for (_, p) in &pins {
         ctx.circle(*p, 1.6, INK, Stroke::NONE);
     }
     let fs = (8.0 * ctx.zoom).clamp(8.0, 15.0);
-    ctx.text((min + max) / 2.0, Align2::CENTER_CENTER, name, fs, INK);
+    let label = name.trim_end_matches(|c: char| c.is_ascii_digit());
+    ctx.text((min + max) / 2.0, Align2::CENTER_CENTER, if label.is_empty() { name } else { label }, fs, INK);
     let _ = gate_body_points;
 }
 

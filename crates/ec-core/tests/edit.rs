@@ -128,7 +128,8 @@ fn digital_library_cells_have_standard_pin_geometry() {
     let u1 = sch.add_external("DIGITAL", "And4", Point::new(100, 100));
     assert_eq!(sch.components[u1].ref_id, "U1");
     let c = &sch.components[u1];
-    assert_eq!(c.pins.as_ref().unwrap().len(), 5);
+    assert!(c.pins.is_none(), "external digital geometry is computed from name+rotation");
+    assert_eq!(c.known_pins().unwrap().len(), 5);
     assert_eq!(c.pin_position(0), Some(Point::new(80, 120)));
     assert_eq!(c.pin_position(1), Some(Point::new(80, 110)));
     assert_eq!(c.pin_position(2), Some(Point::new(80, 90)));
@@ -218,4 +219,56 @@ fn wire_segments_can_be_moved_apart() {
     let (sch2, _) = project::from_json(&json).unwrap();
     assert_eq!(sch2.wire_points(&sch2.wires[w]).first(), Some(&p1));
     assert_eq!(sch2.wire_points(&sch2.wires[w]).last(), Some(&p2));
+}
+
+
+#[test]
+fn rotated_external_digital_pins_and_dynamic_gate_expansion() {
+    use ec_core::orientation_transform;
+    // EWB orientation transform matrix on ProbeR pin offset (20, 0):
+    // code 0 right, 2 left, 3 up, 5 down.
+    assert_eq!(orientation_transform(0, 20, 0), (20, 0));
+    assert_eq!(orientation_transform(2, 20, 0), (-20, 0));
+    assert_eq!(orientation_transform(3, 20, 0), (0, 20));
+    assert_eq!(orientation_transform(5, 20, 0), (0, -20));
+    // And2 rot=1 (CCW 90) and rot=3 (mirrored vertical) pin offsets.
+    assert_eq!(orientation_transform(1, -20, 10), (-10, -20));
+    assert_eq!(orientation_transform(1, 40, 0), (0, 40));
+    assert_eq!(orientation_transform(3, -20, 10), (10, -20));
+    assert_eq!(orientation_transform(7, 0, -20), (-20, 0));
+
+    let mut sch = Schematic::default();
+    let probe = sch.add_external("DIGITAL", "ProbeR", Point::new(1258, 1017));
+    sch.components[probe].rotation = 5;
+    assert_eq!(sch.components[probe].pin_position(0), Some(Point::new(1258, 997)));
+
+    // Dynamic gate: palette chip "AND" is a 2-input gate whose inputs can grow.
+    let gate = sch.add_external("DIGITAL", "AND", Point::new(400, 300));
+    assert_eq!(Schematic::gate_input_count(&sch.components[gate]), Some(2));
+    assert_eq!(sch.components[gate].pin_position(0), Some(Point::new(380, 310)));
+    assert_eq!(sch.components[gate].pin_position(1), Some(Point::new(380, 290)));
+    assert_eq!(sch.components[gate].pin_position(2), Some(Point::new(440, 300)));
+    let r = sch.add_builtin(1, Point::new(520, 300), 0);
+    let rp = sch.component_pins(r)[0].1;
+    let w_out = sch.add_wire(Endpoint { element: gate, pin: 2 }, Endpoint { element: r, pin: 0 });
+    let w_in = sch.add_wire(Endpoint { element: gate, pin: 0 }, Endpoint { element: r, pin: 1 });
+    // Expanding adds input pin #2, moves the old output wire from pin 2 to pin 3.
+    let new_input = sch.expand_gate_inputs(gate).unwrap();
+    assert_eq!(new_input, 2);
+    match &sch.components[gate].kind {
+        ec_core::ElementKind::External { name, .. } => assert_eq!(name, "AND3"),
+        _ => panic!("expected external gate"),
+    }
+    assert_eq!(sch.wires[w_out].from, Endpoint { element: gate, pin: 3 });
+    assert_eq!(sch.wires[w_in].from, Endpoint { element: gate, pin: 0 });
+    assert_eq!(sch.components[gate].pin_position(new_input), Some(Point::new(380, 290)));
+    // Existing wires are rerouted to the new geometry and still end on pins.
+    let wp = sch.wire_points(&sch.wires[w_out]);
+    assert_eq!(*wp.first().unwrap(), sch.components[gate].pin_position(3).unwrap());
+    assert_eq!(*wp.last().unwrap(), sch.components[r].pin_position(0).unwrap());
+    // Expanding a second time grows to 4 inputs and reuses the old output pin.
+    assert_eq!(sch.expand_gate_inputs(gate), Some(3));
+    assert_eq!(sch.wires[w_out].from.pin, 4);
+    assert_eq!(Schematic::gate_input_count(&sch.components[gate]), Some(4));
+    let _ = rp;
 }

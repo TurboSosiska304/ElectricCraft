@@ -88,6 +88,7 @@ impl Component {
             ElementKind::External { library, name } if library.eq_ignore_ascii_case("DIGITAL") => {
                 let pins = crate::edit::digital_pin_offsets(name)?;
                 let &(_, dx, dy) = pins.iter().find(|(p, _, _)| *p == pin)?;
+                let (dx, dy) = orientation_transform(self.rotation, dx, dy);
                 Some(self.position.offset(dx, dy))
             }
             ElementKind::Instrument(n) => {
@@ -109,7 +110,14 @@ impl Component {
         }
         match &self.kind {
             ElementKind::External { library, name } if library.eq_ignore_ascii_case("DIGITAL") => {
-                crate::edit::digital_pin_offsets(name)
+                crate::edit::digital_pin_offsets(name).map(|pins| {
+                    pins.into_iter()
+                        .map(|(p, dx, dy)| {
+                            let (dx, dy) = orientation_transform(self.rotation, dx, dy);
+                            (p, dx, dy)
+                        })
+                        .collect()
+                })
             }
             ElementKind::Instrument(n) if matches!(n, 6 | 7) => {
                 let mut pins = Vec::new();
@@ -285,6 +293,22 @@ pub fn step(d: u8, n: i32, p: Point) -> Point {
 
 pub fn opposite_dir(d: u8) -> u8 {
     ((d & 0x3) << 2) | ((d & 0xC) >> 2)
+}
+
+/// EWB component orientation code (0..7) applied to a pin offset.
+/// The eight codes are the dihedral symmetries of the symbol in y-up
+/// schematic coordinates (rotations and reflections, as used by EWB 5.12).
+pub fn orientation_transform(rotation: u8, dx: i32, dy: i32) -> (i32, i32) {
+    match rotation & 7 {
+        0 => (dx, dy),
+        1 => (-dy, dx),  // 90° CCW
+        2 => (-dx, -dy), // 180°
+        3 => (dy, dx),   // 90° CCW + mirror X
+        4 => (dx, -dy),  // mirror X
+        5 => (-dy, -dx), // 270° CCW + mirror X
+        6 => (-dx, dy),  // mirror Y
+        _ => (dy, -dx),  // 270° CCW (90° CW)
+    }
 }
 
 /// Simple orthogonal (Manhattan) route between two points: one segment when
