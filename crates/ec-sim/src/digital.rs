@@ -51,6 +51,8 @@ enum GateKind {
     Nor(usize),
     Xor(usize),
     Xnor(usize),
+    HalfAdder,
+    FullAdder,
 }
 
 #[derive(Debug, Clone)]
@@ -58,20 +60,32 @@ struct Gate {
     ref_id: String,
     kind: GateKind,
     inputs: Vec<Option<usize>>,
-    output: Option<usize>,
+    /// Output nets indexed by output pin order (0 = main output; adders have 2).
+    outputs: Vec<Option<usize>>,
 }
 
 impl GateKind {
-    fn eval(&self, ins: &[bool]) -> bool {
+    fn eval(&self, ins: &[bool]) -> Vec<bool> {
         match self {
-            GateKind::Not => !ins.first().copied().unwrap_or(false),
-            GateKind::Buf => ins.first().copied().unwrap_or(false),
-            GateKind::And(_) => ins.iter().all(|&b| b),
-            GateKind::Nand(_) => !ins.iter().all(|&b| b),
-            GateKind::Or(_) => ins.iter().any(|&b| b),
-            GateKind::Nor(_) => !ins.iter().any(|&b| b),
-            GateKind::Xor(_) => ins.iter().filter(|&&b| b).count() % 2 == 1,
-            GateKind::Xnor(_) => ins.iter().filter(|&&b| b).count() % 2 == 0,
+            GateKind::Not => vec![!ins.first().copied().unwrap_or(false)],
+            GateKind::Buf => vec![ins.first().copied().unwrap_or(false)],
+            GateKind::And(_) => vec![ins.iter().all(|&b| b)],
+            GateKind::Nand(_) => vec![!ins.iter().all(|&b| b)],
+            GateKind::Or(_) => vec![ins.iter().any(|&b| b)],
+            GateKind::Nor(_) => vec![!ins.iter().any(|&b| b)],
+            GateKind::Xor(_) => vec![ins.iter().filter(|&&b| b).count() % 2 == 1],
+            GateKind::Xnor(_) => vec![ins.iter().filter(|&&b| b).count() % 2 == 0],
+            GateKind::HalfAdder => {
+                let a = ins.first().copied().unwrap_or(false);
+                let b = ins.get(1).copied().unwrap_or(false);
+                vec![a ^ b, a & b]
+            }
+            GateKind::FullAdder => {
+                let a = ins.first().copied().unwrap_or(false);
+                let b = ins.get(1).copied().unwrap_or(false);
+                let c = ins.get(2).copied().unwrap_or(false);
+                vec![a ^ b ^ c, (a & b) | (c & (a ^ b))]
+            }
         }
     }
     fn input_count(&self) -> usize {
@@ -83,6 +97,14 @@ impl GateKind {
             | GateKind::Nor(n)
             | GateKind::Xor(n)
             | GateKind::Xnor(n) => *n,
+            GateKind::HalfAdder => 2,
+            GateKind::FullAdder => 3,
+        }
+    }
+    fn output_count(&self) -> usize {
+        match self {
+            GateKind::HalfAdder | GateKind::FullAdder => 2,
+            _ => 1,
         }
     }
 }
@@ -94,6 +116,8 @@ fn classify_gate(name: &str) -> Option<GateKind> {
         "BUF" | "BUFFER" => return Some(GateKind::Buf),
         "XOR" | "XOR2" => return Some(GateKind::Xor(2)),
         "XNOR" | "XNOR2" => return Some(GateKind::Xnor(2)),
+        "HA" | "HALFADDER" => return Some(GateKind::HalfAdder),
+        "FA" | "FULLADDER" => return Some(GateKind::FullAdder),
         _ => {}
     }
     for (prefix, kind) in [
@@ -313,13 +337,19 @@ pub fn simulate_digital(sch: &Schematic, opts: &SimOptions) -> Result<DigitalRes
                         }
                         inputs_nodes.push(node.filter(|&x| x != 0));
                     }
-                    let out_node = circuit
-                        .pin_node
-                        .get(&(c.id, n as u32))
-                        .copied()
-                        .filter(|&x| x != 0);
-                    if let Some(node) = out_node {
-                        touched[node] = true;
+                    let out_count = kind.output_count();
+                    let mut outputs = Vec::with_capacity(out_count);
+                    for k in 0..out_count {
+                        let pin = (n + k) as u32;
+                        let out_node = circuit
+                            .pin_node
+                            .get(&(c.id, pin))
+                            .copied()
+                            .filter(|&x| x != 0);
+                        if let Some(node) = out_node {
+                            touched[node] = true;
+                        }
+                        outputs.push(out_node);
                     }
                     gates.push(Gate {
                         ref_id: if c.ref_id.is_empty() {
@@ -329,7 +359,7 @@ pub fn simulate_digital(sch: &Schematic, opts: &SimOptions) -> Result<DigitalRes
                         },
                         kind,
                         inputs: inputs_nodes,
-                        output: out_node,
+                        outputs,
                     });
                     continue;
                 }
@@ -339,8 +369,10 @@ pub fn simulate_digital(sch: &Schematic, opts: &SimOptions) -> Result<DigitalRes
                 }
             }
             ElementKind::Instrument(7) => {
-                // Logic Analyzer: all connected pins are observers.
-                let pins = pins_of_element(&circuit, c.id);
+                // Logic Analyzer: only pins actually attached to a wire are
+                // observer channels; unconnected pins must not appear as flat traces.
+                let mut pins = pins_of_element(&circuit, c.id);
+                pins.retain(|p| wired_pins.contains(&(c.id, *p)));
                 let base = if c.ref_id.is_empty() {
                     format!("LogicAnalyzer#{}", c.id)
                 } else {
@@ -392,8 +424,11 @@ pub fn simulate_digital(sch: &Schematic, opts: &SimOptions) -> Result<DigitalRes
                 .iter()
                 .map(|o| o.map(|n| net_state[n]).unwrap_or(false))
                 .collect();
-            let val = g.kind.eval(&ins);
-            if let Some(outn) = g.output {
+            let vals = g.kind.eval(&ins);
+            for (k, val) in vals.into_iter().enumerate() {
+                let Some(outn) = g.outputs.get(k).copied().flatten() else {
+                    continue;
+                };
                 if outn != 0 && outn < n_nodes && net_state[outn] != val {
                     if let Some(d) = drivers[outn] {
                         if d != val && iter == 0 {

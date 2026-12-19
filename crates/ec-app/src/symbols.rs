@@ -205,10 +205,10 @@ fn special_bounds(sch: &Schematic, comp: &Component) -> Option<(Vec2, Vec2)> {
                 return Some((pos + Vec2::new(-22.0, -22.0), pos + Vec2::new(42.0, 42.0)));
             }
             if up == "HA" {
-                return Some((pos + Vec2::new(-20.0, 0.0), pos + Vec2::new(40.0, 20.0)));
+                return Some((pos + Vec2::new(-22.0, -18.0), pos + Vec2::new(42.0, 38.0)));
             }
             if up == "FA" {
-                return Some((pos + Vec2::new(-20.0, -20.0), pos + Vec2::new(40.0, 40.0)));
+                return Some((pos + Vec2::new(-22.0, -24.0), pos + Vec2::new(42.0, 44.0)));
             }
             if let Some((min, max)) = pts_bounds(&pins.iter().map(|(_, p)| *p).collect::<Vec<_>>(), 4.0) {
                 return Some((min, max));
@@ -1563,6 +1563,35 @@ fn draw_macro_icon(ctx: &PainterCtx, sch: &Schematic, comp: &Component, name: &s
     ctx.text((min + max) / 2.0, Align2::CENTER_CENTER, name, fs, INK);
 }
 
+/// EWB-style half/full adder block: rectangular body with pin letters
+/// A, B (inputs), Ci/Co (carry in/out) and Σ (sum), matching DIGITAL.HA / FA.
+fn draw_adder_symbol(ctx: &PainterCtx, _sch: &Schematic, comp: &Component, up: &str) {
+    let pos = pos_of(comp);
+    let st = ctx.stroke(1.15);
+    let min = pos + Vec2::new(-20.0, -15.0);
+    let max = pos + Vec2::new(40.0, 35.0);
+    if up == "FA" {
+        // Carry-in (pin 2) on top and carry-out (pin 4) on bottom have short
+        // leads to the body edges (pins themselves are at +40 / -20).
+        ctx.line(pos + Vec2::new(10.0, 35.0), pos + Vec2::new(10.0, 40.0), st);
+        ctx.line(pos + Vec2::new(10.0, -15.0), pos + Vec2::new(10.0, -20.0), st);
+    }
+    ctx.rect(min, max, Color32::WHITE, st);
+    let fs = (8.6 * ctx.zoom).clamp(7.2, 14.0);
+    if up == "HA" {
+        ctx.text(pos + Vec2::new(-14.0, 20.0), Align2::LEFT_CENTER, "A", fs, INK);
+        ctx.text(pos + Vec2::new(-14.0, 0.0), Align2::LEFT_CENTER, "B", fs, INK);
+        ctx.text(pos + Vec2::new(36.0, 20.0), Align2::RIGHT_CENTER, "Σ", fs, INK);
+        ctx.text(pos + Vec2::new(36.0, 0.0), Align2::RIGHT_CENTER, "Co", fs, INK);
+    } else {
+        ctx.text(pos + Vec2::new(10.0, 27.0), Align2::CENTER_CENTER, "Ci", fs, INK);
+        ctx.text(pos + Vec2::new(-14.0, 20.0), Align2::LEFT_CENTER, "A", fs, INK);
+        ctx.text(pos + Vec2::new(-14.0, 0.0), Align2::LEFT_CENTER, "B", fs, INK);
+        ctx.text(pos + Vec2::new(36.0, 10.0), Align2::RIGHT_CENTER, "Σ", fs, INK);
+        ctx.text(pos + Vec2::new(12.0, -7.0), Align2::CENTER_CENTER, "Co", fs, INK);
+    }
+}
+
 fn draw_dn_symbol(ctx: &PainterCtx, _sch: &Schematic, comp: &Component) {
     let pos = pos_of(comp);
     let st = ctx.stroke(1.15);
@@ -1845,6 +1874,10 @@ fn draw_digital_cell(ctx: &PainterCtx, sch: &Schematic, comp: &Component, name: 
     }
     if up == "VOLT" {
         draw_volt_symbol(ctx, sch, comp);
+        return;
+    }
+    if up == "HA" || up == "FA" {
+        draw_adder_symbol(ctx, sch, comp, &up);
         return;
     }
     if matches!(up.as_str(), "JK3" | "JK3N" | "JK3L" | "JK") {

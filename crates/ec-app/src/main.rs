@@ -900,6 +900,7 @@ impl App {
                 if let Some(id) = la {
                     self.logic_analyzer.open = true;
                     self.logic_analyzer.element = Some(id);
+                    self.sync_la_connected();
                 }
                 if let Some(id) = wg {
                     self.open_wordgen(id);
@@ -966,7 +967,23 @@ impl App {
         }
     }
 
+    /// Recompute which Logic Analyzer channels are actually wired to the sheet.
+    fn sync_la_connected(&mut self) {
+        let mut mask = [false; 16];
+        if let (Some(id), Some(doc)) = (self.logic_analyzer.element, self.doc.as_ref()) {
+            for w in &doc.schematic.wires {
+                for ep in [&w.from, &w.to] {
+                    if ep.element == id && ep.pin < 16 {
+                        mask[ep.pin as usize] = true;
+                    }
+                }
+            }
+        }
+        self.logic_analyzer.connected = mask;
+    }
+
     fn capture_la_snapshot(&mut self) {
+        self.sync_la_connected();
         let Some(id) = self.logic_analyzer.element else {
             return;
         };
@@ -1020,6 +1037,7 @@ impl App {
     }
 
     fn run_digital_step(&mut self) {
+        self.sync_la_connected();
         self.sync_wordgen_inputs();
         if let Some(sch) = self.doc.as_ref().map(|d| d.schematic.clone()) {
             self.sim.mode = SimMode::Digital;
@@ -1043,6 +1061,7 @@ impl App {
     }
 
     fn wordgen_burst(&mut self) {
+        self.sync_la_connected();
         let initial = self.wordgen.initial;
         let final_word = self.wordgen.final_word.max(initial);
         self.wordgen.burst = false;
@@ -2112,15 +2131,21 @@ impl App {
                                     for name in DIGITAL_LIBRARY_CHIPS {
                                         let item = PaletteItem::Library(name);
                                         let active = self.tool == Tool::Place(item);
-                                        let hint = if matches!(name, "AND" | "NAND" | "OR" | "NOR" | "XOR" | "XNOR") {
-                                            format!("DIGITAL:{name} — dynamic gate: click to place or drag onto the sheet, then bring Wire to its body to add inputs")
-                                        } else {
-                                            format!("DIGITAL:{name} — click or drag onto the sheet")
+                                        let hint = match name {
+                                            "AND" | "NAND" | "OR" | "NOR" | "XOR" | "XNOR" => format!("DIGITAL:{name} — dynamic gate: click to place or drag onto the sheet, then bring Wire to its body to add inputs"),
+                                            "ProbeR" => "DIGITAL:ProbeR — red logic probe: lights red on logic 1".to_string(),
+                                            "ProbeB" => "DIGITAL:ProbeB — blue logic probe: lights blue on logic 1".to_string(),
+                                            _ => format!("DIGITAL:{name} — click or drag onto the sheet"),
+                                        };
+                                        let chip_color = match name {
+                                            "ProbeR" => Color32::from_rgb(239, 68, 68),
+                                            "ProbeB" => Color32::from_rgb(59, 130, 246),
+                                            _ => group_color(catalog::PartGroup::Digital),
                                         };
                                         let resp = palette_chip(
                                             ui,
                                             name,
-                                            group_color(catalog::PartGroup::Digital),
+                                            chip_color,
                                             &hint,
                                             active,
                                             item,
@@ -3067,6 +3092,7 @@ impl App {
             }
             self.logic_analyzer.open = true;
             self.logic_analyzer.element = Some(id);
+            self.sync_la_connected();
         }
         if do_new {
             self.new_blank();
@@ -4834,26 +4860,35 @@ impl App {
                                     pos2(rect.left() + label_w, rect.top() + 6.0),
                                     pos2(rect.right() - 6.0, rect.bottom() - 16.0),
                                 );
-                                let any_connected = connected.iter().any(|&v| v);
-                                let base_row_h = plot.height() / 16.0;
-                                // In a strongly compressed window only connected channels
-                                // are shown; if even those do not fit, the list scrolls.
-                                let compact = base_row_h < 12.0 && any_connected;
-                                let mut channels: Vec<usize> = if compact {
-                                    (0..16usize).filter(|k| connected[*k]).collect()
-                                } else {
-                                    (0..16usize).collect()
-                                };
-                                if channels.is_empty() {
-                                    channels = (0..16usize).collect();
-                                }
+                                // Show ONLY channels that are wired to the sheet;
+                                // never render flat traces for unconnected pins.
+                                let channels: Vec<usize> = (0..16usize)
+                                    .filter(|k| connected[*k])
+                                    .collect();
                                 let min_row_h = 12.0_f32;
-                                let visible_count = ((plot.height() / min_row_h).floor() as usize)
-                                    .clamp(1, channels.len());
+                                let visible_count = if channels.is_empty() {
+                                    0
+                                } else {
+                                    ((plot.height() / min_row_h).floor() as usize)
+                                        .clamp(1, channels.len())
+                                };
                                 let max_chan_scroll = channels.len().saturating_sub(visible_count);
                                 chan_scroll = chan_scroll.min(max_chan_scroll);
-                                let row_h = plot.height() / visible_count as f32;
+                                let row_h = if visible_count > 0 {
+                                    plot.height() / visible_count as f32
+                                } else {
+                                    plot.height()
+                                };
                                 let div_w = plot.width() / 10.0;
+                                if channels.is_empty() {
+                                    p.text(
+                                        plot.center(),
+                                        Align2::CENTER_CENTER,
+                                        "No channels connected",
+                                        FontId::proportional(11.0),
+                                        MUTED,
+                                    );
+                                }
                                 // Row backgrounds + channel labels.
                                 for row in 0..visible_count {
                                     let k = channels[chan_scroll + row];
@@ -4918,7 +4953,7 @@ impl App {
                                 }
                                 let x_of = |s: f32| plot.left() + 8.0 + (s - scroll) * px_per_sample;
                                 let clipped = p.with_clip_rect(plot.shrink(0.5));
-                                if n > 0 {
+                                if n > 0 && visible_count > 0 {
                                     for row in 0..visible_count {
                                         let k = channels[chan_scroll + row];
                                         let row_y = plot.top() + (row as f32 + 0.5) * row_h;
@@ -4968,7 +5003,7 @@ impl App {
                                 }
                                 // Cursors T1 (red) / T2 (blue), clamped to visible window.
                                 let max_idx = n.saturating_sub(1) as f32;
-                                if n > 0 {
+                                if n > 0 && visible_count > 0 {
                                     let vis_hi = (scroll + (visible - 1.0).floor())
                                         .clamp(scroll, max_idx);
                                     t1 = t1.clamp(scroll, vis_hi);
@@ -5012,10 +5047,8 @@ impl App {
                                         [pos2(x1, plot.top()), pos2(x1, plot.bottom())],
                                         Stroke::new(1.5_f32, CURSOR_RED),
                                     );
-                                    p.line_segment(
-                                        [pos2(x2, plot.top()), pos2(x2, plot.bottom())],
-                                        Stroke::new(1.5_f32, CURSOR_BLUE),
-                                    );
+                                    // T2 is marked with a small top handle only;
+                                    // no full-height blue stripe across the plot.
                                     for (x, col) in [(x1, CURSOR_RED), (x2, CURSOR_BLUE)] {
                                         p.add(Shape::convex_polygon(
                                             vec![
@@ -5847,7 +5880,7 @@ impl App {
                         "• Transient: задай dt и tstop, при необходимости UIC (нулевые начальные условия); трассы включаются галочками над графиком.",
                         "• Переключатели Switches замыкаются галочками; входы Word Generator в цифровом режиме задаются паттерном Word Generator (или галочками в панели Simulate, если прибор не открыт).",
                         "• Поддерживаются: R, L, C, батареи/DC и синусоидальные источники, диоды/LED/стабилитроны, NPN/PNP, идеальные ОУ, лампы, предохранители, вольтметр/амперметр; цифровые NOT/NAND/AND/OR/NOR/XOR/XNOR, ProbeR/ProbeB/Volt, Logic Analyzer.",
-                        "• Пока не моделируются: макроблоки ANALOG:* (555, макромодели ОУ), MOSFET/JFET, управляемые источники, последовательностные DIGITAL-ячейки (триггеры, сумматоры) — они дают предупреждение.",
+                        "• Пока не моделируются: макроблоки ANALOG:* (555, макромодели ОУ), MOSFET/JFET, управляемые источники, последовательностные DIGITAL-ячейки (триггеры JK/DN, счётчики) — они дают предупреждение; комбинационные сумматоры HA/FA моделируются.",
                     ] { ui.label(RichText::new(line).size(12.5).color(MUTED)); }
                     ui.add_space(8.0);
                     ui.label(RichText::new("Что попробовать").size(15.0).strong().color(TEXT));
@@ -7183,7 +7216,10 @@ fn palette_tooltip_ui(
         center: Vec2::new((min.x + max.x) / 2.0, (min.y + max.y) / 2.0),
         zoom,
     };
-    let signals = HashMap::new();
+    let mut signals = HashMap::new();
+    if matches!(item, PaletteItem::Library("ProbeR" | "ProbeB" | "Probe")) {
+        signals.insert((0usize, 0u32), true);
+    }
     {
         let pctx = PainterCtx {
             p: &p,
@@ -8524,6 +8560,76 @@ mod tests {
             "top-left corner resizes the whole window: before {size1:?} after {size2:?}"
         );
         assert!(app.wordgen.pos.x < vis1.left() - 15.0 && app.wordgen.pos.y < vis1.top() - 25.0);
+    }
+
+    #[test]
+    fn lr3_ha_fa_probes_light_and_la_hides_unconnected_channels() {
+        let ctx = test_ctx();
+        let lr3 = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../labs_for_tests/lr3/lr3_v26.ewb");
+        if !lr3.is_file() {
+            return;
+        }
+        let mut app = App::fresh(None);
+        app.load_path(&lr3);
+        for _ in 0..4 {
+            frame_plain(&ctx, &mut app);
+        }
+        // Drive WordGen low bit and run the simulated HA/FA ripple chain.
+        app.wordgen.current_addr = 0;
+        app.wordgen.data.insert(0, 1);
+        app.sync_wordgen_inputs();
+        app.run_digital_silent();
+        let d = match app.sim.result.as_ref().expect("lr3 digital result") {
+            SimOutput::Digital(d) => d,
+            _ => panic!("expected digital output"),
+        };
+        assert!(
+            d.warnings.iter().all(|w| !w.contains("HA") && !w.contains("FA")),
+            "HA/FA must be simulated, warnings={:?}",
+            d.warnings
+        );
+        assert!(
+            d.probes.iter().any(|p| p.value),
+            "at least one ProbeR illuminates for word 0001"
+        );
+        // Logic Analyzer: only wired channels are captured/displayed.
+        let la_file = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../labs_for_tests/lr4/kn/lr_4_async_rs_i_ne.ewb");
+        if !la_file.is_file() {
+            return;
+        }
+        let mut app = App::fresh(None);
+        app.load_path(&la_file);
+        for _ in 0..4 {
+            frame_plain(&ctx, &mut app);
+        }
+        app.logic_analyzer.clear_capture();
+        app.wordgen_burst();
+        let la_id = app.logic_analyzer.element.expect("LA element");
+        let connected_count = app.logic_analyzer.connected.iter().filter(|&&v| v).count();
+        assert_eq!(connected_count, 4, "only wired LA channels are connected");
+        let d = match app.sim.result.as_ref().expect("la digital result") {
+            SimOutput::Digital(d) => d,
+            _ => panic!("expected digital output"),
+        };
+        let mut la_pins: Vec<u32> = d
+            .probes
+            .iter()
+            .filter(|p| p.element == la_id)
+            .map(|p| p.pin)
+            .collect();
+        la_pins.sort_unstable();
+        assert_eq!(la_pins, vec![0, 1, 2, 3], "LA sim only exposes wired pins");
+        let snap = app.logic_analyzer.history.last().expect("LA capture history");
+        assert!(snap[0].is_some() && snap[3].is_some());
+        assert!(snap[4..].iter().all(|v| v.is_none()), "unconnected channels are not captured");
+        // The LA UI renders without panic in both normal and compressed heights.
+        frame_plain(&ctx, &mut app);
+        app.logic_analyzer.last_size = vec2(LA_MIN_SIZE[0], LA_MIN_SIZE[1]);
+        frame_plain(&ctx, &mut app);
+        app.logic_analyzer.last_size = vec2(LA_DEFAULT_SIZE[0], LA_DEFAULT_SIZE[1]);
+        frame_plain(&ctx, &mut app);
     }
 
 }

@@ -149,3 +149,73 @@ fn connector_ties_pins_in_netlist() {
     assert_eq!(n0, n1);
     assert_eq!(n1, n2);
 }
+
+
+#[test]
+fn digital_ha_fa_truth_tables_and_la_only_wired_channels() {
+    let mut sch = Schematic::default();
+    sch.add_instrument(6, Point::new(0, 0)); // 0: Word Generator
+    sch.components.push(ext(1, "HA1", "HA")); // 1: A,B -> Sum(pin2), Carry(pin3)
+    sch.components.push(ext(2, "FA1", "FA")); // 2: A,B,Ci -> Sum(pin3), Co(pin4)
+    sch.components.push(ext(3, "P1", "ProbeR")); // 3: HA sum
+    sch.components.push(ext(4, "P2", "ProbeR")); // 4: HA carry
+    sch.components.push(ext(5, "P3", "ProbeR")); // 5: FA sum
+    sch.components.push(ext(6, "P4", "ProbeR")); // 6: FA carry
+    sch.add_instrument(7, Point::new(200, 0)); // 7: Logic Analyzer (some pins unwired)
+    for (wg_pin, ha_pin) in [(0u32, 0u32), (1, 1)] {
+        wire(&mut sch, (0, wg_pin), (1, ha_pin));
+        wire(&mut sch, (0, wg_pin), (2, ha_pin));
+    }
+    wire(&mut sch, (0, 2), (2, 2)); // Cin
+    wire(&mut sch, (1, 2), (3, 0));
+    wire(&mut sch, (1, 3), (4, 0));
+    wire(&mut sch, (2, 3), (5, 0));
+    wire(&mut sch, (2, 4), (6, 0));
+    // Only LA channels 0 and 2 are attached.
+    wire(&mut sch, (1, 2), (7, 0));
+    wire(&mut sch, (2, 4), (7, 2));
+
+    let mut opts = SimOptions::default();
+    for a in [false, true] {
+        for b in [false, true] {
+            for c in [false, true] {
+                opts.digital_inputs.clear();
+                opts.digital_inputs.insert((0, 0), a);
+                opts.digital_inputs.insert((0, 1), b);
+                opts.digital_inputs.insert((0, 2), c);
+                let res = simulate_digital(&sch, &opts).unwrap();
+                assert!(res.settled, "a={a} b={b} c={c}");
+                assert!(
+                    res.warnings.iter().all(|w| !w.contains("HA") && !w.contains("FA")),
+                    "adders must be simulated, warnings={:?}",
+                    res.warnings
+                );
+                let pv = |el: usize| {
+                    res.probes
+                        .iter()
+                        .find(|p| p.element == el)
+                        .map(|p| p.value)
+                        .unwrap()
+                };
+                let ha_sum = pv(3);
+                let ha_carry = pv(4);
+                let fa_sum = pv(5);
+                let fa_carry = pv(6);
+                assert_eq!((ha_sum, ha_carry), (a ^ b, a & b), "HA for a={a} b={b}");
+                let s = a ^ b ^ c;
+                let co = (a & b) | (c & (a ^ b));
+                assert_eq!((fa_sum, fa_carry), (s, co), "FA for {a}{b}{c}");
+                let la: Vec<u32> = res
+                    .probes
+                    .iter()
+                    .filter(|p| p.element == 7)
+                    .map(|p| p.pin)
+                    .collect();
+                assert_eq!(la, vec![0, 2], "only wired LA channels are probed");
+                let la0 = res.probes.iter().find(|p| p.element == 7 && p.pin == 0).unwrap().value;
+                let la2 = res.probes.iter().find(|p| p.element == 7 && p.pin == 2).unwrap().value;
+                assert_eq!((la0, la2), (a ^ b, co));
+            }
+        }
+    }
+}
