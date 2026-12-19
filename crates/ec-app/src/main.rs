@@ -720,9 +720,13 @@ fn install_style(ctx: &egui::Context) {
 }
 
 impl App {
-    fn new(cc: &eframe::CreationContext<'_>, initial: Option<PathBuf>) -> Self {
+    fn new(cc: &eframe::CreationContext<'_>, initial: Option<PathBuf>, start_blank: bool) -> Self {
         install_style(&cc.egui_ctx);
-        Self::fresh(initial)
+        let mut app = Self::fresh(initial);
+        if start_blank && app.doc.is_none() {
+            app.new_blank();
+        }
+        app
     }
 
     fn fresh(initial: Option<PathBuf>) -> Self {
@@ -6594,11 +6598,18 @@ fn short_type_name(c: &ec_core::Component) -> String {
 
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().collect();
-    let initial = args
+    let start_blank = args
         .iter()
         .skip(1)
-        .find(|a| !a.starts_with('-'))
-        .map(PathBuf::from);
+        .any(|a| a == "--new" || a == "-n");
+    let initial = if start_blank {
+        None
+    } else {
+        args.iter()
+            .skip(1)
+            .find(|a| !a.starts_with('-'))
+            .map(PathBuf::from)
+    };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1440.0, 900.0])
@@ -6610,7 +6621,7 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "ElectricCraft",
         options,
-        Box::new(move |cc| Ok(Box::new(App::new(cc, initial)))),
+        Box::new(move |cc| Ok(Box::new(App::new(cc, initial, start_blank)))),
     )
 }
 
