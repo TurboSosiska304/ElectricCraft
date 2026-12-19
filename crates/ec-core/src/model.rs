@@ -136,104 +136,94 @@ impl Component {
         matches!(self.kind, ElementKind::Builtin(9))
     }
 
-    /// Human readable primary value, e.g. `3.3 kΩ`, `0.01 µF`, `5 V`.
+    /// Human readable primary value in EWB style, e.g. `3.3 k Ohm`, `0.01 uF`, `5 V`.
     pub fn value_label(&self) -> Option<String> {
         let v = *self.values.first()?;
         let code = self.model_units.first().copied().unwrap_or(0);
-        let (num, unit) = match self.kind {
+        let fmt = |val: f64, unit: &str| format!("{} {}", trim_plain(val), unit);
+        match self.kind {
             ElementKind::Builtin(1) => {
-                // Resistor: model units 0 = Ω, 1 = kΩ, 2 = MΩ
                 let u = match code {
-                    0 => "Ω",
-                    1 => "kΩ",
-                    2 => "MΩ",
-                    3 => "mΩ",
-                    _ => "Ω",
+                    0 => "Ohm",
+                    1 => "k Ohm",
+                    2 => "M Ohm",
+                    3 => "m Ohm",
+                    _ => "Ohm",
                 };
-                (v, u.to_string())
+                Some(fmt(v, u))
             }
             ElementKind::Builtin(3) => {
-                // Capacitor: 0 = pF, 1 = nF, 2 = µF, 3 = mF
                 let u = match code {
                     0 => "pF",
                     1 => "nF",
-                    2 => "µF",
+                    2 => "uF",
                     3 => "mF",
                     _ => "F",
                 };
-                (v, u.to_string())
+                Some(fmt(v, u))
             }
             ElementKind::Builtin(6) => {
-                // Inductor: 0 = µH, 1 = mH, 2 = H, 3 = nH
                 let u = match code {
-                    0 => "µH",
+                    0 => "uH",
                     1 => "mH",
                     2 => "H",
                     3 => "nH",
                     _ => "H",
                 };
-                (v, u.to_string())
+                Some(fmt(v, u))
             }
             ElementKind::Builtin(2) => {
                 let u = match code {
-                    0 => "µV",
+                    0 => "uV",
                     1 => "mV",
                     2 => "V",
                     3 => "kV",
                     _ => "V",
                 };
-                (v, u.to_string())
+                Some(fmt(v, u))
             }
-            ElementKind::Builtin(0) => {
-                // AC voltage source: [amplitude, frequency, offset, ...]
-                let amp_unit = match code {
-                    0 => "µV",
-                    1 => "mV",
-                    2 => "V",
-                    3 => "kV",
-                    _ => "V",
+            ElementKind::Builtin(0) | ElementKind::Builtin(7) => {
+                let (amp_units, freq_units): (&[&str], &[&str]) = if matches!(
+                    self.kind,
+                    ElementKind::Builtin(0)
+                ) {
+                    (&["uV", "mV", "V", "kV"], &["Hz", "kHz", "MHz", "GHz"])
+                } else {
+                    (&["uA", "mA", "A", "kA"], &["Hz", "kHz", "MHz", "GHz"])
                 };
+                let amp_unit = amp_units.get(code.clamp(0, 3) as usize).copied().unwrap_or("V");
                 let freq = self.values.get(1).copied().unwrap_or(0.0);
                 let freq_code = self.model_units.get(1).copied().unwrap_or(0);
-                let freq_unit = match freq_code {
-                    0 => "Hz",
-                    1 => "kHz",
-                    2 => "MHz",
-                    3 => "GHz",
-                    _ => "Hz",
-                };
-                return Some(format!(
-                    "{} {}Hz",
-                    trim_num(v, amp_unit),
-                    trim_num(freq, freq_unit)
-                ));
+                let freq_unit = freq_units.get(freq_code.clamp(0, 3) as usize).copied().unwrap_or("Hz");
+                let phase = self.values.get(2).copied().unwrap_or(0.0);
+                Some(format!(
+                    "{} {}/{} {}/{} Deg",
+                    trim_plain(v),
+                    amp_unit,
+                    trim_plain(freq),
+                    freq_unit,
+                    trim_plain(phase)
+                ))
             }
-            ElementKind::Builtin(7) | ElementKind::Builtin(10) => {
+            ElementKind::Builtin(10) => {
                 let u = match code {
-                    0 => "A",
+                    0 => "uA",
                     1 => "mA",
-                    2 => "µA",
+                    2 => "A",
+                    3 => "kA",
                     _ => "A",
                 };
-                (v, u.to_string())
+                Some(fmt(v, u))
             }
-            ElementKind::Builtin(18) => return Some(format!("{} W", trim_plain(v))),
-            ElementKind::Builtin(8) | ElementKind::Builtin(39) | ElementKind::Builtin(9) => {
-                return None
+            ElementKind::Builtin(18) => {
+                let p = self.values.get(1).copied().unwrap_or(0.0);
+                Some(format!("{} V/{} W", trim_plain(v), trim_plain(p)))
             }
-            _ => return None,
-        };
-        Some(trim_num(num, &unit))
+            ElementKind::Builtin(8) | ElementKind::Builtin(39) | ElementKind::Builtin(9) => None,
+            _ => None,
+        }
     }
 
-    /// Value text for labels where the unit is already part of the string.
-    fn _unused(&self) {}
-}
-
-/// Format a number with minimal digits, appending a unit that already contains
-/// its own prefix (so `3.3` + `kΩ` -> `3.3 kΩ`).
-fn trim_num(v: f64, unit: &str) -> String {
-    format!("{} {}", trim_plain(v), unit)
 }
 
 fn trim_plain(v: f64) -> String {

@@ -161,14 +161,14 @@ fn dc_opamp_inverting_amplifier() {
     sch.components[rl].values[0] = 10.0;
     let gnd = sch.add_builtin(8, Point::new(50, 300), 0);
     let gnd2 = sch.add_builtin(8, Point::new(350, 300), 0);
-    // source + -> Rin pin0; Rin pin1 -> op pin1 (inverting)
+    // source + -> Rin pin0; Rin pin1 -> op pin0 (EWB inverting input)
     wire(&mut sch, (src, 0), (rin, 0));
-    wire(&mut sch, (rin, 1), (op, 1));
+    wire(&mut sch, (rin, 1), (op, 0));
     // feedback Rf from inverting input to output
     wire(&mut sch, (rin, 1), (rf, 0));
     wire(&mut sch, (rf, 1), (op, 2));
-    // non-inverting to ground
-    wire(&mut sch, (op, 0), (gnd2, 0));
+    // non-inverting input (pin 1) to ground
+    wire(&mut sch, (op, 1), (gnd2, 0));
     // load from output to ground
     wire(&mut sch, (op, 2), (rl, 0));
     wire(&mut sch, (rl, 1), (gnd2, 0));

@@ -15,7 +15,7 @@ use eframe::egui::{
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use symbols::{PainterCtx, Xf};
+use symbols::{PainterCtx, Xf, EWB_DARK, EWB_GRAY, EWB_SILVER};
 
 // ───────────────────────────── theme ─────────────────────────────
 
@@ -29,9 +29,9 @@ const MUTED: Color32 = Color32::from_rgb(138, 150, 168);
 const ACCENT: Color32 = Color32::from_rgb(56, 189, 248);
 const ACCENT_DIM: Color32 = Color32::from_rgb(18, 56, 76);
 const AMBER: Color32 = Color32::from_rgb(251, 191, 36);
-const PAPER: Color32 = Color32::from_rgb(244, 246, 249);
-const GRID_MINOR: Color32 = Color32::from_rgb(232, 237, 243);
-const GRID_MAJOR: Color32 = Color32::from_rgb(216, 224, 234);
+const PAPER: Color32 = Color32::from_rgb(255, 255, 255);
+const GRID_MINOR: Color32 = Color32::from_rgb(244, 244, 244);
+const GRID_MAJOR: Color32 = Color32::from_rgb(229, 229, 229);
 const OK_GREEN: Color32 = Color32::from_rgb(52, 211, 153);
 const ERR_RED: Color32 = Color32::from_rgb(248, 113, 113);
 
@@ -284,6 +284,56 @@ impl ComponentProps {
     }
 }
 
+#[derive(Clone)]
+struct WordGenUi {
+    open: bool,
+    element: Option<usize>,
+    bits: u16,
+    edit: String,
+    initial: u16,
+    final_word: u16,
+    freq: String,
+    cycle: bool,
+    burst: bool,
+    external_trigger: bool,
+    pos: Pos2,
+}
+
+impl Default for WordGenUi {
+    fn default() -> Self {
+        Self {
+            open: false,
+            element: None,
+            bits: 0,
+            edit: "0000".into(),
+            initial: 0,
+            final_word: 3,
+            freq: "1".into(),
+            cycle: false,
+            burst: false,
+            external_trigger: false,
+            pos: Pos2::new(300.0, 600.0),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct LogicAnalyzerUi {
+    open: bool,
+    element: Option<usize>,
+    pos: Pos2,
+}
+
+impl Default for LogicAnalyzerUi {
+    fn default() -> Self {
+        Self {
+            open: false,
+            element: None,
+            pos: Pos2::new(1340.0, 450.0),
+        }
+    }
+}
+
 struct App {
     doc: Option<LoadedDoc>,
     error: Option<String>,
@@ -311,6 +361,8 @@ struct App {
     component_props: Option<ComponentProps>,
     help_open: bool,
     sim: SimPanel,
+    wordgen: WordGenUi,
+    logic_analyzer: LogicAnalyzerUi,
 }
 
 fn default_start_dir() -> PathBuf {
@@ -416,7 +468,7 @@ impl App {
             view: ViewState::default(),
             selection: None,
             palette_group: catalog::PartGroup::Basic,
-            show_grid: true,
+            show_grid: false,
             left_open: true,
             cursor_world: None,
             status: "Drop an .ewb / .ecsch file here or press Open".to_string(),
@@ -435,6 +487,8 @@ impl App {
             component_props: None,
             help_open: false,
             sim: SimPanel::default(),
+            wordgen: WordGenUi::default(),
+            logic_analyzer: LogicAnalyzerUi::default(),
         };
         if let Some(path) = initial {
             app.load_path(&path);
@@ -514,12 +568,75 @@ impl App {
                 self.sim.show_traces.clear();
                 self.sim.node_names.clear();
                 self.refresh_sim_targets();
+                self.wordgen = WordGenUi::default();
+                self.logic_analyzer = LogicAnalyzerUi::default();
+                let wg = self.doc.as_ref().and_then(|d| {
+                    d.schematic
+                        .components
+                        .iter()
+                        .find(|c| matches!(c.kind, ElementKind::Instrument(6)))
+                        .map(|c| c.id)
+                });
+                let la = self.doc.as_ref().and_then(|d| {
+                    d.schematic
+                        .components
+                        .iter()
+                        .find(|c| matches!(c.kind, ElementKind::Instrument(7)))
+                        .map(|c| c.id)
+                });
+                if let Some(id) = wg {
+                    self.open_wordgen(id);
+                }
+                if let Some(id) = la {
+                    self.logic_analyzer.open = true;
+                    self.logic_analyzer.element = Some(id);
+                    self.sim.mode = SimMode::Digital;
+                    if let Some(sch) = self.doc.as_ref().map(|d| d.schematic.clone()) {
+                        run_simulation(&mut self.sim, Some(&sch));
+                    }
+                }
                 self.error = None;
             }
             Err(e) => {
                 let msg = format!("Failed to open {}: {e}", path.display());
                 self.error = Some(msg.clone());
                 self.status = msg;
+            }
+        }
+    }
+
+    fn open_wordgen(&mut self, id: usize) {
+        let mut bits = 0u16;
+        for pin in 0..16u32 {
+            if self
+                .sim
+                .digital_inputs
+                .get(&(id, pin))
+                .copied()
+                .unwrap_or(false)
+            {
+                bits |= 1 << pin;
+            }
+        }
+        self.wordgen.open = true;
+        self.wordgen.element = Some(id);
+        self.wordgen.bits = bits;
+        self.wordgen.edit = format!("{bits:04X}");
+        self.wordgen.initial = 0;
+        self.wordgen.final_word = 3;
+        if !self.wordgen.freq.trim().is_empty() {
+            // keep last frequency setting
+        } else {
+            self.wordgen.freq = "1".into();
+        }
+    }
+
+    fn sync_wordgen_inputs(&mut self) {
+        if let Some(id) = self.wordgen.element {
+            for pin in 0..16u32 {
+                self.sim
+                    .digital_inputs
+                    .insert((id, pin), (self.wordgen.bits >> pin) & 1 == 1);
             }
         }
     }
@@ -579,6 +696,8 @@ impl App {
         self.sim.node_names.clear();
         self.sim.switches.clear();
         self.sim.input_pins.clear();
+        self.wordgen = WordGenUi::default();
+        self.logic_analyzer = LogicAnalyzerUi::default();
         self.error = None;
         self.status =
             "New schematic — pick a component in the palette and click the sheet to place it"
@@ -939,6 +1058,10 @@ impl App {
                 self.component_props = None;
             } else if self.help_open {
                 self.help_open = false;
+            } else if self.wordgen.open {
+                self.wordgen.open = false;
+            } else if self.logic_analyzer.open {
+                self.logic_analyzer.open = false;
             } else if self.save_dialog.is_some() {
                 self.save_dialog = None;
             } else if self.tool != Tool::Select {
@@ -1200,6 +1323,9 @@ fn hit_component_at(sch: &Schematic, w: Vec2) -> Option<usize> {
     let mut best: Option<usize> = None;
     let mut best_area = f32::MAX;
     for c in &sch.components {
+        if c.is_node_marker() {
+            continue;
+        }
         if symbols::hit_component(sch, c, w, 2.5) {
             let (min, max) = symbols::component_bounds(sch, c);
             let mut area = (max.x - min.x) * (max.y - min.y);
@@ -1518,7 +1644,7 @@ impl App {
                     } else {
                         let any = catalog::PARTS
                             .iter()
-                            .filter(|p| p.group == palette_group)
+                            .filter(|p| p.group == palette_group && p.partnum != 39)
                             .collect::<Vec<_>>();
                         if any.is_empty() {
                             ui.label(
@@ -1723,6 +1849,8 @@ impl App {
 
         // ── central canvas (editing) ──
         let mut open_request = false;
+        let mut open_wordgen_req: Option<usize> = None;
+        let mut open_la_req: Option<usize> = None;
         {
             let App {
                 doc: doc_opt,
@@ -1777,7 +1905,7 @@ impl App {
                             let bw = (max.x - min.x) as f32 + 160.0;
                             let bh = (max.y - min.y) as f32 + 160.0;
                             let z = (rect.width() / bw).min(rect.height() / bh);
-                            view.zoom = z.clamp(0.32, 3.0);
+                            view.zoom = z.clamp(0.32, 1.3);
                             view.center = Vec2::new(
                                 (min.x + max.x) as f32 / 2.0,
                                 (min.y + max.y) as f32 / 2.0,
@@ -2032,9 +2160,19 @@ impl App {
                         if let Some(id) = hovered_comp {
                             if let Some(c) = sch.element(id) {
                                 *selection = Some(Selection::Component(id));
-                                *component_props = Some(ComponentProps::from_component(c));
-                                status_override =
-                                    Some(format!("Properties of {}", c.type_name()));
+                                match c.kind {
+                                    ElementKind::Instrument(6) => {
+                                        open_wordgen_req = Some(id);
+                                    }
+                                    ElementKind::Instrument(7) => {
+                                        open_la_req = Some(id);
+                                    }
+                                    _ => {
+                                        *component_props = Some(ComponentProps::from_component(c));
+                                        status_override =
+                                            Some(format!("Properties of {}", c.type_name()));
+                                    }
+                                }
                             }
                         }
                     }
@@ -2063,7 +2201,7 @@ impl App {
                         let selected = *selection == Some(Selection::Wire(i));
                         let hovered = hovered_wire == Some(i);
                         let base = symbols::wire_display_color(wire);
-                        let w_base = (xf.zoom * 1.45).clamp(1.4, 3.4);
+                        let w_base = (xf.zoom * 1.2).clamp(1.0, 2.4);
                         if selected || hovered {
                             let glow = if selected { symbols::SELECT } else { symbols::HOVER };
                             painter.add(Shape::line(
@@ -2085,7 +2223,7 @@ impl App {
                         ));
                     }
 
-                    // Components (normal pass).
+                    // Components (EWB hides node markers by default).
                     for c in &sch.components {
                         if c.is_node_marker() {
                             continue;
@@ -2096,15 +2234,6 @@ impl App {
                             xf.w(max + Vec2::splat(30.0)),
                         );
                         if !clip.intersects(r) {
-                            continue;
-                        }
-                        let selected = *selection == Some(Selection::Component(c.id));
-                        let hovered = hovered_comp == Some(c.id) && *tool == Tool::Select;
-                        symbols::draw_component(&pctx, sch, c, selected, hovered);
-                    }
-                    // Node markers on top.
-                    for c in &sch.components {
-                        if !c.is_node_marker() {
                             continue;
                         }
                         let selected = *selection == Some(Selection::Component(c.id));
@@ -2177,6 +2306,13 @@ impl App {
             }
         }
 
+        if let Some(id) = open_wordgen_req {
+            self.open_wordgen(id);
+        }
+        if let Some(id) = open_la_req {
+            self.logic_analyzer.open = true;
+            self.logic_analyzer.element = Some(id);
+        }
         if do_new {
             self.new_blank();
         }
@@ -2235,6 +2371,10 @@ impl App {
 
         // ── help window ──
         self.show_help(ctx);
+
+        // ── EWB-style instrument windows ──
+        self.show_wordgen(ctx);
+        self.show_logic_analyzer(ctx);
 
         // ── error window ──
         if let Some(err) = self.error.clone() {
@@ -2824,6 +2964,536 @@ impl App {
         }
     }
 
+    fn show_wordgen(&mut self, ctx: &egui::Context) {
+        if !self.wordgen.open {
+            return;
+        }
+        let mut open = self.wordgen.open;
+        let mut pos = self.wordgen.pos;
+        let mut bits = self.wordgen.bits;
+        let mut edit = self.wordgen.edit.clone();
+        let mut initial = self.wordgen.initial;
+        let mut final_word = self.wordgen.final_word;
+        let mut freq = self.wordgen.freq.clone();
+        let mut cycle = self.wordgen.cycle;
+        let mut burst = self.wordgen.burst;
+        let mut external_trigger = self.wordgen.external_trigger;
+        let old_bits = bits;
+        let screen = ctx.input(|i| i.screen_rect());
+        pos.x = pos.x.clamp(4.0, (screen.width() - 380.0).max(4.0));
+        pos.y = pos.y.clamp(48.0, (screen.height() - 470.0).max(48.0));
+
+        egui::Window::new("ewb_wordgen")
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .fixed_pos(pos)
+            .frame(
+                Frame::default()
+                    .fill(EWB_SILVER)
+                    .stroke(Stroke::new(1.5_f32, EWB_DARK))
+                    .corner_radius(0)
+                    .inner_margin(Margin::same(0)),
+            )
+            .show(ctx, |ui| {
+                classic_scope(ui, |ui| {
+                    ewb_titlebar(ui, "Word Generator", &mut pos, &mut open);
+                    Frame::default()
+                        .fill(EWB_SILVER)
+                        .inner_margin(Margin::symmetric(6, 5))
+                        .show(ui, |ui| {
+                            ui.set_width(372.0);
+                            ui.horizontal_top(|ui| {
+                                // Left listbox with scrollbar, like EWB's pattern list.
+                                let (rect, _) = ui.allocate_exact_size(
+                                    vec2(62.0, 236.0),
+                                    Sense::hover(),
+                                );
+                                let p = ui.painter_at(rect);
+                                p.rect_filled(rect, 0.0, Color32::WHITE);
+                                p.rect_stroke(
+                                    rect,
+                                    0.0,
+                                    Stroke::new(1.0_f32, Color32::BLACK),
+                                    StrokeKind::Inside,
+                                );
+                                let sb = Rect::from_min_max(
+                                    pos2(rect.right() - 13.0, rect.top() + 1.0),
+                                    pos2(rect.right() - 1.0, rect.bottom() - 1.0),
+                                );
+                                p.rect_filled(sb, 0.0, EWB_SILVER);
+                                p.rect_stroke(
+                                    sb,
+                                    0.0,
+                                    Stroke::new(1.0_f32, Color32::from_rgb(128, 128, 128)),
+                                    StrokeKind::Inside,
+                                );
+                                let up = Rect::from_min_size(sb.min, vec2(12.0, 12.0));
+                                let down = Rect::from_min_size(
+                                    pos2(sb.left(), sb.bottom() - 12.0),
+                                    vec2(12.0, 12.0),
+                                );
+                                p.rect_filled(up, 0.0, EWB_SILVER);
+                                p.rect_filled(down, 0.0, EWB_SILVER);
+                                p.line_segment(
+                                    [up.center() + vec2(-3.0, 2.0), up.center() + vec2(0.0, -2.0)],
+                                    Stroke::new(1.2_f32, Color32::BLACK),
+                                );
+                                p.line_segment(
+                                    [up.center() + vec2(3.0, 2.0), up.center() + vec2(0.0, -2.0)],
+                                    Stroke::new(1.2_f32, Color32::BLACK),
+                                );
+                                p.line_segment(
+                                    [
+                                        down.center() + vec2(-3.0, -2.0),
+                                        down.center() + vec2(0.0, 2.0),
+                                    ],
+                                    Stroke::new(1.2_f32, Color32::BLACK),
+                                );
+                                p.line_segment(
+                                    [
+                                        down.center() + vec2(3.0, -2.0),
+                                        down.center() + vec2(0.0, 2.0),
+                                    ],
+                                    Stroke::new(1.2_f32, Color32::BLACK),
+                                );
+                                // entries
+                                for i in 0..3 {
+                                    let y = rect.top() + 8.0 + i as f32 * 16.0;
+                                    p.text(
+                                        pos2(rect.left() + 5.0, y),
+                                        Align2::LEFT_TOP,
+                                        format!("{:04X}", initial.wrapping_add(i as u16)),
+                                        FontId::monospace(11.0),
+                                        Color32::BLACK,
+                                    );
+                                }
+
+                                ui.add_space(2.0);
+                                ui.vertical(|ui| {
+                                    ui.set_width(290.0);
+                                    ewb_group(ui, "Address", 284.0, |ui| {
+                                        ui.horizontal_top(|ui| {
+                                            ui.vertical(|ui| {
+                                                ui.spacing_mut().item_spacing = vec2(3.0, 3.0);
+                                                let mut rows: [(&str, String); 4] = [
+                                                    ("Edit", edit.clone()),
+                                                    ("Current", format!("{bits:04X}")),
+                                                    ("Initial", format!("{initial:04X}")),
+                                                    ("Final", format!("{final_word:04X}")),
+                                                ];
+                                                for (idx, (lbl, val)) in rows.iter_mut().enumerate()
+                                                {
+                                                    ui.horizontal(|ui| {
+                                                        ui.add_sized(
+                                                            [40.0, 18.0],
+                                                            egui::Label::new(
+                                                                RichText::new(*lbl)
+                                                                    .size(11.0)
+                                                                    .color(Color32::BLACK),
+                                                            ),
+                                                        );
+                                                        if idx == 0 {
+                                                            if ewb_edit_field(ui, &mut edit, 48.0)
+                                                                .changed()
+                                                            {
+                                                                let cleaned: String = edit
+                                                                    .chars()
+                                                                    .filter(|c| {
+                                                                        c.is_ascii_hexdigit()
+                                                                    })
+                                                                    .take(4)
+                                                                    .collect::<String>()
+                                                                    .to_ascii_uppercase();
+                                                                edit = cleaned;
+                                                                if !edit.is_empty() {
+                                                                    if let Ok(v) = u16::from_str_radix(
+                                                                        &edit, 16,
+                                                                    ) {
+                                                                        bits = v;
+                                                                    }
+                                                                }
+                                                            }
+                                                        } else {
+                                                            ewb_static_field(ui, val, 48.0);
+                                                        }
+                                                    });
+                                                }
+                                                let _ = &mut initial;
+                                                let _ = &mut final_word;
+                                            });
+                                            ui.add_space(4.0);
+                                            ui.vertical(|ui| {
+                                                ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
+                                                if ewb_button(ui, "Cycle", cycle, 72.0)
+                                                    .clicked()
+                                                {
+                                                    cycle = !cycle;
+                                                    burst = false;
+                                                    bits = initial;
+                                                }
+                                                if ewb_button(ui, "Burst", burst, 72.0)
+                                                    .clicked()
+                                                {
+                                                    burst = !burst;
+                                                    cycle = false;
+                                                    bits = final_word;
+                                                }
+                                                if ewb_button(ui, "Step", false, 72.0).clicked() {
+                                                    let next = bits.wrapping_add(1);
+                                                    bits = next;
+                                                }
+                                                if ewb_button(ui, "Breakpoint", false, 72.0)
+                                                    .clicked()
+                                                {
+                                                    burst = true;
+                                                    cycle = false;
+                                                }
+                                                if ewb_button(ui, "Pattern...", false, 72.0)
+                                                    .clicked()
+                                                {
+                                                    bits = initial;
+                                                }
+                                            });
+                                        });
+                                    });
+                                    ui.add_space(2.0);
+                                    ewb_group(ui, "Trigger", 284.0, |ui| {
+                                        ui.horizontal(|ui| {
+                                            if ewb_button(
+                                                ui,
+                                                "Internal",
+                                                !external_trigger,
+                                                60.0,
+                                            )
+                                            .clicked()
+                                            {
+                                                external_trigger = false;
+                                            }
+                                            if ewb_button(ui, "External", external_trigger, 60.0)
+                                                .clicked()
+                                            {
+                                                external_trigger = true;
+                                            }
+                                            ewb_wave_button(ui, true);
+                                            ewb_wave_button(ui, false);
+                                            ewb_radio(ui, false);
+                                        });
+                                    });
+                                    ui.add_space(2.0);
+                                    ewb_group(ui, "Frequency", 284.0, |ui| {
+                                        ui.horizontal(|ui| {
+                                            if ewb_edit_field(ui, &mut freq, 56.0).changed() {
+                                                freq = freq
+                                                    .chars()
+                                                    .filter(|c| c.is_ascii_digit() || *c == '.')
+                                                    .take(6)
+                                                    .collect();
+                                            }
+                                            ui.add_space(30.0);
+                                            ui.label(
+                                                RichText::new("Data ready")
+                                                    .size(11.0)
+                                                    .color(Color32::BLACK),
+                                            );
+                                            ewb_radio(ui, false);
+                                        });
+                                    });
+                                    ui.add_space(2.0);
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new("ASCII")
+                                                .size(11.0)
+                                                .color(Color32::BLACK),
+                                        );
+                                        ewb_static_field(ui, &format!("{:02X}", bits & 0xFF), 34.0);
+                                        ui.add_space(18.0);
+                                        ui.label(
+                                            RichText::new("Binary")
+                                                .size(11.0)
+                                                .color(Color32::BLACK),
+                                        );
+                                        let bstr = format!(
+                                            "{:04b} {:04b} {:04b} {:04b}",
+                                            (bits >> 12) & 0xF,
+                                            (bits >> 8) & 0xF,
+                                            (bits >> 4) & 0xF,
+                                            bits & 0xF
+                                        );
+                                        ewb_static_field(ui, &bstr, 138.0);
+                                    });
+                                });
+                            });
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                ui.add_space(2.0);
+                                for k in 0..16u16 {
+                                    let on = (bits >> k) & 1 == 1;
+                                    if ewb_led(ui, on).clicked() {
+                                        bits ^= 1 << k;
+                                    }
+                                    ui.add_space(1.0);
+                                }
+                            });
+                        });
+                });
+            });
+        if bits != old_bits || edit != self.wordgen.edit {
+            edit = format!("{bits:04X}");
+        }
+        self.wordgen.open = open;
+        self.wordgen.pos = pos;
+        self.wordgen.bits = bits;
+        self.wordgen.edit = edit;
+        self.wordgen.initial = initial;
+        self.wordgen.final_word = final_word;
+        self.wordgen.freq = freq;
+        self.wordgen.cycle = cycle;
+        self.wordgen.burst = burst;
+        self.wordgen.external_trigger = external_trigger;
+        if bits != old_bits {
+            self.sync_wordgen_inputs();
+            if self.logic_analyzer.open {
+                self.sim.mode = SimMode::Digital;
+                if let Some(sch) = self.doc.as_ref().map(|d| d.schematic.clone()) {
+                    run_simulation(&mut self.sim, Some(&sch));
+                }
+            }
+        }
+    }
+
+    fn show_logic_analyzer(&mut self, ctx: &egui::Context) {
+        if !self.logic_analyzer.open {
+            return;
+        }
+        let mut open = self.logic_analyzer.open;
+        let mut pos = self.logic_analyzer.pos;
+        let element = self.logic_analyzer.element;
+        let mut channel_vals: [Option<bool>; 16] = [None; 16];
+        if let (Some(id), Some(SimOutput::Digital(d))) = (element, &self.sim.result) {
+            for k in 0..16u32 {
+                if let Some(p) = d.probes.iter().find(|p| p.element == id && p.pin == k) {
+                    channel_vals[k as usize] = Some(p.value);
+                }
+            }
+        }
+        let mut run_digital = false;
+        let screen = ctx.input(|i| i.screen_rect());
+        pos.x = pos.x.clamp(4.0, (screen.width() - 545.0).max(4.0));
+        pos.y = pos.y.clamp(48.0, (screen.height() - 480.0).max(48.0));
+        egui::Window::new("ewb_logic_analyzer")
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .fixed_pos(pos)
+            .frame(
+                Frame::default()
+                    .fill(EWB_SILVER)
+                    .stroke(Stroke::new(1.5_f32, EWB_DARK))
+                    .corner_radius(0)
+                    .inner_margin(Margin::same(0)),
+            )
+            .show(ctx, |ui| {
+                classic_scope(ui, |ui| {
+                    ewb_titlebar(ui, "Logic Analyzer", &mut pos, &mut open);
+                    Frame::default()
+                        .fill(EWB_SILVER)
+                        .inner_margin(Margin::symmetric(7, 6))
+                        .show(ui, |ui| {
+                            ui.set_width(520.0);
+                            let (rect, _) =
+                                ui.allocate_exact_size(vec2(520.0, 286.0), Sense::hover());
+                            let p = ui.painter_at(rect);
+                            p.rect_filled(rect, 0.0, EWB_SILVER);
+                            p.rect_stroke(
+                                rect,
+                                0.0,
+                                Stroke::new(1.0_f32, EWB_DARK),
+                                StrokeKind::Inside,
+                            );
+                            let grid = Rect::from_min_max(
+                                pos2(rect.left() + 32.0, rect.top() + 19.0),
+                                pos2(rect.right() - 10.0, rect.bottom() - 8.0),
+                            );
+                            p.rect_filled(grid, 0.0, Color32::WHITE);
+                            p.rect_stroke(
+                                grid,
+                                0.0,
+                                Stroke::new(1.0_f32, Color32::BLACK),
+                                StrokeKind::Inside,
+                            );
+                            let row_h = grid.height() / 16.0;
+                            for k in 0..16usize {
+                                let y = grid.top() + (k as f32 + 0.5) * row_h;
+                                // dotted channel baseline
+                                let mut x = grid.left() + 8.0;
+                                while x < grid.right() - 6.0 {
+                                    p.line_segment(
+                                        [pos2(x, y), pos2((x + 2.0).min(grid.right() - 4.0), y)],
+                                        Stroke::new(1.0_f32, Color32::from_rgb(130, 130, 130)),
+                                    );
+                                    x += 5.0;
+                                }
+                                // channel circle
+                                let c = pos2(rect.left() + 14.0, y);
+                                let state = channel_vals[k];
+                                let fill = if state == Some(true) {
+                                    Color32::from_rgb(255, 80, 60)
+                                } else {
+                                    Color32::WHITE
+                                };
+                                p.circle(c, 6.0, fill, Stroke::new(1.0_f32, Color32::BLACK));
+                                if let Some(high) = state {
+                                    let ly = if high { y - 5.0 } else { y + 5.0 };
+                                    p.line_segment(
+                                        [pos2(grid.left() + 6.0, ly), pos2(grid.right() - 6.0, ly)],
+                                        Stroke::new(1.2_f32, Color32::from_rgb(0, 0, 160)),
+                                    );
+                                    p.text(
+                                        pos2(grid.right() - 8.0, y),
+                                        Align2::RIGHT_CENTER,
+                                        if high { "1" } else { "0" },
+                                        FontId::monospace(9.0),
+                                        Color32::from_rgb(0, 0, 200),
+                                    );
+                                }
+                            }
+                            // red / blue vertical cursors with triangle markers
+                            let xr = grid.left() + 3.0;
+                            let xb = grid.right() - 3.0;
+                            p.line_segment(
+                                [pos2(xr, grid.top()), pos2(xr, grid.bottom())],
+                                Stroke::new(1.4_f32, Color32::from_rgb(255, 0, 0)),
+                            );
+                            p.line_segment(
+                                [pos2(xb, grid.top()), pos2(xb, grid.bottom())],
+                                Stroke::new(1.4_f32, Color32::from_rgb(0, 0, 255)),
+                            );
+                            for (x, col) in
+                                [(xr, Color32::from_rgb(255, 0, 0)), (xb, Color32::from_rgb(0, 0, 255))]
+                            {
+                                p.add(Shape::convex_polygon(
+                                    vec![
+                                        pos2(x - 4.0, grid.top() - 8.0),
+                                        pos2(x + 4.0, grid.top() - 8.0),
+                                        pos2(x, grid.top() - 1.0),
+                                    ],
+                                    col,
+                                    Stroke::NONE,
+                                ));
+                            }
+                            // horizontal scrollbar below the grid
+                            let sb = Rect::from_min_size(
+                                pos2(rect.left() + 4.0, rect.bottom() - 6.0),
+                                vec2(rect.width() - 8.0, 10.0),
+                            );
+                            p.rect_filled(sb, 0.0, Color32::WHITE);
+                            p.rect_stroke(
+                                sb,
+                                0.0,
+                                Stroke::new(1.0_f32, Color32::from_rgb(100, 100, 100)),
+                                StrokeKind::Inside,
+                            );
+                            ui.add_space(8.0);
+                            ui.horizontal(|ui| {
+                                ui.vertical(|ui| {
+                                    if ewb_button(ui, "Stop", false, 48.0).clicked() {}
+                                    if ewb_button(ui, "Reset", false, 48.0).clicked() {}
+                                    if ewb_button(ui, "Run", false, 48.0).clicked() {
+                                        run_digital = true;
+                                    }
+                                });
+                                ui.add_space(6.0);
+                                ui.vertical(|ui| {
+                                    ui.spacing_mut().item_spacing = vec2(4.0, 1.0);
+                                    ui.horizontal(|ui| {
+                                        ui.add_sized(
+                                            [28.0, 16.0],
+                                            egui::Label::new(
+                                                RichText::new("T1").size(11.0).color(Color32::BLACK),
+                                            ),
+                                        );
+                                        ewb_static_field(ui, "0.0000 s", 78.0);
+                                        ewb_static_field(ui, "0000", 46.0);
+                                    });
+                                    ui.horizontal(|ui| {
+                                        ui.add_sized(
+                                            [28.0, 15.0],
+                                            egui::Label::new(
+                                                RichText::new("T2").size(10.5).color(Color32::BLACK),
+                                            ),
+                                        );
+                                    });
+                                    ui.horizontal(|ui| {
+                                        ui.add_sized(
+                                            [28.0, 15.0],
+                                            egui::Label::new(
+                                                RichText::new("T2-T1")
+                                                    .size(10.0)
+                                                    .color(Color32::BLACK),
+                                            ),
+                                        );
+                                    });
+                                });
+                                ui.add_space(6.0);
+                                ewb_group(ui, "Clocks per division", 112.0, |ui| {
+                                    ui.horizontal(|ui| {
+                                        let mut v = "0".to_string();
+                                        ewb_edit_field(ui, &mut v, 62.0);
+                                        ui.label(
+                                            RichText::new("↕").size(11.0).color(Color32::BLACK),
+                                        );
+                                    });
+                                });
+                                ui.add_space(4.0);
+                                ewb_group(ui, "Clock", 124.0, |ui| {
+                                    ui.horizontal(|ui| {
+                                        if ewb_button(ui, "Set...", false, 48.0).clicked() {}
+                                    });
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new("External")
+                                                .size(10.5)
+                                                .color(Color32::BLACK),
+                                        );
+                                        ewb_radio(ui, false);
+                                        ui.label(
+                                            RichText::new("Qualifier")
+                                                .size(10.5)
+                                                .color(Color32::BLACK),
+                                        );
+                                        ewb_radio(ui, false);
+                                    });
+                                });
+                                ui.add_space(4.0);
+                                ewb_group(ui, "Trigger", 88.0, |ui| {
+                                    if ewb_button(ui, "Set...", false, 48.0).clicked() {}
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new("Qualifier")
+                                                .size(10.5)
+                                                .color(Color32::BLACK),
+                                        );
+                                        ewb_radio(ui, false);
+                                    });
+                                });
+                            });
+                            ui.add_space(5.0);
+                        });
+                });
+            });
+        self.logic_analyzer.open = open;
+        self.logic_analyzer.pos = pos;
+        if run_digital {
+            self.sim.mode = SimMode::Digital;
+            let sch = self.doc.as_ref().map(|d| d.schematic.clone());
+            if let Some(sch) = sch {
+                run_simulation(&mut self.sim, Some(&sch));
+                self.status = "Digital simulation updated Logic Analyzer values".into();
+            }
+        }
+    }
+
     fn show_component_props(&mut self, ctx: &egui::Context) {
         let Some(mut props) = self.component_props.take() else { return };
         let comp = match self.doc.as_ref().and_then(|d| d.schematic.element(props.comp_id).cloned()) {
@@ -3031,6 +3701,7 @@ impl App {
                         "• Select: клик — выбор, перетаскивание компонента — перемещение по сетке 10, стрелки — сдвиг на 10, R — поворот 90°, Del — удалить.",
                         "• Wire (W): клик по выводу первого компонента, затем по выводу второго.",
                         "• Двойной клик по компоненту в Select — свойства (Reference, номинал, единицы, Model).",
+                        "• Двойной клик по Word Generator или Logic Analyzer открывает их приборные окна в стиле EWB; у Word Generator можно кликать LED-биты или править HEX — Logic Analyzer обновляется сразу.",
                         "• Двойной клик по проводу — палитра цветов: 10 базовых + Custom (любой цвет).",
                         "• Ctrl+Z / Ctrl+Y — undo/redo; Ctrl+S — сохранить (.ecsch); Ctrl+E / Export .ewb — экспорт в формат EWB 5.12.",
                         "• Open (O) — диалог файлов; можно перетаскивать .ewb/.ecsch прямо в окно.",
@@ -3529,6 +4200,216 @@ fn unit_combo(ui: &mut Ui, id: &str, code: &mut i64, options: &[(&str, i64)]) {
                 }
             });
     });
+}
+
+fn classic_scope<R>(ui: &mut Ui, f: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.scope(|ui| {
+        let v = ui.visuals_mut();
+        v.override_text_color = Some(Color32::BLACK);
+        v.extreme_bg_color = Color32::WHITE;
+        v.panel_fill = EWB_SILVER;
+        v.window_fill = EWB_SILVER;
+        v.widgets.inactive.bg_fill = EWB_SILVER;
+        v.widgets.inactive.weak_bg_fill = EWB_SILVER;
+        v.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, Color32::BLACK);
+        v.widgets.hovered.bg_fill = Color32::from_rgb(224, 224, 224);
+        v.widgets.hovered.weak_bg_fill = Color32::from_rgb(224, 224, 224);
+        v.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, Color32::BLACK);
+        v.widgets.active.bg_fill = Color32::from_rgb(150, 150, 150);
+        v.widgets.active.weak_bg_fill = Color32::from_rgb(150, 150, 150);
+        v.widgets.active.fg_stroke = Stroke::new(1.0_f32, Color32::BLACK);
+        v.selection.bg_fill = Color32::from_rgb(0, 0, 128);
+        v.selection.stroke = Stroke::new(1.0_f32, Color32::WHITE);
+        v.window_stroke = Stroke::new(1.0_f32, EWB_DARK);
+        v.window_corner_radius = CornerRadius::same(0);
+        ui.spacing_mut().item_spacing = vec2(4.0, 3.0);
+        ui.spacing_mut().button_padding = vec2(4.0, 2.0);
+        f(ui)
+    })
+    .inner
+}
+
+fn ewb_titlebar(ui: &mut Ui, title: &str, pos: &mut Pos2, open: &mut bool) {
+    let width = (ui.available_width()).max(200.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 22.0), Sense::click_and_drag());
+    let drag_id = ui.id().with(("ewb_title_drag", title));
+    let resp = ui.interact(rect, drag_id, Sense::click_and_drag());
+    if resp.dragged() {
+        let d = resp.drag_delta();
+        pos.x += d.x;
+        pos.y += d.y;
+    }
+    let p = ui.painter_at(rect);
+    p.rect_filled(rect, 0.0, EWB_GRAY);
+    p.rect_filled(
+        Rect::from_min_size(rect.min + vec2(6.0, 7.0), vec2(4.0, 6.0)),
+        0.0,
+        Color32::from_rgb(255, 0, 0),
+    );
+    p.rect_stroke(
+        Rect::from_min_size(rect.min + vec2(5.0, 8.0), vec2(6.0, 7.0)),
+        0.0,
+        Stroke::new(1.0_f32, Color32::from_rgb(64, 64, 64)),
+        StrokeKind::Inside,
+    );
+    p.text(
+        rect.min + vec2(18.0, 3.0),
+        Align2::LEFT_TOP,
+        title,
+        FontId::proportional(13.0),
+        Color32::WHITE,
+    );
+    let xr = Rect::from_min_size(pos2(rect.right() - 22.0, rect.top() + 3.0), vec2(17.0, 16.0));
+    let xresp = ui.interact(xr, ui.id().with(("ewb_title_close", title)), Sense::click());
+    p.rect_filled(xr, 0.0, EWB_SILVER);
+    p.rect_stroke(
+        xr,
+        0.0,
+        Stroke::new(1.0_f32, EWB_DARK),
+        StrokeKind::Inside,
+    );
+    p.line_segment(
+        [xr.min + vec2(4.0, 4.0), xr.max - vec2(4.0, 4.0)],
+        Stroke::new(1.5_f32, Color32::BLACK),
+    );
+    p.line_segment(
+        [pos2(xr.max.x - 4.0, xr.min.y + 4.0), pos2(xr.min.x + 4.0, xr.max.y - 4.0)],
+        Stroke::new(1.5_f32, Color32::BLACK),
+    );
+    if xresp.clicked() {
+        *open = false;
+    }
+}
+
+fn ewb_group<R>(ui: &mut Ui, title: &str, min_width: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let frame = Frame::default()
+        .fill(EWB_SILVER)
+        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(100, 100, 100)))
+        .corner_radius(0)
+        .inner_margin(Margin {
+            left: 6,
+            right: 6,
+            top: 9,
+            bottom: 5,
+        });
+    let resp = frame.show(ui, |ui| {
+        ui.set_min_width(min_width);
+        ui.spacing_mut().item_spacing = vec2(4.0, 3.0);
+        add(ui)
+    });
+    let r = resp.response.rect;
+    let galley = ui
+        .painter()
+        .layout_no_wrap(title.to_string(), FontId::proportional(11.0), Color32::BLACK);
+    let size = galley.size();
+    let tr = Rect::from_min_size(pos2(r.left() + 7.0, r.top() - 7.0), size + vec2(4.0, 0.0));
+    ui.painter().rect_filled(tr, 0.0, EWB_SILVER);
+    ui.painter()
+        .galley(tr.min + vec2(2.0, 0.0), galley, Color32::BLACK);
+    resp.inner
+}
+
+fn ewb_button(ui: &mut Ui, label: &str, active: bool, width: f32) -> egui::Response {
+    let (fill, text_col) = if active {
+        (Color32::from_rgb(40, 40, 40), Color32::WHITE)
+    } else {
+        (EWB_SILVER, Color32::BLACK)
+    };
+    ui.add_sized(
+        [width, 19.0],
+        egui::Button::new(RichText::new(label).size(11.0).color(text_col))
+            .fill(fill)
+            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(70, 70, 70)))
+            .corner_radius(0),
+    )
+}
+
+fn ewb_static_field(ui: &mut Ui, text: &str, width: f32) -> egui::Response {
+    Frame::default()
+        .fill(Color32::WHITE)
+        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(90, 90, 90)))
+        .corner_radius(0)
+        .inner_margin(Margin::symmetric(4, 1))
+        .show(ui, |ui| {
+            ui.add_sized(
+                [width, 16.0],
+                egui::Label::new(
+                    RichText::new(text)
+                        .monospace()
+                        .size(11.5)
+                        .color(Color32::BLACK),
+                ),
+            );
+        })
+        .response
+}
+
+fn ewb_edit_field(ui: &mut Ui, text: &mut String, width: f32) -> egui::Response {
+    Frame::default()
+        .fill(Color32::WHITE)
+        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(90, 90, 90)))
+        .corner_radius(0)
+        .inner_margin(Margin::symmetric(3, 1))
+        .show(ui, |ui| {
+            ui.add(
+                egui::TextEdit::singleline(text)
+                    .desired_width(width)
+                    .font(FontId::monospace(12.0))
+                    .frame(false)
+                    .text_color(Color32::BLACK),
+            )
+        })
+        .inner
+}
+
+fn ewb_wave_button(ui: &mut Ui, sine: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(26.0, 19.0), Sense::click());
+    let p = ui.painter_at(rect);
+    p.rect_filled(rect, 0.0, EWB_SILVER);
+    p.rect_stroke(
+        rect,
+        0.0,
+        Stroke::new(1.0_f32, Color32::from_rgb(70, 70, 70)),
+        StrokeKind::Inside,
+    );
+    let inner = rect.shrink(4.0);
+    let mut pts = Vec::new();
+    for i in 0..=12 {
+        let t = i as f32 / 12.0;
+        let x = inner.left() + inner.width() * t;
+        let y = if sine {
+            inner.center().y - (t * std::f32::consts::TAU).sin() * inner.height() * 0.4
+        } else if (i / 3) % 2 == 0 {
+            inner.top() + 1.0
+        } else {
+            inner.bottom() - 1.0
+        };
+        pts.push(pos2(x, y));
+    }
+    p.add(Shape::line(pts, Stroke::new(1.0_f32, Color32::BLACK)));
+    resp
+}
+
+fn ewb_led(ui: &mut Ui, on: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(13.0, 13.0), Sense::click());
+    let p = ui.painter_at(rect);
+    let c = rect.center();
+    p.circle(c, 5.8, if on { Color32::from_rgb(255, 40, 40) } else { Color32::WHITE }, Stroke::new(1.0_f32, Color32::BLACK));
+    p.circle(rect.center() - vec2(1.6, 1.6), 1.2, Color32::from_rgba_unmultiplied(255, 255, 255, 160), Stroke::NONE);
+    resp
+}
+
+fn ewb_radio(ui: &mut Ui, on: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::click());
+    let p = ui.painter_at(rect);
+    let c = rect.center();
+    p.circle(c, 5.8, Color32::WHITE, Stroke::new(1.0_f32, Color32::BLACK));
+    if on {
+        p.circle(c, 2.8, Color32::BLACK, Stroke::NONE);
+    } else {
+        p.circle(c, 2.8, Color32::from_rgb(128, 128, 128), Stroke::NONE);
+    }
+    resp
 }
 
 fn draw_empty_state(
@@ -4157,7 +5038,7 @@ mod tests {
         );
         sch.wires[wi].color = 3; // basic Blue
         let c_blue = symbols::wire_display_color(&sch.wires[wi]);
-        assert_eq!((c_blue.r(), c_blue.g(), c_blue.b()), (37, 99, 235));
+        assert_eq!((c_blue.r(), c_blue.g(), c_blue.b()), (0, 0, 235));
 
         let custom = 0x12AB34u32;
         sch.wires[wi].custom_color = Some(custom);
@@ -4181,7 +5062,7 @@ mod tests {
         sch.wires[wi].custom_color = None;
         sch.wires[wi].color = 1;
         let c_red = symbols::wire_display_color(&sch.wires[wi]);
-        assert_eq!((c_red.r(), c_red.g(), c_red.b()), (220, 38, 38));
+        assert_eq!((c_red.r(), c_red.g(), c_red.b()), (230, 20, 20));
     }
 
     #[test]
@@ -4462,5 +5343,43 @@ mod tests {
         frame(&ctx, &mut app, vec![key_ev(egui::Key::Escape, egui::Modifiers::NONE)], egui::Modifiers::NONE);
         assert!(!app.help_open);
         assert!(app.sim.open);
+    }
+
+    #[test]
+    fn ui_ewb_instrument_windows_and_wordgen_sync() {
+        let ctx = test_ctx();
+        let lab = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../labs_for_tests/lr4/kn/lr_4_async_rs_i_ne.ewb");
+        if !lab.is_file() {
+            return;
+        }
+        let mut app = App::fresh(None);
+        app.load_path(&lab);
+        assert!(app.wordgen.open, "Word Generator window auto-opens");
+        assert!(app.logic_analyzer.open, "Logic Analyzer window auto-opens");
+        assert!(matches!(app.sim.result, Some(SimOutput::Digital(_))));
+        for _ in 0..3 {
+            frame_plain(&ctx, &mut app);
+        }
+        // Toggling bits in the Word Generator drives the digital inputs and
+        // updates the Logic Analyzer results.
+        app.wordgen.bits = 0b0000_0000_0000_0011;
+        app.sync_wordgen_inputs();
+        let sch = app.doc.as_ref().unwrap().schematic.clone();
+        run_simulation(&mut app.sim, Some(&sch));
+        frame_plain(&ctx, &mut app);
+        let el = app.wordgen.element.unwrap();
+        assert_eq!(app.sim.digital_inputs.get(&(el, 0)), Some(&true));
+        assert_eq!(app.sim.digital_inputs.get(&(el, 1)), Some(&true));
+        if let Some(SimOutput::Digital(d)) = &app.sim.result {
+            assert!(d.inputs.iter().all(|s| s.value));
+        } else {
+            panic!("expected digital result");
+        }
+        // Esc closes the instrument windows one by one.
+        frame(&ctx, &mut app, vec![key_ev(egui::Key::Escape, egui::Modifiers::NONE)], egui::Modifiers::NONE);
+        assert!(!app.wordgen.open);
+        frame(&ctx, &mut app, vec![key_ev(egui::Key::Escape, egui::Modifiers::NONE)], egui::Modifiers::NONE);
+        assert!(!app.logic_analyzer.open);
     }
 }

@@ -182,9 +182,9 @@ fn schematic_geometry_and_nets() {
 
     // R1 = 3.3 kΩ, C1 = 0.01 µF, V1 = 5 V as displayed by EWB.
     let r1 = sch.components.iter().find(|c| c.ref_id == "R1").unwrap();
-    assert_eq!(r1.value_label().as_deref(), Some("3.3 kΩ"));
+    assert_eq!(r1.value_label().as_deref(), Some("3.3 k Ohm"));
     let c1 = sch.components.iter().find(|c| c.ref_id == "C1").unwrap();
-    assert_eq!(c1.value_label().as_deref(), Some("0.01 µF"));
+    assert_eq!(c1.value_label().as_deref(), Some("0.01 uF"));
     let v1 = sch.components.iter().find(|c| c.ref_id == "V1").unwrap();
     assert_eq!(v1.value_label().as_deref(), Some("5 V"));
 
@@ -216,7 +216,7 @@ fn builder_export_roundtrip() {
     assert_eq!(sch.components[r].ref_id, "R1");
     assert!(sch.components[led].ref_id.starts_with('D'));
     assert_eq!(sch.components[gnd].ref_id, "0");
-    assert_eq!(sch.components[r].value_label().as_deref(), Some("1 kΩ"));
+    assert_eq!(sch.components[r].value_label().as_deref(), Some("1 k Ohm"));
 
     let pv = sch.component_pins(v);
     let pr = sch.component_pins(r);

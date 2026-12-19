@@ -459,8 +459,9 @@ pub fn build_circuit(sch: &Schematic, opts: &SimOptions) -> Circuit {
                     }
                 }
                 15 => {
-                    let p = node_of(&pin_node, c.id, 0);
-                    let m = node_of(&pin_node, c.id, 1);
+                    // EWB pin 0 = inverting (-), pin 1 = non-inverting (+).
+                    let m = node_of(&pin_node, c.id, 0);
+                    let p = node_of(&pin_node, c.id, 1);
                     let out = node_of(&pin_node, c.id, 2);
                     match (p, m, out) {
                         (Some(p), Some(m), Some(out)) => elements.push(Element {
