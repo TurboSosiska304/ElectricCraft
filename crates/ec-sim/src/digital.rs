@@ -135,6 +135,13 @@ fn classify_gate(name: &str) -> Option<GateKind> {
 /// List Word Generator input pins present on the schematic.
 pub fn digital_input_pins(sch: &Schematic) -> Vec<DigitalInputPin> {
     let circuit = build_circuit(sch, &SimOptions::default());
+    // Only pins actually attached to a wire act as Word Generator inputs;
+    // component geometry now knows every physical pin (0..15 plus trigger 16).
+    let mut wired: std::collections::HashSet<(usize, u32)> = std::collections::HashSet::new();
+    for w in &sch.wires {
+        wired.insert((w.from.element, w.from.pin));
+        wired.insert((w.to.element, w.to.pin));
+    }
     let mut out = Vec::new();
     for c in &sch.components {
         if let ElementKind::Instrument(6) = c.kind {
@@ -147,9 +154,10 @@ pub fn digital_input_pins(sch: &Schematic) -> Vec<DigitalInputPin> {
                 .component_pins(c.id)
                 .into_iter()
                 .map(|(p, _)| p)
+                .filter(|p| wired.contains(&(c.id, *p)))
                 .collect();
             if pins.is_empty() {
-                pins = (0..8).collect();
+                continue;
             }
             pins.sort_unstable();
             pins.dedup();
@@ -191,12 +199,19 @@ pub fn simulate_digital(sch: &Schematic, opts: &SimOptions) -> Result<DigitalRes
     let mut probes: Vec<DigitalSignal> = Vec::new();
 
     // Word Generator pins are inputs driven from options (default low).
+    // Only pins that are actually wired act as external digital inputs.
+    let mut wired_pins: std::collections::HashSet<(usize, u32)> = std::collections::HashSet::new();
+    for w in &sch.wires {
+        wired_pins.insert((w.from.element, w.from.pin));
+        wired_pins.insert((w.to.element, w.to.pin));
+    }
     for c in &sch.components {
         if let ElementKind::Instrument(6) = c.kind {
             let mut pins = pins_of_element(&circuit, c.id);
             if pins.is_empty() {
                 pins = (0..8).collect();
             }
+            pins.retain(|p| wired_pins.contains(&(c.id, *p)));
             let base = if c.ref_id.is_empty() {
                 format!("WordGen#{}", c.id)
             } else {

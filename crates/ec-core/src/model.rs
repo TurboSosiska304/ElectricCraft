@@ -28,6 +28,8 @@ pub enum ElementKind {
     Instrument(u32),
     /// Library component (`ExtComp`), e.g. `ANALOG:555` or `DIGITAL:And2`.
     External { library: String, name: String },
+    /// Hierarchical macro icon (`MacroIcon`) placed on the sheet.
+    Macro { name: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -67,6 +69,7 @@ impl Component {
             ElementKind::Builtin(n) => catalog::part_name(*n).to_string(),
             ElementKind::Instrument(n) => catalog::instrument_name(*n).to_string(),
             ElementKind::External { library, name } => format!("{library}:{name}"),
+            ElementKind::Macro { name } => format!("MACRO:{name}"),
         }
     }
 
@@ -85,10 +88,9 @@ impl Component {
             return None;
         }
         match &self.kind {
-            ElementKind::External { library, name } if library.eq_ignore_ascii_case("DIGITAL") => {
-                let pins = crate::edit::digital_pin_offsets(name)?;
+            ElementKind::External { library, name } => {
+                let pins = crate::edit::external_pin_offsets(library, name, self.rotation)?;
                 let &(_, dx, dy) = pins.iter().find(|(p, _, _)| *p == pin)?;
-                let (dx, dy) = orientation_transform(self.rotation, dx, dy);
                 Some(self.position.offset(dx, dy))
             }
             ElementKind::Instrument(n) => {
@@ -109,19 +111,12 @@ impl Component {
             return catalog::pin_offsets(partnum, self.rotation).map(|p| p.to_vec());
         }
         match &self.kind {
-            ElementKind::External { library, name } if library.eq_ignore_ascii_case("DIGITAL") => {
-                crate::edit::digital_pin_offsets(name).map(|pins| {
-                    pins.into_iter()
-                        .map(|(p, dx, dy)| {
-                            let (dx, dy) = orientation_transform(self.rotation, dx, dy);
-                            (p, dx, dy)
-                        })
-                        .collect()
-                })
+            ElementKind::External { library, name } => {
+                crate::edit::external_pin_offsets(library, name, self.rotation)
             }
-            ElementKind::Instrument(n) if matches!(n, 6 | 7) => {
+            ElementKind::Instrument(n) if (2..=7).contains(n) => {
                 let mut pins = Vec::new();
-                for pin in 0..16u32 {
+                for pin in 0..24 {
                     if let Some((dx, dy)) = crate::edit::instrument_pin_offsets(*n, pin) {
                         pins.push((pin, dx, dy));
                     }
@@ -228,6 +223,7 @@ impl Component {
                 Some(format!("{} V/{} W", trim_plain(v), trim_plain(p)))
             }
             ElementKind::Builtin(8) | ElementKind::Builtin(39) | ElementKind::Builtin(9) => None,
+            ElementKind::Macro { .. } => None,
             _ => None,
         }
     }
@@ -448,15 +444,23 @@ impl Schematic {
 
     /// Recover pin positions of external components/instruments from wire routes.
     pub fn derive_pins(&mut self) {
-        for _ in 0..8 {
+        for _ in 0..16 {
             let mut changed = false;
             let mut new_pins: Vec<((usize, u32), Point)> = Vec::new();
             for wire in &self.wires {
                 let Some(segs) = wire.segments.as_ref().filter(|s| !s.is_empty()) else {
                     continue;
                 };
-                let pa = self.pin_position(wire.from.element, wire.from.pin);
-                let pb = self.pin_position(wire.to.element, wire.to.pin);
+                let pin_of = |el: usize, pin: u32| -> Option<Point> {
+                    if let Some(c) = self.components.get(el) {
+                        if let Some(p) = c.pin_position(pin) {
+                            return Some(p);
+                        }
+                    }
+                    self.derived_pins.get(&(el, pin)).copied()
+                };
+                let pa = pin_of(wire.from.element, wire.from.pin);
+                let pb = pin_of(wire.to.element, wire.to.pin);
                 match (pa, pb) {
                     (Some(start), None) => {
                         let mut cur = start;
@@ -476,7 +480,8 @@ impl Schematic {
                 }
             }
             for (key, p) in new_pins {
-                if self.derived_pins.insert(key, p).is_none() {
+                if self.derived_pins.get(&key).copied() != Some(p) {
+                    self.derived_pins.insert(key, p);
                     changed = true;
                 }
             }

@@ -180,11 +180,37 @@ fn element_block(c: &ec_core::Component) -> Block {
                 ),
             ));
         }
+        ElementKind::Macro { name } => {
+            children.push(field(f, &format!("Name R {}", quote(name))));
+            children.push(field(
+                f,
+                &format!(
+                    "Bounds i:4 -1 0 {} {}",
+                    c.position.x + 21,
+                    c.position.y + 21
+                ),
+            ));
+            let pins = c.pins.clone().unwrap_or_default();
+            for (pin, dx, dy) in pins {
+                children.push(field(
+                    f,
+                    &format!("Terminal i:4 {pin} 2 {dx} {dy}"),
+                ));
+            }
+            children.push(field(f, "Terminal i:4 0 0 0 0"));
+            let common = block(
+                f,
+                "Common",
+                vec![field(f + 2, &format!("RefID A {}", quote(&c.ref_id)))],
+            );
+            children.push(Node::Block(common));
+        }
     }
     let name = match &c.kind {
         ElementKind::Builtin(_) => "Comp",
         ElementKind::External { .. } => "ExtComp",
         ElementKind::Instrument(_) => "Instrument",
+        ElementKind::Macro { .. } => "MacroIcon",
     };
     block(ind, name, children)
 }

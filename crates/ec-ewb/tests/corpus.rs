@@ -381,3 +381,73 @@ fn labs_wire_geometry_matches_pins() {
         "{mismatches} of {wires_checked} lab wires do not match resolved pin geometry"
     );
 }
+
+
+#[test]
+fn macro_icons_arithmetic_blocks_and_switch_geometry_resolve() {
+    use ec_core::Point;
+    use ec_ewb::import_file;
+    // MacroIcon elements must occupy an element slot so wire indices stay aligned.
+    let p7805 = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../EWB512/CIRCUITS/7805.ewb");
+    if p7805.is_file() {
+        let imp = import_file(&p7805).expect("7805 imports");
+        let sch = &imp.schematic;
+        assert_eq!(sch.components.len(), 23, "MacroIcon slot included");
+        let m = &sch.components[4];
+        assert!(matches!(&m.kind, ElementKind::Macro { name } if name == "7805"));
+        assert_eq!(m.position, Point::new(1994, 766));
+        assert_eq!(m.pins.as_ref().map(|p| p.len()), Some(3));
+        for w in &sch.wires {
+            let pts = sch.wire_points(w);
+            assert!(pts.len() >= 2);
+            assert_eq!(pts.first().copied(), sch.pin_position(w.from.element, w.from.pin));
+            assert_eq!(pts.last().copied(), sch.pin_position(w.to.element, w.to.pin));
+        }
+    }
+    // lr3_v26: HA/FA carry chain resolves and every route meets its pins.
+    let p3 = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../labs_for_tests/lr3/lr3_v26.ewb");
+    if p3.is_file() {
+        let imp = import_file(&p3).expect("lr3_v26 imports");
+        let sch = &imp.schematic;
+        for w in &sch.wires {
+            let pts = sch.wire_points(w);
+            assert_eq!(pts.first().copied(), sch.pin_position(w.from.element, w.from.pin));
+            assert_eq!(pts.last().copied(), sch.pin_position(w.to.element, w.to.pin));
+        }
+        // U1 HA pin 3 carries into U2 FA pin 2; 3 wires previously lacked both endpoints.
+        let u1 = sch.components.iter().find(|c| c.ref_id == "U1").unwrap();
+        let u2 = sch.components.iter().find(|c| c.ref_id == "U2").unwrap();
+        assert!(u1.pin_position(3).is_some());
+        assert!(u2.pin_position(2).is_some());
+        assert!(u2.pin_position(4).is_some());
+    }
+    // lr2: SPDT switch pin 2 and Or6 shifted anchor.
+    let p18 = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../labs_for_tests/lr2/varik18_6_na_1.ewb");
+    if p18.is_file() {
+        let imp = import_file(&p18).expect("lr2 variant 18 imports");
+        let sch = &imp.schematic;
+        let sw = sch.components.iter().find(|c| c.ref_id == "S1").expect("S1 switch");
+        assert!(sw.pin_position(2).is_some(), "SPDT switch has pin 2");
+        let or6 = sch
+            .components
+            .iter()
+            .find(|c| matches!(&c.kind, ElementKind::External { name, .. } if name == "Or6"))
+            .expect("Or6 gate");
+        assert_eq!(or6.pin_position(0), Some(or6.position.offset(-20, 40)));
+        assert_eq!(or6.pin_position(6), Some(or6.position.offset(30, 10)));
+        for w in &sch.wires {
+            let pts = sch.wire_points(w);
+            assert_eq!(pts.first().copied(), sch.pin_position(w.from.element, w.from.pin));
+            assert_eq!(pts.last().copied(), sch.pin_position(w.to.element, w.to.pin));
+        }
+    }
+    // lr4: Word Generator pin 16 trigger input.
+    let p4 = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../labs_for_tests/lr4/kn/lr_4_d_trigger.ewb");
+    if p4.is_file() {
+        let imp = import_file(&p4).expect("lr4 d_trigger imports");
+        let sch = &imp.schematic;
+        let wg = sch.components.iter().find(|c| matches!(c.kind, ElementKind::Instrument(6))).unwrap();
+        assert_eq!(wg.pin_position(16), Some(wg.position.offset(160, -5)));
+        assert!(sch.component_pins(wg.id).iter().any(|(p, _)| *p == 16));
+    }
+}

@@ -18,7 +18,10 @@ pub fn schematic_from_document(doc: &Document, description: &str, name: &str) ->
         let mut idx = 0usize;
         for child in elements.blocks() {
             let block_name = child.name();
-            if !matches!(block_name, "Comp" | "Instrument" | "ExtComp") {
+            if !matches!(
+                block_name,
+                "Comp" | "Instrument" | "ExtComp" | "MacroIcon"
+            ) {
                 continue;
             }
             let comp = parse_element(child, idx)?;
@@ -49,8 +52,10 @@ fn repeated_field_ints(block: &Block, name: &str) -> Vec<i64> {
         if let crate::doc::Node::Line(line) = child {
             if let Some(f) = crate::doc::parse_field_line(line) {
                 if f.name == name {
-                    if let Some(v) = f.raw.trim().parse::<i64>().ok() {
-                        out.push(v);
+                    for tok in f.raw.split_whitespace() {
+                        if let Ok(v) = tok.parse::<i64>() {
+                            out.push(v);
+                        }
                     }
                 }
             }
@@ -120,6 +125,7 @@ fn parse_ref_id(block: &Block) -> String {
 }
 
 fn parse_element(block: &Block, id: usize) -> Result<Component, EwbError> {
+    let is_macro_icon = block.name() == "MacroIcon";
     let kind = match block.name() {
         "Comp" => {
             let pn = block.field_i64("PartNum").unwrap_or(0) as u32;
@@ -137,6 +143,9 @@ fn parse_element(block: &Block, id: usize) -> Result<Component, EwbError> {
             };
             ElementKind::External { library, name }
         }
+        "MacroIcon" => ElementKind::Macro {
+            name: block.field_str("Name").unwrap_or_default(),
+        },
         other => {
             return Err(EwbError::Document(format!(
                 "unexpected element block {other:?}"
@@ -159,13 +168,35 @@ fn parse_element(block: &Block, id: usize) -> Result<Component, EwbError> {
         }
     }
 
+    // MacroIcon stores its placement in Bounds [x1,y1,x2,y2]: the icon anchor
+    // is (x2-21, y2-21), and each Terminal line is [pin, dir, dx, dy].
+    let mut macro_position = None;
+    let mut macro_pins = None;
+    if is_macro_icon {
+        let bounds = block.field_ints("Bounds").unwrap_or_default();
+        if bounds.len() >= 4 {
+            macro_position = Some(Point::new(
+                bounds[2] as i32 - 21,
+                bounds[3] as i32 - 21,
+            ));
+        }
+        let raw = repeated_field_ints(block, "Terminal");
+        let mut pins: Vec<(u32, i32, i32)> = raw
+            .chunks_exact(4)
+            .filter(|t| *t != [0, 0, 0, 0])
+            .map(|t| (t[0] as u32, t[2] as i32, t[3] as i32))
+            .collect();
+        pins.sort_by_key(|(p, _, _)| *p);
+        macro_pins = Some(pins);
+    }
+
     Ok(Component {
         id,
         kind,
         ref_id: parse_ref_id(block),
-        position: parse_position(block),
+        position: macro_position.unwrap_or_else(|| parse_position(block)),
         rotation: parse_rotation(block),
-        pins: None,
+        pins: macro_pins,
         values: block.field_floats("Value").unwrap_or_default(),
         model_units: block.field_ints("ModelUnits").unwrap_or_default(),
         model_name: block.field_str("ModelName").unwrap_or_default(),

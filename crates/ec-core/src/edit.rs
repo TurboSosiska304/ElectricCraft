@@ -162,6 +162,112 @@ pub fn digital_pin_offsets(name: &str) -> Option<Vec<(u32, i32, i32)>> {
             return Some(vec![(0, 20, 0)]);
         }
         "VOLT" => return Some(vec![(0, 0, -20)]),
+        // EWB library sequential blocks (JK / JK3 flip-flops and D flip-flop).
+        "JK3" | "JK3N" | "JK3L" | "JK" => {
+            return Some(vec![
+                (0, -20, 20),
+                (1, -20, 10),
+                (2, -20, 0),
+                (3, 10, 40),
+                (4, 10, -20),
+                (5, 40, 20),
+                (6, 40, 0),
+            ]);
+        }
+        "DN" => {
+            // D flip-flop with set/reset terminals top and bottom.
+            return Some(vec![
+                (0, -20, 20),
+                (1, -20, 0),
+                (2, 10, 40),
+                (3, 10, -20),
+                (4, 40, 20),
+                (5, 40, 0),
+            ]);
+        }
+        "D" => {
+            // Small D latch/flip-flop: D, clock on the left; Q, Q' on the right.
+            return Some(vec![
+                (0, -20, 20),
+                (1, -20, 0),
+                (2, 40, 20),
+                (3, 40, 0),
+            ]);
+        }
+        "SEG7D" => {
+            return Some(vec![
+                (0, 30, -20),
+                (1, 20, -20),
+                (2, 0, -20),
+                (3, -10, -20),
+            ]);
+        }
+        "AD" => {
+            // 14-pin ADC/DAC block: 5 control pins left, 9 data pins right.
+            let mut p = Vec::new();
+            for i in 0..5 {
+                p.push((i as u32, -20, 60 - i as i32 * 10));
+            }
+            for i in 0..9 {
+                p.push((5 + i as u32, 70, 80 - i as i32 * 10));
+            }
+            return Some(p);
+        }
+        "DA" => {
+            // 12-pin DAC block: 8 top pins, control left and right.
+            let mut p = Vec::new();
+            for i in 0..8 {
+                p.push((i as u32, i as i32 * 10, 40));
+            }
+            p.push((8, -20, 20));
+            p.push((9, -20, 0));
+            p.push((10, 100, 20));
+            p.push((11, 100, 0));
+            return Some(p);
+        }
+        "VDA" => {
+            // Video DAC: 8 data pins along the top, control left, output right.
+            let mut p = Vec::new();
+            for i in 0..8 {
+                p.push((i as u32, i as i32 * 10, 40));
+            }
+            p.push((8, -20, 20));
+            p.push((9, -20, 0));
+            p.push((10, 100, 20));
+            return Some(p);
+        }
+        "MONO" => {
+            // Monostable: trigger/control inputs left, timing pins right/top.
+            return Some(vec![
+                (0, -20, 10),
+                (1, -20, 0),
+                (2, 70, 30),
+                (4, -20, 40),
+                (5, -20, 30),
+                (6, -20, 20),
+            ]);
+        }
+        // EWB library arithmetic blocks (pin geometry recovered from the
+        // wire routes of the lr3 lab files).
+        "HA" => {
+            // Half adder: A/B on the left, Sum/Carry on the right.
+            return Some(vec![
+                (0, -20, 20),
+                (1, -20, 0),
+                (2, 40, 20),
+                (3, 40, 0),
+            ]);
+        }
+        "FA" => {
+            // Full adder: A/B left, Cin top, Sum right, Cout bottom.
+            return Some(vec![
+                (0, -20, 20),
+                (1, -20, 0),
+                (2, 10, 40),
+                (3, 40, 10),
+                (4, 10, -20),
+            ]);
+        }
         _ => {}
     }
     let (single, n) = digital_gate_inputs(&up)?;
@@ -169,6 +275,9 @@ pub fn digital_pin_offsets(name: &str) -> Option<Vec<(u32, i32, i32)>> {
         let out_x = 20;
         return Some(vec![(0, -20, 0), (1, out_x, 0)]);
     }
+    // The 6-input EWB gate cells use a symbol centre shifted 10 units upward
+    // from the component anchor (observed for DIGITAL:Or6 in lr2).
+    let center_y = if n == 6 { 10 } else { 0 };
     let mut pins = Vec::with_capacity(n + 1);
     for i in 0..n {
         let y = if n % 2 == 1 {
@@ -181,24 +290,221 @@ pub fn digital_pin_offsets(name: &str) -> Option<Vec<(u32, i32, i32)>> {
                 -((i - half + 1) as i32) * 10
             }
         };
-        pins.push((i as u32, -20, y));
+        pins.push((i as u32, -20, y + center_y));
     }
     let out_x = if up.starts_with("OR") || up.starts_with("NOR") {
         30
     } else {
         40
     };
-    pins.push((n as u32, out_x, 0));
+    pins.push((n as u32, out_x, center_y));
     Some(pins)
+}
+
+/// Pin geometry of external library blocks by library/name/rotation.
+pub fn external_pin_offsets(
+    library: &str,
+    name: &str,
+    rotation: u8,
+) -> Option<Vec<(u32, i32, i32)>> {
+    if library.eq_ignore_ascii_case("DIGITAL") {
+        if name.eq_ignore_ascii_case("VOLT") && rotation & 7 == 6 {
+            return Some(vec![(0, 0, 30)]);
+        }
+        return digital_pin_offsets(name).map(|pins| {
+            pins.into_iter()
+                .map(|(p, dx, dy)| {
+                    let (dx, dy) = orientation_transform(rotation, dx, dy);
+                    (p, dx, dy)
+                })
+                .collect()
+        });
+    }
+    if library.eq_ignore_ascii_case("ANALOG") {
+        return analog_pin_offsets(name, rotation);
+    }
+    if library.eq_ignore_ascii_case("CHIP") {
+        return chip_pin_offsets(name);
+    }
+    None
+}
+
+fn analog_pin_offsets(name: &str, rotation: u8) -> Option<Vec<(u32, i32, i32)>> {
+    let up = name.to_ascii_uppercase();
+    let rot = rotation & 7;
+    match up.as_str() {
+        "555" => Some(vec![
+            (0, -20, 30),
+            (1, -20, 20),
+            (2, -20, 10),
+            (3, -20, 0),
+            (4, 70, 0),
+            (5, 70, 10),
+            (6, 70, 20),
+            (7, 70, 30),
+        ]),
+        "BEEPER" => Some(vec![(0, -20, 10), (1, -20, -10)]),
+        "OPAMP" => match rot {
+            0 => Some(vec![
+                (0, -20, 10),
+                (1, -20, 30),
+                (2, 20, 50),
+                (3, 20, -10),
+                (4, 50, 20),
+            ]),
+            4 => Some(vec![
+                (0, -20, 30),
+                (1, -20, 10),
+                (2, 20, -10),
+                (3, 20, 50),
+                (4, 50, 20),
+            ]),
+            _ => None,
+        },
+        "POT" => match rot {
+            0 => Some(vec![(0, -20, -10), (1, 40, -10), (2, 20, 10)]),
+            1 => Some(vec![(0, 10, -20), (1, 10, 40), (2, -10, 20)]),
+            4 => Some(vec![(0, -20, 10), (1, 40, 10), (2, 20, -10)]),
+            5 => Some(vec![(0, -20, -20), (1, 10, -20), (2, -10, 0)]),
+            6 => Some(vec![(0, 40, 10), (1, -20, 10), (2, 0, -10)]),
+            7 => Some(vec![(0, -10, 40), (1, -10, -20), (2, 10, 0)]),
+            _ => None,
+        },
+        "POLCAP" => Some(vec![(0, 0, 20), (1, 0, -20)]),
+        "FWB" => Some(vec![
+            (0, -20, 10),
+            (1, 10, -20),
+            (2, 40, 10),
+            (3, 10, 40),
+        ]),
+        "POLY" => Some(vec![
+            (0, -20, 40),
+            (1, -20, 30),
+            (2, -20, 20),
+            (3, -20, 10),
+            (4, -20, 0),
+            (5, -20, -10),
+            (6, 60, 30),
+            (7, 60, 0),
+        ]),
+        "MULT" => match rot {
+            0 => Some(vec![(0, -20, 30), (1, -20, 0), (2, 60, 0)]),
+            6 => Some(vec![(0, 60, -10), (1, 20, 30), (2, -20, 20)]),
+            _ => None,
+        },
+        "DIAC" | "TRIAC" => Some(vec![(0, 10, 20), (1, 10, -20)]),
+        "SCR" => Some(vec![(0, 0, 20), (1, 0, -20), (2, -10, -20)]),
+        "DBAR" => Some(vec![(0, -20, -10), (1, 40, -10)]),
+        "LOTRA" | "TRANS" => Some(vec![
+            (0, -20, 30),
+            (1, -20, 0),
+            (2, 100, 30),
+            (3, 100, 0),
+        ]),
+        "AM" => Some(vec![(0, 0, 40), (1, 0, -20)]),
+        "VARL" => Some(vec![(0, -20, -10), (1, 40, -10)]),
+        "BAR" => {
+            let mut p = Vec::new();
+            for i in 0..10u32 {
+                p.push((i, -20, 80 - i as i32 * 10));
+            }
+            for i in 0..10u32 {
+                p.push((10 + i, 40, 80 - i as i32 * 10));
+            }
+            Some(p)
+        }
+        _ => None,
+    }
+}
+
+fn chip_pin_offsets(name: &str) -> Option<Vec<(u32, i32, i32)>> {
+    let up = name.to_ascii_uppercase();
+    match up.as_str() {
+        "COUNT" => Some(vec![
+            (0, -20, 100),
+            (1, -20, 80),
+            (2, -20, 60),
+            (3, -20, 40),
+            (4, 160, 100),
+            (5, 160, 80),
+            (6, 160, 60),
+            (7, 160, 40),
+        ]),
+        "74151" => Some(vec![
+            (0, 160, 180),
+            (1, -20, 60),
+            (2, 160, 40),
+            (3, 160, 60),
+            (4, 160, 80),
+            (5, -20, 120),
+            (6, -20, 140),
+            (7, -20, 160),
+            (8, -20, 180),
+            (9, 160, 160),
+            (10, 160, 140),
+            (11, 160, 120),
+            (12, 160, 100),
+            (13, -20, 100),
+        ]),
+        "74181" => {
+            let mut p = Vec::new();
+            for i in 0..12u32 {
+                p.push((i, -20, 260 - i as i32 * 20));
+            }
+            for i in 0..12u32 {
+                p.push((12 + i, 180, 40 + i as i32 * 20));
+            }
+            Some(p)
+        }
+        "7493" => Some(vec![
+            (0, -30, 80),
+            (1, -20, 140),
+            (2, -20, 120),
+            (3, 160, 160),
+            (4, -20, 160),
+            (5, 160, 120),
+            (6, 160, 60),
+            (7, 160, 40),
+            (8, 160, 100),
+        ]),
+        _ => None,
+    }
 }
 
 /// Pin geometry of the standard EWB virtual instruments that expose digital pins.
 pub fn instrument_pin_offsets(partnum: u32, pin: u32) -> Option<(i32, i32)> {
     match partnum {
+        2 => match pin {
+            0 => Some((-10, -14)),
+            1 => Some((10, -14)),
+            2 => Some((30, -14)),
+            _ => None,
+        },
+        3 => match pin {
+            0 => Some((-10, -12)),
+            1 => Some((10, -12)),
+            _ => None,
+        },
+        4 => match pin {
+            0 => Some((30, -15)),
+            1 => Some((40, -15)),
+            3 => Some((50, 5)),
+            _ => None,
+        },
+        5 => match pin {
+            0 => Some((30, -15)),
+            1 => Some((40, -15)),
+            2 => Some((60, -15)),
+            3 => Some((70, -15)),
+            _ => None,
+        },
         6 => {
-            // Word Generator: outputs along the right side.
+            // Word Generator: 16 data outputs along the bottom plus the
+            // extra trigger input (pin 16) on the right side.
             if pin < 16 {
                 Some((150 - 10 * pin as i32, -15))
+            } else if pin == 16 {
+                Some((160, -5))
             } else {
                 None
             }
@@ -259,27 +565,16 @@ impl Schematic {
         let Some(c) = self.components.get(id) else {
             return Vec::new();
         };
-        let mut out: Vec<(u32, Point)> = c
-            .effective_pins()
-            .into_iter()
-            .map(|(p, dx, dy)| (p, c.position.offset(dx, dy)))
-            .collect();
-        if out.is_empty() && matches!(c.kind, ElementKind::External { .. }) {
-            if let Some(kp) = c.known_pins() {
-                out = kp
-                    .into_iter()
-                    .map(|(p, dx, dy)| (p, c.position.offset(dx, dy)))
-                    .collect();
+        let mut map: std::collections::BTreeMap<u32, Point> = std::collections::BTreeMap::new();
+        for (p, dx, dy) in c.known_pins().unwrap_or_default() {
+            map.insert(p, c.position.offset(dx, dy));
+        }
+        for (&(el, pin), p) in &self.derived_pins {
+            if el == id {
+                map.entry(pin).or_insert(*p);
             }
         }
-        if out.is_empty() {
-            for (&(el, pin), p) in &self.derived_pins {
-                if el == id {
-                    out.push((pin, *p));
-                }
-            }
-        }
-        out.sort_by_key(|(p, _)| *p);
+        let out: Vec<(u32, Point)> = map.into_iter().collect();
         out
     }
 

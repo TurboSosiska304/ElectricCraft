@@ -641,6 +641,7 @@ struct App {
     redo_stack: Vec<Schematic>,
     drag: Option<DragState>,
     wire_drag: Option<WireDrag>,
+    palette_drag: Option<PaletteItem>,
     save_dialog: Option<SaveDialog>,
     wire_color_popup: Option<WireColorPopup>,
     component_props: Option<ComponentProps>,
@@ -737,6 +738,10 @@ fn install_style(ctx: &egui::Context) {
         style.text_styles.insert(TextStyle::Button, FontId::proportional(13.5));
         style.text_styles.insert(TextStyle::Small, FontId::proportional(11.5));
         style.text_styles.insert(TextStyle::Monospace, FontId::monospace(12.5));
+        // Generous resize handles so the painted bottom-right grip and the
+        // window edges are easy to grab, including slightly inside the frame.
+        style.interaction.resize_grab_radius_side = 8.0;
+        style.interaction.resize_grab_radius_corner = 22.0;
         ctx.set_style(style);
 
 }
@@ -777,6 +782,7 @@ impl App {
             redo_stack: Vec::new(),
             drag: None,
             wire_drag: None,
+            palette_drag: None,
             save_dialog: None,
             wire_color_popup: None,
             component_props: None,
@@ -1473,6 +1479,7 @@ impl App {
             self.help_open = !self.help_open;
         }
         if esc {
+            self.palette_drag = None;
             if self.picker.open {
                 self.picker.open = false;
             } else if self.wire_color_popup.is_some() {
@@ -1639,10 +1646,11 @@ fn tb_button(ui: &mut Ui, label: &str, active: bool, hint: &str) -> egui::Respon
     let fill = if active { ACCENT_DIM } else { PANEL_HI };
     let stroke = Stroke::new(1.0_f32, if active { ACCENT } else { BORDER });
     ui.add(
-        egui::Button::new(RichText::new(label).color(TEXT).size(13.0))
+        egui::Button::new(RichText::new(label).color(TEXT).size(12.5))
             .fill(fill)
             .stroke(stroke)
-            .corner_radius(6),
+            .corner_radius(6)
+            .min_size(vec2(0.0, 22.0)),
     )
     .on_hover_text(hint)
 }
@@ -1848,6 +1856,14 @@ fn gate_expand_target(sch: &Schematic, w: Vec2) -> Option<(usize, u32, Vec2)> {
     None
 }
 
+fn place_palette_item(sch: &mut Schematic, item: PaletteItem, pos: Point, quarter: u32) -> usize {
+    match item {
+        PaletteItem::Builtin(pn) => sch.add_builtin(pn, pos, quarter),
+        PaletteItem::Instrument(pn) => sch.add_instrument(pn, pos),
+        PaletteItem::Library(name) => sch.add_external("DIGITAL", name, pos),
+    }
+}
+
 fn make_ghost(sch: &Schematic, item: PaletteItem, pos: Point, quarter: u32) -> ec_core::Component {
     match item {
         PaletteItem::Builtin(pn) => {
@@ -1899,21 +1915,23 @@ impl App {
         let mut do_center = false;
         let mut pending_open: Option<PathBuf> = None;
 
-        // ── top toolbar ──
+        // ── compact top toolbar (single row of file/view/instrument commands) ──
         egui::TopBottomPanel::top("topbar")
             .frame(
                 Frame::default()
                     .fill(PANEL)
-                    .inner_margin(Margin::symmetric(12, 7)),
+                    .inner_margin(Margin::symmetric(10, 4)),
             )
             .show(ctx, |ui| {
+                ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+                ui.spacing_mut().button_padding = vec2(7.0, 3.0);
                 ui.horizontal(|ui| {
-                    let (rect, _) = ui.allocate_exact_size(Vec2::new(26.0, 26.0), Sense::hover());
+                    let (rect, _) = ui.allocate_exact_size(Vec2::new(22.0, 22.0), Sense::hover());
                     ui.painter()
-                        .rect_filled(rect, CornerRadius::same(7), ACCENT_DIM);
+                        .rect_filled(rect, CornerRadius::same(6), ACCENT_DIM);
                     ui.painter().rect_stroke(
                         rect,
-                        CornerRadius::same(7),
+                        CornerRadius::same(6),
                         Stroke::new(1.2_f32, ACCENT),
                         StrokeKind::Inside,
                     );
@@ -1921,15 +1939,11 @@ impl App {
                         rect.center(),
                         Align2::CENTER_CENTER,
                         "⚡",
-                        FontId::proportional(15.0),
+                        FontId::proportional(13.0),
                         ACCENT,
                     );
-                    ui.label(RichText::new("ElectricCraft").size(16.5).strong().color(TEXT));
-                    ui.label(
-                        RichText::new("EWB 5.12 schematic studio")
-                            .size(11.0)
-                            .color(MUTED),
-                    );
+                    ui.label(RichText::new("ElectricCraft").size(14.5).strong().color(TEXT));
+                    ui.label(RichText::new("EWB 5.12").size(9.5).color(MUTED));
                     ui.separator();
                     if tb_button(ui, "New", false, "Create a blank schematic").clicked() {
                         do_new = true;
@@ -1943,6 +1957,7 @@ impl App {
                     if tb_button(ui, "Export .ewb", false, "Export as Electronics Workbench 5 .ewb (Ctrl+E)").clicked() {
                         do_export = true;
                     }
+                    ui.separator();
                     if tb_button(ui, "Fit", false, "Zoom to fit schematic (F)").clicked() {
                         do_fit = true;
                     }
@@ -1952,8 +1967,18 @@ impl App {
                     if tb_button(ui, "Grid", self.show_grid, "Toggle drafting grid (G)").clicked() {
                         do_grid = true;
                     }
-                    if tb_button(ui, "Browser", self.left_open, "Toggle schematic browser (B)").clicked() {
+                    if tb_button(ui, "Browser", self.left_open, "Show/hide schematic browser (B)").clicked() {
                         do_left = true;
+                    }
+                    ui.separator();
+                    if tb_button(ui, "Simulate", self.sim.open, "Run DC / transient / digital simulation").clicked() {
+                        self.sim.open = !self.sim.open;
+                        if self.sim.open {
+                            self.refresh_sim_targets();
+                        }
+                    }
+                    if tb_button(ui, "Help", self.help_open, "Quick guide and testing checklist (F1)").clicked() {
+                        self.help_open = !self.help_open;
                     }
                     if tb_button(ui, "Settings", self.settings_open, "Symbol style: EWB (non-GOST) or GOST").clicked() {
                         self.settings_open = !self.settings_open;
@@ -1973,7 +1998,7 @@ impl App {
                             ui.label(
                                 RichText::new(text)
                                     .monospace()
-                                    .size(12.0)
+                                    .size(11.5)
                                     .color(if dirty { AMBER } else { MUTED }),
                             );
                         }
@@ -1981,14 +2006,18 @@ impl App {
                 });
             });
 
-        // ── edit toolbar ──
-        egui::TopBottomPanel::top("tools")
+        // ── compact tools + palette row ──
+        let mut palette_group = self.palette_group;
+        let gost_style = self.gost_style;
+        egui::TopBottomPanel::top("palette")
             .frame(
                 Frame::default()
                     .fill(PANEL_HI)
-                    .inner_margin(Margin::symmetric(12, 5)),
+                    .inner_margin(Margin::symmetric(10, 4)),
             )
             .show(ctx, |ui| {
+                ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+                ui.spacing_mut().button_padding = vec2(7.0, 3.0);
                 ui.horizontal(|ui| {
                     let select_active = matches!(self.tool, Tool::Select);
                     if tb_button(ui, "Select", select_active, "Select / move components (Esc)").clicked() {
@@ -2018,138 +2047,144 @@ impl App {
                         self.edit_redo();
                     }
                     ui.separator();
-                    if tb_button(ui, "Simulate", self.sim.open, "Run DC / transient / digital simulation").clicked() {
-                        self.sim.open = !self.sim.open;
-                        if self.sim.open {
-                            self.refresh_sim_targets();
-                        }
-                    }
-                    if tb_button(ui, "Help", self.help_open, "Quick guide and testing checklist (F1)").clicked() {
-                        self.help_open = !self.help_open;
-                    }
-                    ui.separator();
-                    let hint_color = if matches!(self.tool, Tool::Select) { MUTED } else { ACCENT };
-                    ui.add(egui::Label::new(RichText::new(tool_hint(self.tool)).size(11.0).color(hint_color)).truncate());
-                });
-            });
-
-        // ── palette strip ──
-        let mut palette_group = self.palette_group;
-        egui::TopBottomPanel::top("palette")
-            .frame(
-                Frame::default()
-                    .fill(BG)
-                    .inner_margin(Margin::symmetric(12, 6)),
-            )
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("PALETTE").size(10.5).color(MUTED).strong());
-                    ui.add_space(2.0);
-                    for g in catalog::PartGroup::ALL {
-                        let selected = g == palette_group;
-                        let fill = if selected { PANEL_HOVER } else { PANEL };
-                        let stroke = Stroke::new(1.0_f32, if selected { group_color(g) } else { BORDER });
-                        let resp = ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new(format!("    {}", g.title()))
-                                        .size(12.5)
-                                        .color(if selected { TEXT } else { MUTED }),
-                                )
-                                .fill(fill)
-                                .stroke(stroke)
-                                .corner_radius(14),
-                            )
-                            .on_hover_text(group_hint(g));
-                        let r = resp.rect;
-                        ui.painter().circle_filled(
-                            Pos2::new(r.left() + 14.0, r.center().y),
-                            3.0,
-                            group_color(g),
-                        );
-                        if resp.clicked() {
-                            palette_group = g;
-                        }
-                    }
-                });
-                ui.add_space(4.0);
-                ui.horizontal_wrapped(|ui| {
-                    if palette_group == catalog::PartGroup::Instruments {
-                        for (pn, name) in [
-                            (2u32, "Oscilloscope"),
-                            (3, "Bode Plotter"),
-                            (4, "MultiMeter"),
-                            (5, "Function Gen"),
-                            (6, "Word Generator"),
-                            (7, "Logic Analyzer"),
-                            (8, "Logic Converter"),
-                        ] {
-                            let item = PaletteItem::Instrument(pn);
-                            let active = self.tool == Tool::Place(item);
-                            let resp = palette_chip(
-                                ui,
-                                name,
-                                group_color(catalog::PartGroup::Instruments),
-                                &format!("Instrument · PartNum {pn} — click to place"),
-                                active,
-                            );
-                            if resp.clicked() {
-                                self.tool = if active { Tool::Select } else { Tool::Place(item) };
-                                self.place_rotation = 0;
-                                self.wire_start = None;
-                            }
-                        }
-                    } else if palette_group == catalog::PartGroup::Digital {
-                        for name in DIGITAL_LIBRARY_CHIPS {
-                            let item = PaletteItem::Library(name);
-                            let active = self.tool == Tool::Place(item);
-                            let resp = palette_chip(
-                                ui,
-                                name,
-                                group_color(catalog::PartGroup::Digital),
-                                &if matches!(name, "AND" | "NAND" | "OR" | "NOR" | "XOR" | "XNOR") {
-                                    format!("DIGITAL:{name} — dynamic gate: place, then bring Wire to its body to add inputs")
-                                } else {
-                                    format!("DIGITAL:{name} — click to place")
-                                },
-                                active,
-                            );
-                            if resp.clicked() {
-                                self.tool = if active { Tool::Select } else { Tool::Place(item) };
-                                self.place_rotation = 0;
-                                self.wire_start = None;
-                            }
-                        }
-                    } else {
-                        let any = catalog::PARTS
-                            .iter()
-                            .filter(|p| p.group == palette_group && p.partnum != 39)
-                            .collect::<Vec<_>>();
-                        if any.is_empty() {
-                            ui.label(
-                                RichText::new(
-                                    "Library blocks (ANALOG / DIGITAL / CHIP) are imported from ExtComp records and shown as colored blocks on the sheet.",
-                                )
+                    egui::ComboBox::from_id_salt("palette_group_combo")
+                        .width(104.0)
+                        .selected_text(
+                            RichText::new(palette_group.title())
                                 .size(12.0)
-                                .color(MUTED),
-                            );
-                        }
-                        for p in any {
-                            let item = PaletteItem::Builtin(p.partnum);
-                            let active = self.tool == Tool::Place(item);
-                            let resp = palette_chip(
-                                ui,
-                                short_part_label(p.partnum),
-                                group_color(p.group),
-                                &format!("{} · PartNum {} — click to place", p.description, p.partnum),
-                                active,
-                            );
-                            if resp.clicked() {
-                                self.tool = if active { Tool::Select } else { Tool::Place(item) };
-                                self.place_rotation = 0;
-                                self.wire_start = None;
+                                .color(group_color(palette_group)),
+                        )
+                        .show_ui(ui, |ui| {
+                            for g in catalog::PartGroup::ALL {
+                                ui.selectable_value(
+                                    &mut palette_group,
+                                    g,
+                                    RichText::new(g.title())
+                                        .size(12.0)
+                                        .color(group_color(g)),
+                                );
                             }
-                        }
+                        });
+                    ui.separator();
+
+                    let mut palette_click: Option<PaletteItem> = None;
+                    let mut palette_drag_start: Option<PaletteItem> = None;
+                    let avail_w = ui.available_width().max(120.0);
+                    egui::ScrollArea::horizontal()
+                        .id_salt("palette_items_scroll")
+                        .max_width(avail_w)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+                                if palette_group == catalog::PartGroup::Instruments {
+                                    for (pn, name) in [
+                                        (2u32, "Oscilloscope"),
+                                        (3, "Bode Plotter"),
+                                        (4, "MultiMeter"),
+                                        (5, "Function Gen"),
+                                        (6, "Word Generator"),
+                                        (7, "Logic Analyzer"),
+                                        (8, "Logic Converter"),
+                                    ] {
+                                        let item = PaletteItem::Instrument(pn);
+                                        let active = self.tool == Tool::Place(item);
+                                        let hint = format!(
+                                            "Instrument · PartNum {pn} — click or drag onto the sheet"
+                                        );
+                                        let resp = palette_chip(
+                                            ui,
+                                            name,
+                                            group_color(catalog::PartGroup::Instruments),
+                                            &hint,
+                                            active,
+                                            item,
+                                            gost_style,
+                                        );
+                                        if resp.clicked() {
+                                            palette_click = Some(item);
+                                        }
+                                        if resp.drag_started() {
+                                            palette_drag_start = Some(item);
+                                        }
+                                    }
+                                } else if palette_group == catalog::PartGroup::Digital {
+                                    for name in DIGITAL_LIBRARY_CHIPS {
+                                        let item = PaletteItem::Library(name);
+                                        let active = self.tool == Tool::Place(item);
+                                        let hint = if matches!(name, "AND" | "NAND" | "OR" | "NOR" | "XOR" | "XNOR") {
+                                            format!("DIGITAL:{name} — dynamic gate: click to place or drag onto the sheet, then bring Wire to its body to add inputs")
+                                        } else {
+                                            format!("DIGITAL:{name} — click or drag onto the sheet")
+                                        };
+                                        let resp = palette_chip(
+                                            ui,
+                                            name,
+                                            group_color(catalog::PartGroup::Digital),
+                                            &hint,
+                                            active,
+                                            item,
+                                            gost_style,
+                                        );
+                                        if resp.clicked() {
+                                            palette_click = Some(item);
+                                        }
+                                        if resp.drag_started() {
+                                            palette_drag_start = Some(item);
+                                        }
+                                    }
+                                } else {
+                                    let any = catalog::PARTS
+                                        .iter()
+                                        .filter(|p| p.group == palette_group && p.partnum != 39)
+                                        .collect::<Vec<_>>();
+                                    if any.is_empty() {
+                                        ui.label(
+                                            RichText::new(
+                                                "Library blocks (ANALOG / DIGITAL / CHIP) are imported from ExtComp records and shown as colored blocks on the sheet.",
+                                            )
+                                            .size(12.0)
+                                            .color(MUTED),
+                                        );
+                                    }
+                                    for p in any {
+                                        let item = PaletteItem::Builtin(p.partnum);
+                                        let active = self.tool == Tool::Place(item);
+                                        let hint = format!(
+                                            "{} · PartNum {} — click or drag onto the sheet",
+                                            p.description, p.partnum
+                                        );
+                                        let resp = palette_chip(
+                                            ui,
+                                            short_part_label(p.partnum),
+                                            group_color(p.group),
+                                            &hint,
+                                            active,
+                                            item,
+                                            gost_style,
+                                        );
+                                        if resp.clicked() {
+                                            palette_click = Some(item);
+                                        }
+                                        if resp.drag_started() {
+                                            palette_drag_start = Some(item);
+                                        }
+                                    }
+                                }
+                            });
+                        });
+                    if let Some(item) = palette_drag_start {
+                        self.palette_drag = Some(item);
+                        self.tool = Tool::Select;
+                        self.wire_start = None;
+                        self.drag = None;
+                        self.wire_drag = None;
+                    }
+                    if let Some(item) = palette_click {
+                        let active = self.tool == Tool::Place(item);
+                        self.tool = if active { Tool::Select } else { Tool::Place(item) };
+                        self.place_rotation = 0;
+                        self.wire_start = None;
                     }
                 });
             });
@@ -2189,20 +2224,42 @@ impl App {
                 });
             });
 
-        // ── left browser panel ──
+        // ── left browser panel (collapsible, resizable) ──
+        let mut collapse_left = false;
         if self.left_open {
             let mut left_selection = self.selection;
             let mut center_comp = false;
             egui::SidePanel::left("browser")
-                .exact_width(282.0)
+                .default_width(282.0)
+                .width_range(220.0..=440.0)
+                .resizable(true)
                 .frame(
                     Frame::default()
                         .fill(PANEL)
-                        .inner_margin(Margin::symmetric(10, 10)),
+                        .inner_margin(Margin::symmetric(10, 8)),
                 )
                 .show(ctx, |ui| {
                     if let Some(doc) = &self.doc {
-                        ui.label(RichText::new("SCHEMATIC").size(10.5).color(MUTED).strong());
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("SCHEMATIC").size(10.5).color(MUTED).strong());
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new("◀").size(10.5).color(MUTED),
+                                        )
+                                        .fill(Color32::TRANSPARENT)
+                                        .stroke(Stroke::NONE)
+                                        .corner_radius(4)
+                                        .min_size(vec2(22.0, 20.0)),
+                                    )
+                                    .on_hover_text("Collapse browser (B)")
+                                    .clicked()
+                                {
+                                    collapse_left = true;
+                                }
+                            });
+                        });
                         ui.add_space(2.0);
                         ui.horizontal(|ui| {
                             let display_name = if doc.is_new {
@@ -2324,6 +2381,42 @@ impl App {
             if center_comp {
                 do_center = true;
             }
+        } else {
+            let mut reopen_left = false;
+            egui::SidePanel::left("browser_rail")
+                .exact_width(28.0)
+                .frame(
+                    Frame::default()
+                        .fill(PANEL)
+                        .inner_margin(Margin::symmetric(3, 8)),
+                )
+                .show(ctx, |ui| {
+                    ui.vertical_centered(|ui| {
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new("▶").size(11.0).color(ACCENT),
+                                )
+                                .fill(PANEL_HI)
+                                .stroke(Stroke::new(1.0_f32, BORDER))
+                                .corner_radius(6)
+                                .min_size(vec2(22.0, 24.0)),
+                            )
+                            .on_hover_text("Show schematic browser (B)")
+                            .clicked()
+                        {
+                            reopen_left = true;
+                        }
+                        ui.add_space(6.0);
+                        ui.label(RichText::new("B").size(9.5).color(MUTED).strong());
+                    });
+                });
+            if reopen_left {
+                self.left_open = true;
+            }
+        }
+        if collapse_left {
+            self.left_open = false;
         }
 
         // ── central canvas (editing) ──
@@ -2342,6 +2435,7 @@ impl App {
                 redo_stack,
                 drag,
                 wire_drag,
+                palette_drag,
                 cursor_world,
                 auto_fit,
                 last_canvas,
@@ -2372,6 +2466,11 @@ impl App {
                     painter.rect_filled(rect, CornerRadius::ZERO, PAPER);
 
                     if doc_opt.is_none() {
+                        if palette_drag.is_some()
+                            && ctx.input(|i| !i.pointer.primary_down() || i.pointer.primary_released())
+                        {
+                            *palette_drag = None;
+                        }
                         if let Some(sample) =
                             draw_empty_state(ui, &painter, rect, &self.samples, &mut open_request)
                         {
@@ -2616,15 +2715,8 @@ impl App {
                                     undo_stack.push(sch.clone());
                                     redo_stack.clear();
                                     doc.modified = true;
-                                    let new_id = match item {
-                                        PaletteItem::Builtin(pn) => {
-                                            sch.add_builtin(pn, pos, *place_rotation)
-                                        }
-                                        PaletteItem::Instrument(pn) => sch.add_instrument(pn, pos),
-                                        PaletteItem::Library(name) => {
-                                            sch.add_external("DIGITAL", name, pos)
-                                        }
-                                    };
+                                    let new_id =
+                                        place_palette_item(sch, item, pos, *place_rotation);
                                     doc.nets = sch.nets();
                                     *selection = Some(Selection::Component(new_id));
                                     let name = sch
@@ -2828,6 +2920,23 @@ impl App {
                             symbols::draw_component(&pctx, &tmp, c, false, true);
                         }
                     }
+                    // Ghost preview while dragging an item from the palette.
+                    if let Some(item) = *palette_drag {
+                        if let Some(p) = ctx.input(|i| i.pointer.interact_pos()) {
+                            if rect.contains(p) {
+                                let w = xf.world(p);
+                                let pos = snap_point(Point::new(
+                                    w.x.round() as i32,
+                                    w.y.round() as i32,
+                                ));
+                                let ghost = make_ghost(sch, item, pos, 0);
+                                let mut tmp = Schematic::default();
+                                tmp.components.push(ghost);
+                                let c = &tmp.components[0];
+                                symbols::draw_component(&pctx, &tmp, c, false, true);
+                            }
+                        }
+                    }
 
                     // Pin highlight + wire preview.
                     if let Some((_, pw)) = hovered_pin {
@@ -2870,6 +2979,46 @@ impl App {
                             painter.line_segment([corner, e], stroke);
                             painter.circle_filled(s, 4.5, ACCENT);
                             painter.circle_stroke(e, 5.0, Stroke::new(1.8_f32, ACCENT));
+                        }
+                    }
+
+                    // Finish a palette drag: drop on the sheet places the part.
+                    if let Some(item) = *palette_drag {
+                        let released = ctx.input(|i| {
+                            i.pointer.primary_released() || !i.pointer.primary_down()
+                        });
+                        if released {
+                            let drop_pos = ctx.input(|i| i.pointer.interact_pos());
+                            *palette_drag = None;
+                            if let Some(p) = drop_pos {
+                                if rect.contains(p) {
+                                    let w = xf.world(p);
+                                    let pos = snap_point(Point::new(
+                                        w.x.round() as i32,
+                                        w.y.round() as i32,
+                                    ));
+                                    undo_stack.push(sch.clone());
+                                    redo_stack.clear();
+                                    doc.modified = true;
+                                    let new_id = place_palette_item(sch, item, pos, 0);
+                                    doc.nets = sch.nets();
+                                    *selection = Some(Selection::Component(new_id));
+                                    *tool = Tool::Select;
+                                    *place_rotation = 0;
+                                    let name = sch
+                                        .element(new_id)
+                                        .map(|c| c.ref_id.clone())
+                                        .unwrap_or_default();
+                                    status_override = Some(format!(
+                                        "Placed {} {} at ({}, {})",
+                                        palette_item_label(item),
+                                        name,
+                                        pos.x,
+                                        pos.y
+                                    ));
+                                    *auto_fit = false;
+                                }
+                            }
                         }
                     }
 
@@ -3627,15 +3776,21 @@ impl App {
         let word_of = |a: u16, d: &HashMap<u16, u16>| -> u16 { d.get(&a).copied().unwrap_or(0) };
 
         let mut titlebar_dragged = false;
+        let mut size = if self.wordgen.last_size.x >= 1.0 {
+            self.wordgen.last_size
+        } else {
+            vec2(WG_DEFAULT_SIZE[0], WG_DEFAULT_SIZE[1])
+        };
+        let min_size = vec2(WG_MIN_SIZE[0], WG_MIN_SIZE[1]);
+        let mut handle_rect = Rect::from_min_size(pos, size);
         let win_resp = egui::Window::new("ewb_wordgen")
             .title_bar(false)
             .collapsible(false)
-            .resizable(true)
-            .default_size([WG_DEFAULT_SIZE[0], WG_DEFAULT_SIZE[1]])
-            .min_size([WG_MIN_SIZE[0], WG_MIN_SIZE[1]])
-            .current_pos(pos)
+            .fixed_rect(Rect::from_min_size(pos, size))
             .frame(modern_window_frame())
             .show(ctx, |ui| {
+                handle_rect = ui.available_rect_before_wrap();
+                let root_rect = handle_rect;
                 modern_scope(ui, |ui| {
                     if modern_titlebar(
                         ui,
@@ -4311,21 +4466,12 @@ impl App {
                         );
                     });
                 });
+                if window_resize_handles(ui, root_rect, "wordgen", &mut pos, &mut size, min_size) {
+                    auto_pos = false;
+                }
             });
-        let mut last_size = self.wordgen.last_size;
-        let pointer_active = ctx.input(|i| i.pointer.any_down() || i.pointer.any_released());
-        if let Some(r) = win_resp {
-            let rect = r.response.rect;
-            let size = rect.size();
-            let size_changed = (size - last_size).length() > 0.5;
-            if auto_pos && pointer_active && size_changed {
-                auto_pos = false;
-            }
-            if !auto_pos && !titlebar_dragged {
-                pos = rect.min;
-            }
-            last_size = size;
-        }
+        let _ = (&titlebar_dragged, &win_resp);
+        self.wordgen.last_size = size;
 
         // ── Pattern presets dialog (native modern resizable window) ──
         if pattern_open {
@@ -4480,7 +4626,6 @@ impl App {
         self.wordgen.inline_text = inline_text;
         self.wordgen.inline_focus = inline_focus;
         self.wordgen.last_row_click = last_row_click;
-        self.wordgen.last_size = last_size;
 
         if freq_changed {
             let period_ms = 1000.0 / self.wordgen.freq_hz.max(0.001);
@@ -4591,21 +4736,27 @@ impl App {
         }
 
         let mut titlebar_dragged = false;
+        let mut size = if self.logic_analyzer.last_size.x >= 1.0 {
+            self.logic_analyzer.last_size
+        } else if std::env::var_os("EC_LA_SMALL").is_some() {
+            vec2(LA_DEFAULT_SIZE[0], 478.0)
+        } else {
+            vec2(LA_DEFAULT_SIZE[0], LA_DEFAULT_SIZE[1])
+        };
+        let min_size = if std::env::var_os("EC_LA_SMALL").is_some() {
+            vec2(LA_MIN_SIZE[0], 460.0)
+        } else {
+            vec2(LA_MIN_SIZE[0], LA_MIN_SIZE[1])
+        };
+        let mut handle_rect = Rect::from_min_size(pos, size);
         let win_resp = egui::Window::new("ewb_logic_analyzer")
             .title_bar(false)
             .collapsible(false)
-            .resizable(true)
-            .default_size([
-                LA_DEFAULT_SIZE[0],
-                if std::env::var_os("EC_LA_SMALL").is_some() { 478.0 } else { LA_DEFAULT_SIZE[1] },
-            ])
-            .min_size([
-                LA_MIN_SIZE[0],
-                if std::env::var_os("EC_LA_SMALL").is_some() { 460.0 } else { LA_MIN_SIZE[1] },
-            ])
-            .current_pos(pos)
+            .fixed_rect(Rect::from_min_size(pos, size))
             .frame(modern_window_frame())
             .show(ctx, |ui| {
+                handle_rect = ui.available_rect_before_wrap();
+                let root_rect = handle_rect;
                 modern_scope(ui, |ui| {
                     if modern_titlebar(
                         ui,
@@ -5148,22 +5299,12 @@ impl App {
                         });
                     });
                 });
+                if window_resize_handles(ui, root_rect, "logic_analyzer", &mut pos, &mut size, min_size) {
+                    auto_pos = false;
+                }
             });
-        let mut last_size = self.logic_analyzer.last_size;
-        let pointer_active = ctx.input(|i| i.pointer.any_down() || i.pointer.any_released());
-        if let Some(r) = win_resp {
-            let rect = r.response.rect;
-            let size = rect.size();
-            let size_changed = (size - last_size).length() > 0.5;
-            if auto_pos && pointer_active && size_changed {
-                auto_pos = false;
-            }
-            if !auto_pos && !titlebar_dragged {
-                pos = rect.min;
-            }
-            last_size = size;
-        }
-        self.logic_analyzer.last_size = last_size;
+        let _ = (&titlebar_dragged, &win_resp);
+        self.logic_analyzer.last_size = size;
         self.logic_analyzer.open = open;
         self.logic_analyzer.pos = pos;
         self.logic_analyzer.auto_pos = auto_pos;
@@ -5688,7 +5829,8 @@ impl App {
                         "• Select: клик — выбор; перетаскивание компонента — перемещение по сетке 10; перетаскивание сегмента провода — развести/обойти провода (шаг 10); стрелки — сдвиг на 10, R — поворот 90°, Del — удалить.",
                         "• Wire (W): клик по выводу первого компонента, затем по выводу второго.",
                         "• Двойной клик по компоненту в Select — свойства (Reference, номинал, единицы, Model).",
-                        "• Двойной клик по Word Generator или Logic Analyzer открывает современные тёмные приборные окна (перетаскиваются за заголовок, изменяются по размеру за правый нижний угол или края). Word Generator: паттерн из .ewb загружается в список слов, двойной клик по строке списка открывает встроенное редактирование слова (ввод 10 → 0010, ABC → 0ABC, Enter/потеря фокуса подтверждают); поля Edit/Initial/Final/Frequency редактируются, LED-биты и биты в Binary/ASCII меняют слово по адресу Edit, Pattern... показывает слова диапазона и пресеты (Clear/Up/Down/Shift); Step/Burst/Cycle/Breakpoint реально прогоняют последовательность.",
+                        "• Компактная верхняя панель: файл/вид/приборы в первой строке, инструменты и палитра во второй; группа палитры выбирается выпадающим списком. Наведи на элемент палитры — всплывает подсказка с его изображением; элемент можно перетащить мышью прямо на лист или кликнуть и поставить кликом. Левая панель Browser сворачивается кнопкой ◀ и разворачивается узкой полосой ▶ (или клавишей B).",
+                        "• Двойной клик по Word Generator или Logic Analyzer открывает современные тёмные приборные окна (перетаскиваются за заголовок, изменяются по размеру за правый нижний угол, любой край или угол). Word Generator: паттерн из .ewb загружается в список слов, двойной клик по строке списка открывает встроенное редактирование слова (ввод 10 → 0010, ABC → 0ABC, Enter/потеря фокуса подтверждают); поля Edit/Initial/Final/Frequency редактируются, LED-биты и биты в Binary/ASCII меняют слово по адресу Edit, Pattern... показывает слова диапазона и пресеты (Clear/Up/Down/Shift); Step/Burst/Cycle/Breakpoint реально прогоняют последовательность.",
                         "• Logic Analyzer: масштаб Clocks per division редактируется (поле и стрелки) и сжимает/растягивает диаграммы; при сжатии окна показываются только подключённые каналы компактными строками (остальные скрываются, при переполнении — вертикальная прокрутка); курсоры T1/T2 перетаскиваются мышью и показывают время и слово канала; Clock Set задаёт период/канал, External/Qualifier реально управляют захватом; Trigger Set задаёт шаблон и фронт, Run/Reset/Stop работают; переключатель Scrollbar скрывает/показывает синюю горизонтальную полосу прокрутки.",
                         "• Палитра Digital: Not, AND, NAND, OR, NOR, XOR, XNOR, ProbeR, ProbeB, Volt — по одному динамическому элементу на тип. Наведи Wire на корпус вентиля — появится призрак нового входа; клик добавляет вход (AND → AND3 → AND4…), перенумеровывает выводы и переносит провода. Вентили из импортированных .ewb поворачиваются вместе с выводами.",
                         "• Settings: стиль символов EWB / non-GOST (классические D-образные вентили, зигзаг-резисторы, приборные иконки) или GOST (ГОСТ: все элементы единого размера — прямоугольные вентили с &/1/=1, резисторы прямоугольником, катушки, ключи и т. д.); переключается мгновенно для всех схем.",
@@ -6385,28 +6527,103 @@ fn modern_titlebar(
     dragged
 }
 
+/// Interactive resize handles placed on top of a fixed-size window.
+/// Bit flags: 1=left, 2=right, 4=top, 8=bottom. Returns true if resized.
+fn window_resize_handles(
+    ui: &mut Ui,
+    rect: Rect,
+    salt: &str,
+    pos: &mut Pos2,
+    size: &mut Vec2,
+    min: Vec2,
+) -> bool {
+    let edge = 6.0_f32;
+    let corner = 24.0_f32;
+    let x0 = rect.left();
+    let x1 = rect.right();
+    let y0 = rect.top();
+    let y1 = rect.bottom();
+    use egui::CursorIcon as C;
+    let entries: [(&str, Rect, u8, C); 8] = [
+        ("top", Rect::from_min_max(pos2(x0 + corner, y0), pos2(x1 - corner, y0 + edge)), 4, C::ResizeNorth),
+        ("bottom", Rect::from_min_max(pos2(x0 + corner, y1 - edge), pos2(x1 - corner, y1)), 8, C::ResizeSouth),
+        ("left", Rect::from_min_max(pos2(x0, y0 + corner), pos2(x0 + edge, y1 - corner)), 1, C::ResizeWest),
+        ("right", Rect::from_min_max(pos2(x1 - edge, y0 + corner), pos2(x1, y1 - corner)), 2, C::ResizeEast),
+        ("tl", Rect::from_min_max(pos2(x0, y0), pos2(x0 + corner, y0 + corner)), 5, C::ResizeNwSe),
+        ("tr", Rect::from_min_max(pos2(x1 - corner, y0), pos2(x1, y0 + corner)), 6, C::ResizeNeSw),
+        ("bl", Rect::from_min_max(pos2(x0, y1 - corner), pos2(x0 + corner, y1)), 9, C::ResizeNeSw),
+        ("br", Rect::from_min_max(pos2(x1 - corner, y1 - corner), pos2(x1, y1)), 10, C::ResizeNwSe),
+    ];
+    let mut changed = false;
+    for (name, r, bits, icon) in entries {
+        let resp = ui.interact(r, egui::Id::new(("win_resize", salt, name)), Sense::drag());
+        if resp.hovered() || resp.dragged() {
+            ui.ctx().set_cursor_icon(icon);
+        }
+        if resp.dragged() {
+            let d = resp.drag_delta();
+            if bits & 1 != 0 {
+                pos.x += d.x;
+                size.x -= d.x;
+            }
+            if bits & 2 != 0 {
+                size.x += d.x;
+            }
+            if bits & 4 != 0 {
+                pos.y += d.y;
+                size.y -= d.y;
+            }
+            if bits & 8 != 0 {
+                size.y += d.y;
+            }
+            if size.x < min.x {
+                if bits & 1 != 0 {
+                    pos.x -= min.x - size.x;
+                }
+                size.x = min.x;
+            }
+            if size.y < min.y {
+                if bits & 4 != 0 {
+                    pos.y -= min.y - size.y;
+                }
+                size.y = min.y;
+            }
+            changed = true;
+        }
+    }
+    changed
+}
+
 /// Body wrapper for modern instrument windows: fills the window, pads content
 /// and paints a bottom-right resize grip.
 fn modern_window_body<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
-    Frame::default()
+    // Remember the true outer body rect so the grip is painted right at the
+    // window corner (inside the native resize hit area).
+    let outer = ui.available_rect_before_wrap();
+    let r = Frame::default()
         .inner_margin(Margin::same(14))
         .show(ui, |ui| {
             let avail = ui.available_size();
             ui.set_min_size(avail);
-            let r = add(ui);
-            let br = ui.min_rect().right_bottom() - vec2(2.0, 2.0);
-            let p = ui.painter();
-            for i in 0..3 {
-                let off = i as f32 * 4.0;
-                let col = Color32::from_rgba_unmultiplied(138, 150, 168, if i == 0 { 170 } else { 90 });
-                p.line_segment(
-                    [br - vec2(4.0 + off, 0.0), br - vec2(0.0, 4.0 + off)],
-                    Stroke::new(1.6_f32, col),
-                );
-            }
-            r
+            add(ui)
         })
-        .inner
+        .inner;
+    let br = outer.right_bottom() - vec2(6.0, 6.0);
+    let p = ui.painter();
+    for i in 0..3 {
+        let off = i as f32 * 4.5;
+        let col = Color32::from_rgba_unmultiplied(
+            138,
+            150,
+            168,
+            if i == 0 { 190 } else { 105 },
+        );
+        p.line_segment(
+            [br - vec2(7.0 + off, 0.0), br - vec2(0.0, 7.0 + off)],
+            Stroke::new(1.7_f32, col),
+        );
+    }
+    r
 }
 
 fn modern_card<R>(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
@@ -6928,45 +7145,105 @@ fn badge(ui: &mut Ui, text: &str, color: Color32) {
         });
 }
 
+fn palette_tooltip_ui(
+    ui: &mut Ui,
+    item: PaletteItem,
+    label: &str,
+    hint: &str,
+    gost: bool,
+) {
+    ui.set_max_width(260.0);
+    ui.label(RichText::new(label).size(13.0).strong().color(TEXT));
+    ui.add_space(4.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(184.0, 88.0), Sense::hover());
+    let p = ui.painter_at(rect);
+    p.rect_filled(rect, 6.0, Color32::from_rgb(246, 248, 252));
+    p.rect_stroke(
+        rect,
+        6.0,
+        Stroke::new(1.0_f32, BORDER),
+        StrokeKind::Inside,
+    );
+    let mut tmp = Schematic::default();
+    let mut comp = make_ghost(&tmp, item, Point::new(0, 0), 0);
+    comp.ref_id.clear();
+    comp.values.clear();
+    comp.label = None;
+    tmp.components.push(comp);
+    let c = &tmp.components[0];
+    let (min, max) = symbols::component_bounds(&tmp, c);
+    let bw = (max.x - min.x).max(16.0);
+    let bh = (max.y - min.y).max(16.0);
+    let inner = rect.shrink(8.0);
+    let zoom = (inner.width() / bw)
+        .min(inner.height() / bh)
+        .clamp(0.35, 2.2);
+    let xf = Xf {
+        origin: inner.center(),
+        center: Vec2::new((min.x + max.x) / 2.0, (min.y + max.y) / 2.0),
+        zoom,
+    };
+    let signals = HashMap::new();
+    {
+        let pctx = PainterCtx {
+            p: &p,
+            xf,
+            zoom,
+            ink: symbols::INK,
+            signals: &signals,
+            gost,
+        };
+        symbols::draw_component(&pctx, &tmp, c, false, false);
+    }
+    ui.add_space(4.0);
+    ui.label(RichText::new(hint).size(11.0).color(MUTED));
+}
+
+#[allow(clippy::too_many_arguments)]
 fn palette_chip(
     ui: &mut Ui,
     label: &str,
     color: Color32,
     hint: &str,
     active: bool,
+    item: PaletteItem,
+    gost: bool,
 ) -> egui::Response {
-    let fill = if active { ACCENT_DIM } else { PANEL };
-    let stroke = Stroke::new(1.0_f32, if active { ACCENT } else { BORDER });
-    let resp = ui
-        .add(
-            egui::Button::new(
-                RichText::new(format!("   {label}"))
-                    .size(12.0)
-                    .color(if active { TEXT } else { TEXT }),
-            )
-            .fill(fill)
-            .stroke(stroke)
-            .corner_radius(6),
-        )
-        .on_hover_text(hint);
-    let r = resp.rect;
-    ui.painter()
-        .circle_filled(Pos2::new(r.left() + 12.0, r.center().y), 2.6, color);
-    resp
-}
-
-fn group_hint(g: catalog::PartGroup) -> &'static str {
-    match g {
-        catalog::PartGroup::Sources => "Power and signal sources",
-        catalog::PartGroup::Basic => "Passive components and wiring primitives",
-        catalog::PartGroup::Diodes => "Diodes, LEDs and Zener diodes",
-        catalog::PartGroup::Transistors => "BJTs, JFETs and MOSFETs",
-        catalog::PartGroup::Analog => "Analog integrated circuits",
-        catalog::PartGroup::Digital => "Digital library blocks (DIGITAL:*)",
-        catalog::PartGroup::Indicators => "Meters, lamps and probes",
-        catalog::PartGroup::Controls => "Switches, relays and controlled switches",
-        catalog::PartGroup::Instruments => "Virtual test instruments",
+    let text_w = ui
+        .fonts(|f| {
+            f.layout_no_wrap(label.to_string(), FontId::proportional(12.0), TEXT)
+                .size()
+                .x
+        });
+    let (rect, resp) = ui.allocate_exact_size(
+        vec2((text_w + 28.0).max(38.0), 23.0),
+        Sense::click_and_drag(),
+    );
+    let hovered = resp.hovered();
+    let pressed = resp.is_pointer_button_down_on() || resp.dragged();
+    let (fill, stroke) = if active {
+        (ACCENT_DIM, Stroke::new(1.0_f32, ACCENT))
+    } else if pressed {
+        (ACCENT_DIM, Stroke::new(1.0_f32, ACCENT))
+    } else if hovered {
+        (PANEL_HOVER, Stroke::new(1.0_f32, Color32::from_rgb(72, 84, 104)))
+    } else {
+        (PANEL, Stroke::new(1.0_f32, BORDER))
+    };
+    let p = ui.painter();
+    p.rect(rect, 6.0, fill, stroke, StrokeKind::Inside);
+    p.circle_filled(Pos2::new(rect.left() + 11.0, rect.center().y), 2.6, color);
+    p.text(
+        Pos2::new(rect.left() + 18.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(12.0),
+        TEXT,
+    );
+    if hovered {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
     }
+    resp.on_hover_ui(|ui| palette_tooltip_ui(ui, item, label, hint, gost))
 }
 
 fn short_type_name(c: &ec_core::Component) -> String {
@@ -6974,6 +7251,7 @@ fn short_type_name(c: &ec_core::Component) -> String {
         ElementKind::Builtin(pn) => short_part_label(*pn).to_string(),
         ElementKind::Instrument(n) => catalog::instrument_name(*n).to_string(),
         ElementKind::External { name, .. } => name.clone(),
+        ElementKind::Macro { name } => name.clone(),
     }
 }
 
@@ -8000,12 +8278,16 @@ mod tests {
         for _ in 0..4 {
             frame_plain(&ctx, &mut app);
         }
+        // Keep the LA window from covering the Word Generator corner in the test viewport.
+        app.logic_analyzer.open = false;
+        frame_plain(&ctx, &mut app);
         let wg_id = egui::Id::new("ewb_wordgen");
         let r0 = ctx.memory(|m| m.area_rect(wg_id)).expect("WordGen rect");
+        let vis0 = Rect::from_min_size(app.wordgen.pos, app.wordgen.last_size);
         let rows0 = app.wordgen.list_rows;
         assert!(rows0 >= 10, "modern window should show a tall word list, got {rows0}");
         // Grab the bottom-right resize corner and drag it outward.
-        let start = pos2(r0.right() - 4.0, r0.bottom() - 4.0);
+        let start = pos2(vis0.right() - 4.0, vis0.bottom() - 4.0);
         let end = start + vec2(90.0, 80.0);
         frame(&ctx, &mut app, vec![Event::PointerMoved(start)], egui::Modifiers::NONE);
         frame(&ctx, &mut app, vec![pointer_btn(start, true)], egui::Modifiers::NONE);
@@ -8028,7 +8310,8 @@ mod tests {
         );
         // Dragging the left edge must resize the whole window directly, without
         // fighting auto-position or resizing only the WORDS section.
-        let start = pos2(r1.left() + 2.0, r1.center().y);
+        let vis1 = Rect::from_min_size(app.wordgen.pos, app.wordgen.last_size);
+        let start = pos2(vis1.left() + 3.0, vis1.center().y);
         let end = start - vec2(45.0, 0.0);
         frame(&ctx, &mut app, vec![Event::PointerMoved(start)], egui::Modifiers::NONE);
         frame(&ctx, &mut app, vec![pointer_btn(start, true)], egui::Modifiers::NONE);
@@ -8045,10 +8328,12 @@ mod tests {
         );
         // Logic Analyzer resizes too; its waveform plot grows with the window.
         app.wordgen.open = false;
+        app.logic_analyzer.open = true;
         frame_plain(&ctx, &mut app);
         let la_id = egui::Id::new("ewb_logic_analyzer");
         let a0 = ctx.memory(|m| m.area_rect(la_id)).expect("LA rect");
-        let start = pos2(a0.right() - 4.0, a0.bottom() - 4.0);
+        let lav0 = Rect::from_min_size(app.logic_analyzer.pos, app.logic_analyzer.last_size);
+        let start = pos2(lav0.right() - 4.0, lav0.bottom() - 4.0);
         let end = start + vec2(-60.0, 50.0);
         frame(&ctx, &mut app, vec![Event::PointerMoved(start)], egui::Modifiers::NONE);
         frame(&ctx, &mut app, vec![pointer_btn(start, true)], egui::Modifiers::NONE);
@@ -8122,6 +8407,123 @@ mod tests {
             Some(3)
         );
         frame_plain(&ctx, &mut app);
+    }
+
+    #[test]
+    fn ui_palette_drag_drop_sidebar_collapse_and_wordgen_grip() {
+        let ctx = test_ctx();
+        let mut app = App::fresh(None);
+        app.new_blank();
+        for _ in 0..4 {
+            frame_plain(&ctx, &mut app);
+        }
+        // Sidebar is open by default and consumes the left strip of the screen.
+        let canvas_open = app.canvas_rect.expect("canvas");
+        assert!(app.left_open);
+        assert!(canvas_open.left() > 200.0, "sidebar visible: {canvas_open:?}");
+        // Collapse via the arrow in the browser header.
+        click(&ctx, &mut app, pos2(260.0, 80.0));
+        for _ in 0..3 {
+            frame_plain(&ctx, &mut app);
+        }
+        assert!(!app.left_open, "header arrow collapses the browser panel");
+        let canvas_closed = app.canvas_rect.expect("canvas after collapse");
+        assert!(canvas_closed.left() < canvas_open.left() - 150.0);
+        // Reopen via the slim left rail button.
+        click(&ctx, &mut app, pos2(13.0, 80.0));
+        for _ in 0..3 {
+            frame_plain(&ctx, &mut app);
+        }
+        assert!(app.left_open, "rail button reopens the browser panel");
+
+        // Palette chip preview: hovering a chip builds the rendered-symbol tooltip.
+        let chip = pos2(500.0, 45.0);
+        frame(&ctx, &mut app, vec![Event::PointerMoved(chip)], egui::Modifiers::NONE);
+        for _ in 0..35 {
+            frame_plain(&ctx, &mut app);
+        }
+        // Hovering must not steal clicks: a single click selects placement mode.
+        click(&ctx, &mut app, chip);
+        assert!(
+            matches!(app.tool, Tool::Place(_)),
+            "click on palette chip selects a placement tool, got {:?}",
+            app.tool
+        );
+        // Drag the same palette chip onto the sheet: drop places the part directly.
+        let n0 = app.doc.as_ref().unwrap().schematic.components.len();
+        let target = app.canvas_rect.unwrap().center() + vec2(40.0, 20.0);
+        frame(&ctx, &mut app, vec![Event::PointerMoved(chip)], egui::Modifiers::NONE);
+        frame(&ctx, &mut app, vec![pointer_btn(chip, true)], egui::Modifiers::NONE);
+        frame(&ctx, &mut app, vec![Event::PointerMoved(chip + vec2(30.0, 12.0))], egui::Modifiers::NONE);
+        frame_plain(&ctx, &mut app);
+        assert!(app.palette_drag.is_some(), "dragging palette chip starts drag");
+        frame(&ctx, &mut app, vec![Event::PointerMoved(target)], egui::Modifiers::NONE);
+        frame_plain(&ctx, &mut app);
+        frame(&ctx, &mut app, vec![pointer_btn(target, false)], egui::Modifiers::NONE);
+        for _ in 0..4 {
+            frame_plain(&ctx, &mut app);
+        }
+        assert!(app.palette_drag.is_none(), "drag state cleared after drop");
+        assert_eq!(
+            app.doc.as_ref().unwrap().schematic.components.len(),
+            n0 + 1,
+            "dropping a palette item places it at the pointer"
+        );
+        assert_eq!(app.tool, Tool::Select);
+        assert!(matches!(app.selection, Some(Selection::Component(_))));
+
+        // Word Generator grip: grabbing the painted bottom-right corner (slightly
+        // inside the frame, as a real pointer does) must resize the whole window.
+        let lab = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../labs_for_tests/lr4/kn/lr_4_async_rs_i_ne.ewb");
+        if !lab.is_file() {
+            return;
+        }
+        app.load_path(&lab);
+        for _ in 0..5 {
+            frame_plain(&ctx, &mut app);
+        }
+        app.logic_analyzer.open = false;
+        frame_plain(&ctx, &mut app);
+        let wg_id = egui::Id::new("ewb_wordgen");
+        let r0 = ctx.memory(|m| m.area_rect(wg_id)).expect("WordGen rect");
+        let vis0 = Rect::from_min_size(app.wordgen.pos, app.wordgen.last_size);
+        let start = pos2(vis0.right() - 12.0, vis0.bottom() - 10.0);
+        let end = start + vec2(80.0, 0.0);
+        frame(&ctx, &mut app, vec![Event::PointerMoved(start)], egui::Modifiers::NONE);
+        frame(&ctx, &mut app, vec![pointer_btn(start, true)], egui::Modifiers::NONE);
+        frame(&ctx, &mut app, vec![Event::PointerMoved(start + vec2(25.0, 0.0))], egui::Modifiers::NONE);
+        frame(&ctx, &mut app, vec![Event::PointerMoved(end)], egui::Modifiers::NONE);
+        frame(&ctx, &mut app, vec![pointer_btn(end, false)], egui::Modifiers::NONE);
+        for _ in 0..4 {
+            frame_plain(&ctx, &mut app);
+        }
+        let _ = (&wg_id, &r0);
+        let size1 = app.wordgen.last_size;
+        assert!(
+            size1.x > vis0.width() + 60.0,
+            "painted corner grip resizes the whole Word Generator: before {:?} after {size1:?}",
+            vis0.size()
+        );
+        assert!((app.wordgen.pos.x - vis0.left()).abs() < 2.0, "left edge stays put");
+        // Drag the top-left corner outward/up: height and width both grow.
+        let vis1 = Rect::from_min_size(app.wordgen.pos, size1);
+        let tl = vis1.min + vec2(12.0, 10.0);
+        let tl_end = tl - vec2(30.0, 40.0);
+        frame(&ctx, &mut app, vec![Event::PointerMoved(tl)], egui::Modifiers::NONE);
+        frame(&ctx, &mut app, vec![pointer_btn(tl, true)], egui::Modifiers::NONE);
+        frame(&ctx, &mut app, vec![Event::PointerMoved(tl + vec2(-10.0, -15.0))], egui::Modifiers::NONE);
+        frame(&ctx, &mut app, vec![Event::PointerMoved(tl_end)], egui::Modifiers::NONE);
+        frame(&ctx, &mut app, vec![pointer_btn(tl_end, false)], egui::Modifiers::NONE);
+        for _ in 0..4 {
+            frame_plain(&ctx, &mut app);
+        }
+        let size2 = app.wordgen.last_size;
+        assert!(
+            size2.x > size1.x + 18.0 && size2.y > size1.y + 25.0,
+            "top-left corner resizes the whole window: before {size1:?} after {size2:?}"
+        );
+        assert!(app.wordgen.pos.x < vis1.left() - 15.0 && app.wordgen.pos.y < vis1.top() - 25.0);
     }
 
 }

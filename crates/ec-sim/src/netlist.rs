@@ -511,6 +511,7 @@ pub fn build_circuit(sch: &Schematic, opts: &SimOptions) -> Circuit {
                     format!("{name}: instrument is not part of the analog netlist"),
                 );
             }
+            ElementKind::Macro { .. } => {}
         }
     }
 

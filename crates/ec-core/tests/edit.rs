@@ -272,3 +272,66 @@ fn rotated_external_digital_pins_and_dynamic_gate_expansion() {
     assert_eq!(Schematic::gate_input_count(&sch.components[gate]), Some(4));
     let _ = rp;
 }
+
+
+#[test]
+fn external_block_geometry_switch_or6_and_instrument_trigger_pin() {
+    use ec_core::edit::{digital_pin_offsets, external_pin_offsets, instrument_pin_offsets};
+    // Adder blocks recovered from lr3.
+    assert_eq!(
+        digital_pin_offsets("HA"),
+        Some(vec![(0, -20, 20), (1, -20, 0), (2, 40, 20), (3, 40, 0)])
+    );
+    assert_eq!(
+        digital_pin_offsets("FA"),
+        Some(vec![
+            (0, -20, 20),
+            (1, -20, 0),
+            (2, 10, 40),
+            (3, 40, 10),
+            (4, 10, -20)
+        ])
+    );
+    // Six-input OR gate anchor is shifted 10 units upward in EWB.
+    let or6 = digital_pin_offsets("Or6").unwrap();
+    assert_eq!(or6[0], (0, -20, 40));
+    assert_eq!(or6[2], (2, -20, 20));
+    assert_eq!(or6[3], (3, -20, 0));
+    assert_eq!(or6[5], (5, -20, -20));
+    assert_eq!(or6[6], (6, 30, 10));
+    // Analog 555 / op-amp / instrument pins.
+    assert_eq!(external_pin_offsets("ANALOG", "555", 0).map(|p| p.len()), Some(8));
+    assert_eq!(external_pin_offsets("ANALOG", "opamp", 0).map(|p| p.len()), Some(5));
+    assert_eq!(instrument_pin_offsets(6, 16), Some((160, -5)));
+    assert_eq!(instrument_pin_offsets(2, 2), Some((30, -14)));
+
+    let mut sch = Schematic::default();
+    let wg = sch.add_instrument(6, Point::new(100, 200));
+    assert_eq!(
+        sch.components[wg].pin_position(16),
+        Some(Point::new(260, 195))
+    );
+    // 3-terminal SPDT switch rotation 6.
+    let sw = sch.add_builtin(38, Point::new(400, 300), 0);
+    // Imported switch geometry is selected by rotation from the catalog.
+    sch.components[sw].pins = None;
+    sch.components[sw].rotation = 6;
+    assert_eq!(sch.components[sw].pin_position(0), Some(Point::new(430, 300)));
+    assert_eq!(sch.components[sw].pin_position(1), Some(Point::new(380, 310)));
+    assert_eq!(sch.components[sw].pin_position(2), Some(Point::new(380, 290)));
+    // Wire from FA carry-in (pin 2) to HA carry-out (pin 3): both endpoints resolved
+    // from static geometry and the route terminates on both pins.
+    let fa = sch.add_external("DIGITAL", "FA", Point::new(300, 200));
+    let ha = sch.add_external("DIGITAL", "HA", Point::new(300, 300));
+    let w = sch.add_wire(
+        Endpoint { element: fa, pin: 2 },
+        Endpoint { element: ha, pin: 3 },
+    );
+    let pts = sch.wire_points(&sch.wires[w]);
+    assert_eq!(pts.first().copied(), sch.components[fa].pin_position(2));
+    assert_eq!(pts.last().copied(), sch.components[ha].pin_position(3));
+    // Or6 instance pins.
+    let or6c = sch.add_external("DIGITAL", "Or6", Point::new(700, 300));
+    assert_eq!(sch.components[or6c].pin_position(0), Some(Point::new(680, 340)));
+    assert_eq!(sch.components[or6c].pin_position(6), Some(Point::new(730, 310)));
+}
