@@ -1,0 +1,18 @@
+[package]
+name = "ec-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Command line tools for ElectricCraft"
+
+[[bin]]
+name = "ec"
+path = "src/main.rs"
+
+[dependencies]
+ec-core = { path = "../ec-core" }
+ec-ewb = { path = "../ec-ewb" }
+anyhow.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true

@@ -1,0 +1,277 @@
+use anyhow::{Context, Result};
+use clap::{Parser, Subcommand};
+use ec_core::Schematic;
+use ec_ewb::{decode, encode_document, import_bytes, Header};
+use std::path::{Path, PathBuf};
+
+#[derive(Parser)]
+#[command(name = "ec", version, about = "ElectricCraft command line tools")]
+struct Cli {
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Show container info, checksum state and schematic summary
+    Info { file: PathBuf },
+    /// Print the decoded Project_5_1 document
+    Dump { file: PathBuf },
+    /// Decode an .ewb file into a Project_5_1 text document
+    Decode {
+        file: PathBuf,
+        #[arg(short, long)]
+        output: PathBuf,
+    },
+    /// Encode a Project_5_1 text document into an .ewb file (EncryptionType 2)
+    Encode {
+        document: PathBuf,
+        #[arg(short, long)]
+        output: PathBuf,
+        #[arg(long, default_value = "")]
+        description: String,
+        #[arg(long, default_value_t = 2)]
+        encryption_type: u8,
+    },
+    /// List connected nets of an .ewb schematic
+    Nets { file: PathBuf },
+    /// Recursively verify all .ewb files in a directory
+    Check {
+        dir: PathBuf,
+        #[arg(long)]
+        verbose: bool,
+    },
+    /// Dump the schematic model as JSON
+    Json { file: PathBuf },
+    /// List the built-in component catalog
+    Parts,
+}
+
+fn main() -> Result<()> {
+    let cli = Cli::parse();
+    match cli.cmd {
+        Cmd::Info { file } => cmd_info(&file),
+        Cmd::Dump { file } => {
+            let raw = std::fs::read(&file)?;
+            let dec = decode(&raw)?;
+            print!("{}", dec.text());
+            Ok(())
+        }
+        Cmd::Decode { file, output } => {
+            let raw = std::fs::read(&file)?;
+            let dec = decode(&raw)?;
+            std::fs::write(&output, &dec.document)?;
+            eprintln!("wrote {} bytes to {}", dec.document.len(), output.display());
+            Ok(())
+        }
+        Cmd::Encode {
+            document,
+            output,
+            description,
+            encryption_type,
+        } => {
+            let doc = std::fs::read(&document)?;
+            let header = Header::canonical(&description, encryption_type);
+            let bytes = encode_document(&doc, &header, encryption_type)?;
+            std::fs::write(&output, &bytes)?;
+            eprintln!(
+                "wrote {} bytes ({}) to {}",
+                bytes.len(),
+                match encryption_type {
+                    0 => "plaintext",
+                    2 => "PKWARE DCL literal",
+                    _ => "?",
+                },
+                output.display()
+            );
+            Ok(())
+        }
+        Cmd::Nets { file } => cmd_nets(&file),
+        Cmd::Check { dir, verbose } => cmd_check(&dir, verbose),
+        Cmd::Json { file } => {
+            let raw = std::fs::read(&file)?;
+            let imported = import_bytes(&raw, &file_stem(&file))?;
+            println!("{}", serde_json::to_string_pretty(&imported.schematic)?);
+            Ok(())
+        }
+        Cmd::Parts => {
+            for p in ec_core::catalog::PARTS {
+                println!(
+                    "{:>2}  {:<38} {:<5} {:<12} {}",
+                    p.partnum,
+                    p.name,
+                    p.ref_prefix,
+                    format!("{:?}", p.group),
+                    p.description
+                );
+            }
+            Ok(())
+        }
+    }
+}
+
+fn file_stem(p: &Path) -> String {
+    p.file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default()
+}
+
+fn cmd_info(file: &Path) -> Result<()> {
+    let raw = std::fs::read(file)?;
+    let imported = import_bytes(&raw, &file_stem(file))?;
+    let dec = &imported.decoded;
+    let sch = &imported.schematic;
+    println!("File:            {}", file.display());
+    println!("Size:            {} bytes", raw.len());
+    println!("Version:         {}", dec.header.version);
+    println!("Charset:         {}", dec.header.charset);
+    println!("EncryptionType:  {}", dec.header.encryption_type);
+    println!("VectorGraphics:  {}", dec.header.vector_graphics);
+    println!(
+        "Description:     {}",
+        if dec.header.description.is_empty() {
+            "(empty)".to_string()
+        } else {
+            format!("{:?}", dec.header.description)
+        }
+    );
+    println!("Document:        {} bytes", dec.document.len());
+    if let (Some(c), Some(calc), Some(ok)) =
+        (dec.checksum, dec.computed_checksum, dec.checksum_valid)
+    {
+        println!(
+            "CRC-32 (XOR):    file={c:08x} computed={calc:08x} {}",
+            if ok { "OK" } else { "MISMATCH" }
+        );
+    }
+    println!(
+        "Doc roundtrip:   {}",
+        if imported.document_roundtrip_exact {
+            "exact"
+        } else {
+            "DIFFERS"
+        }
+    );
+    println!("Components:      {}", sch.components.len());
+    println!("Wires:           {}", sch.wires.len());
+    let nets = sch.nets();
+    println!("Nets:            {}", nets.len());
+    if let Some((min, max)) = sch.bounds() {
+        println!("Bounds:          ({}, {}) .. ({}, {})", min.x, min.y, max.x, max.y);
+    }
+    let mut kinds: std::collections::BTreeMap<String, usize> = Default::default();
+    for c in &sch.components {
+        *kinds.entry(c.type_name()).or_default() += 1;
+    }
+    if !kinds.is_empty() {
+        println!("Element kinds:");
+        for (k, n) in kinds {
+            println!("  {n:>4}  {k}");
+        }
+    }
+    Ok(())
+}
+
+fn cmd_nets(file: &Path) -> Result<()> {
+    let raw = std::fs::read(file).context("read file")?;
+    let imported = import_bytes(&raw, &file_stem(file))?;
+    let sch = &imported.schematic;
+    for (i, net) in sch.nets().iter().enumerate() {
+        let pins: Vec<String> = net
+            .pins
+            .iter()
+            .map(|ep| {
+                let c = sch.element(ep.element);
+                let r = c.map(|c| c.ref_id.as_str()).unwrap_or("?");
+                format!("{}[{}].{}", r, ep.element, ep.pin)
+            })
+            .collect();
+        println!("net {i:>2}: {}", pins.join("  "));
+    }
+    Ok(())
+}
+
+fn cmd_check(dir: &Path, verbose: bool) -> Result<()> {
+    let mut files = Vec::new();
+    collect_ewb(dir, &mut files)?;
+    files.sort();
+    let mut ok = 0usize;
+    let mut failed = 0usize;
+    let mut exact = 0usize;
+    let mut checksum_ok = 0usize;
+    let mut checksum_n = 0usize;
+    let mut components = 0usize;
+    let mut wires = 0usize;
+    for f in &files {
+        let raw = match std::fs::read(f) {
+            Ok(r) => r,
+            Err(e) => {
+                println!("READFAIL {}: {e}", f.display());
+                failed += 1;
+                continue;
+            }
+        };
+        match import_bytes(&raw, &file_stem(f)) {
+            Ok(imp) => {
+                ok += 1;
+                if imp.document_roundtrip_exact {
+                    exact += 1;
+                }
+                if let Some(v) = imp.decoded.checksum_valid {
+                    checksum_n += 1;
+                    if v {
+                        checksum_ok += 1;
+                    }
+                }
+                components += imp.schematic.components.len();
+                wires += imp.schematic.wires.len();
+                if verbose {
+                    let sch: &Schematic = &imp.schematic;
+                    println!(
+                        "OK   {}  enc={} comps={} wires={} exact={} crc={:?}",
+                        f.strip_prefix(dir).unwrap_or(f).display(),
+                        imp.decoded.header.encryption_type,
+                        sch.components.len(),
+                        sch.wires.len(),
+                        imp.document_roundtrip_exact,
+                        imp.decoded.checksum_valid
+                    );
+                }
+            }
+            Err(e) => {
+                failed += 1;
+                println!("FAIL {}: {e}", f.strip_prefix(dir).unwrap_or(f).display());
+            }
+        }
+    }
+    println!(
+        "{} files: {} ok, {} failed; doc roundtrip exact {}/{}; checksum ok {}/{}; components {}, wires {}",
+        files.len(),
+        ok,
+        failed,
+        exact,
+        ok,
+        checksum_ok,
+        checksum_n,
+        components,
+        wires
+    );
+    Ok(())
+}
+
+fn collect_ewb(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        if path.is_dir() {
+            collect_ewb(&path, out)?;
+        } else if path
+            .extension()
+            .map(|e| e.eq_ignore_ascii_case("ewb"))
+            .unwrap_or(false)
+        {
+            out.push(path);
+        }
+    }
+    Ok(())
+}

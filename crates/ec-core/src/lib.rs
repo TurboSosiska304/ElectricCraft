@@ -1,0 +1,10 @@
+//! ElectricCraft core: schematic model, EWB part catalog, pin geometry and nets.
+
+pub mod catalog;
+pub mod model;
+
+pub use catalog::{PartGroup, PartInfo};
+pub use model::{Component, ElementKind, Endpoint, Net, Point, Schematic, Wire};
+
+/// Crate version exposed for the CLI and UI about dialogs.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");

@@ -1,0 +1,17 @@
+[package]
+name = "ec-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "ElectricCraft desktop application"
+
+[[bin]]
+name = "electriccraft"
+path = "src/main.rs"
+
+[dependencies]
+ec-core = { path = "../ec-core" }
+ec-ewb = { path = "../ec-ewb" }
+anyhow.workspace = true
+eframe.workspace = true
+egui.workspace = true

@@ -1,0 +1,9 @@
+[package]
+name = "ec-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Core schematic model, component catalog and net extraction for ElectricCraft"
+
+[dependencies]
+serde.workspace = true
