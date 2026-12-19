@@ -140,7 +140,7 @@ pub fn pin_offsets(partnum: u32, rotation: u8) -> Option<&'static [(u32, i32, i3
         (5, 0) => &[(0, -20, 10), (1, 10, 40), (2, 10, -20)],
         (5, 2) => &[(0, 10, 10), (1, -20, 40), (2, -20, -20)],
         (6, 0) => &[(0, -20, -20), (1, 40, -20)],
-        (8, 0) => &[(0, 0, 20)],
+        (8, 0) | (8, 6) => &[(0, 0, 20)],
         (5, 1) => &[(0, 10, -20), (1, -20, 10), (2, 40, 10)],
         (5, 5) => &[(0, 10, 10), (1, -20, -20), (2, 40, -20)],
         (9, 0) => &[(0, -20, -10), (1, -15, -5), (2, -10, -10), (3, -15, -15)],
@@ -176,6 +176,7 @@ pub fn pin_offsets(partnum: u32, rotation: u8) -> Option<&'static [(u32, i32, i3
         // two throws on the left; rotation 2/6 mirror the throw order).
         (38, 2) => &[(0, 30, 0), (1, -20, -10), (2, -20, 10)],
         (38, 6) => &[(0, 30, 0), (1, -20, 10), (2, -20, -10)],
+        (38, 7) => &[(0, 0, 30), (1, -10, -20), (2, 10, -20)],
         (39, 0) => &[(0, 0, 0)],
         _ => return None,
     };
@@ -186,10 +187,10 @@ pub fn pin_offsets(partnum: u32, rotation: u8) -> Option<&'static [(u32, i32, i3
 /// separate from built-in components.
 pub fn instrument_name(partnum: u32) -> &'static str {
     match partnum {
-        2 => "Oscilloscope",
-        3 => "Bode Plotter",
-        4 => "MultiMeter",
-        5 => "Function Generator",
+        2 => "Function Generator",
+        3 => "MultiMeter",
+        4 => "Oscilloscope",
+        5 => "Bode Plotter",
         6 => "Word Generator",
         7 => "Logic Analyzer",
         8 => "Logic Converter",

@@ -335,3 +335,15 @@ fn external_block_geometry_switch_or6_and_instrument_trigger_pin() {
     assert_eq!(sch.components[or6c].pin_position(0), Some(Point::new(680, 340)));
     assert_eq!(sch.components[or6c].pin_position(6), Some(Point::new(730, 310)));
 }
+
+
+#[test]
+fn ewb_instrument_part_number_names_match_original_ewb() {
+    use ec_core::catalog::instrument_name;
+    assert_eq!(instrument_name(2), "Function Generator");
+    assert_eq!(instrument_name(3), "MultiMeter");
+    assert_eq!(instrument_name(4), "Oscilloscope");
+    assert_eq!(instrument_name(5), "Bode Plotter");
+    assert_eq!(instrument_name(6), "Word Generator");
+    assert_eq!(instrument_name(7), "Logic Analyzer");
+}

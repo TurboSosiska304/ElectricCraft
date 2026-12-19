@@ -2098,10 +2098,10 @@ impl App {
                                 ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
                                 if palette_group == catalog::PartGroup::Instruments {
                                     for (pn, name) in [
-                                        (2u32, "Oscilloscope"),
-                                        (3, "Bode Plotter"),
-                                        (4, "MultiMeter"),
-                                        (5, "Function Gen"),
+                                        (2u32, "Function Gen"),
+                                        (3, "MultiMeter"),
+                                        (4, "Oscilloscope"),
+                                        (5, "Bode Plotter"),
                                         (6, "Word Generator"),
                                         (7, "Logic Analyzer"),
                                         (8, "Logic Converter"),

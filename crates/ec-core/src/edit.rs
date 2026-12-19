@@ -488,6 +488,7 @@ pub fn instrument_pin_offsets(partnum: u32, pin: u32) -> Option<(i32, i32)> {
         4 => match pin {
             0 => Some((30, -15)),
             1 => Some((40, -15)),
+            2 => Some((50, -5)),
             3 => Some((50, 5)),
             _ => None,
         },
