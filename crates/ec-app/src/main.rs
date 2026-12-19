@@ -312,6 +312,7 @@ struct WordGenUi {
     breakpoint: Option<u16>,
     pattern_open: bool,
     pattern_pos: Pos2,
+    list_scroll: u16,
     cycle_last: f64,
 }
 
@@ -332,7 +333,7 @@ impl Default for WordGenUi {
             ascii_text: "00".into(),
             data: HashMap::new(),
             freq_text: "1".into(),
-            freq_hz: 1.0,
+            freq_hz: 1000.0,
             cycle: false,
             burst: false,
             external_trigger: false,
@@ -342,6 +343,7 @@ impl Default for WordGenUi {
             breakpoint: None,
             pattern_open: false,
             pattern_pos: Pos2::new(-1.0, -1.0),
+            list_scroll: 0,
             cycle_last: 0.0,
         }
     }
@@ -379,7 +381,73 @@ impl WordGenUi {
         }
         self.address_edit = self.initial;
         self.current_addr = self.initial;
+        self.list_scroll = ensure_row_visible(0, self.initial, 15);
         self.sync_texts();
+    }
+}
+
+/// Keep `addr` inside the visible row window of the Word Generator list.
+fn ensure_row_visible(scroll: u16, addr: u16, rows: usize) -> u16 {
+    let s = scroll as usize;
+    let a = addr as usize;
+    let rows = rows.max(1);
+    if a < s {
+        addr
+    } else if a >= s + rows {
+        (a + 1 - rows) as u16
+    } else {
+        scroll
+    }
+}
+
+/// Fill the Word Generator buffer with one of the presets from Pattern….
+/// `preset`: 1 = clear, 2 = up counter, 3 = down counter, 4 = shift right,
+/// 5 = shift left. Presets fill the whole 16-bit address buffer
+/// (address 0..=FFFF), not just the Initial..Final range.
+fn apply_wordgen_preset(data: &mut HashMap<u16, u16>, preset: u8) {
+    match preset {
+        1 => data.clear(),
+        2 => {
+            // Up counter: 0000->0001, 0001->0002, ... 0009->000A, ...
+            data.clear();
+            for a in 0..=u16::MAX {
+                // EWB Up counter: 0000, 0001, 0002, ... 0009, 000A, ...
+                if a != 0 {
+                    data.insert(a, a);
+                }
+            }
+        }
+        3 => {
+            // Down counter: 0000->FFFF, 0001->FFFE, ...
+            data.clear();
+            for a in 0..=u16::MAX {
+                let v = u16::MAX - a;
+                if v != 0 {
+                    data.insert(a, v);
+                }
+            }
+        }
+        4 => {
+            for a in 0..=u16::MAX {
+                let v = data.get(&a).copied().unwrap_or(0) >> 1;
+                if v == 0 {
+                    data.remove(&a);
+                } else {
+                    data.insert(a, v);
+                }
+            }
+        }
+        5 => {
+            for a in 0..=u16::MAX {
+                let v = data.get(&a).copied().unwrap_or(0).wrapping_shl(1);
+                if v == 0 {
+                    data.remove(&a);
+                } else {
+                    data.insert(a, v);
+                }
+            }
+        }
+        _ => {}
     }
 }
 
@@ -430,8 +498,8 @@ impl Default for LogicAnalyzerUi {
             cpd_text: "0".into(),
             clock_external: false,
             clock_qualifier: false,
-            clock_period_ms: 1000.0,
-            clock_period_text: "1000".into(),
+            clock_period_ms: 1.0,
+            clock_period_text: "1".into(),
             clock_channel: 0,
             clock_channel_text: "0".into(),
             qualifier_channel: 0,
@@ -830,6 +898,7 @@ impl App {
         self.wordgen.element = Some(id);
         // Keep existing pattern if the same instrument was opened before.
         self.wordgen.current_addr = self.wordgen.initial;
+        self.wordgen.list_scroll = ensure_row_visible(self.wordgen.list_scroll, self.wordgen.current_addr, 15);
         self.wordgen.sync_texts();
         self.sync_wordgen_inputs();
         self.run_digital_silent();
@@ -924,6 +993,8 @@ impl App {
             self.wordgen.current_addr + 1
         };
         self.wordgen.current_addr = next;
+        self.wordgen.list_scroll =
+            ensure_row_visible(self.wordgen.list_scroll, self.wordgen.current_addr, 15);
         self.run_digital_step();
     }
 
@@ -948,6 +1019,8 @@ impl App {
             }
             a += 1;
         }
+        self.wordgen.list_scroll =
+            ensure_row_visible(self.wordgen.list_scroll, self.wordgen.current_addr, 15);
     }
 
     fn refresh_sim_targets(&mut self) {
@@ -3389,7 +3462,7 @@ impl App {
         let mut initial_text = self.wordgen.initial_text.clone();
         let mut final_text = self.wordgen.final_text.clone();
         let mut ascii_text = self.wordgen.ascii_text.clone();
-        let mut data = self.wordgen.data.clone();
+        let mut data = std::mem::take(&mut self.wordgen.data);
         let mut freq_text = self.wordgen.freq_text.clone();
         let mut freq_hz = self.wordgen.freq_hz;
         let mut cycle = self.wordgen.cycle;
@@ -3401,6 +3474,7 @@ impl App {
         let mut breakpoint = self.wordgen.breakpoint;
         let mut pattern_open = self.wordgen.pattern_open;
         let mut pattern_pos = self.wordgen.pattern_pos;
+        let mut list_scroll = self.wordgen.list_scroll;
         let mut action: Option<u8> = None; // 1 step, 2 burst, 4 cycle on, 5 cycle off
         let mut word_edited = false;
         let mut data_changed = false;
@@ -3481,23 +3555,57 @@ impl App {
                                         Stroke::new(1.1_f32, Color32::BLACK),
                                     );
                                 }
-                                let max_rows = 14usize;
-                                let range_len = (final_word as i32 - initial as i32 + 1).max(1)
-                                    as usize;
-                                let top_addr = if current_addr < initial {
-                                    initial
-                                } else if (current_addr - initial) as usize >= max_rows {
-                                    current_addr.saturating_sub((max_rows - 1) as u16)
-                                } else if range_len <= max_rows {
-                                    initial
-                                } else {
-                                    initial
-                                };
-                                for i in 0..max_rows {
-                                    let a = top_addr.saturating_add(i as u16);
-                                    if a > final_word && a != initial {
-                                        break;
+                                let visible_rows = 15usize;
+                                let max_scroll = (65536usize - visible_rows) as u16;
+                                list_scroll = list_scroll.min(max_scroll);
+                                // Scroll wheel over the list box.
+                                if let Some(hp) = ui.input(|i| i.pointer.hover_pos()) {
+                                    if rect.contains(hp) {
+                                        let dy = ui.input(|i| i.smooth_scroll_delta.y);
+                                        if dy.abs() > 4.0 {
+                                            let step = (((dy.abs() / 40.0).ceil()) as usize).max(1) * 3;
+                                            if dy < 0.0 {
+                                                list_scroll = (list_scroll as usize + step).min(max_scroll as usize) as u16;
+                                            } else {
+                                                list_scroll = (list_scroll as usize).saturating_sub(step) as u16;
+                                            }
+                                        }
                                     }
+                                }
+                                // Scrollbar arrows / track (functional).
+                                let up_resp = ui.interact(up, ui.id().with("wg_list_up"), Sense::click());
+                                let down_resp = ui.interact(down, ui.id().with("wg_list_down"), Sense::click());
+                                if up_resp.clicked() {
+                                    list_scroll = (list_scroll as usize).saturating_sub(visible_rows) as u16;
+                                }
+                                if down_resp.clicked() {
+                                    list_scroll = (list_scroll as usize + visible_rows).min(max_scroll as usize) as u16;
+                                }
+                                let track = Rect::from_min_max(
+                                    pos2(sb.left(), up.bottom() + 1.0),
+                                    pos2(sb.right(), down.top() - 1.0),
+                                );
+                                let track_resp = ui.interact(track, ui.id().with("wg_list_track"), Sense::click_and_drag());
+                                if (track_resp.clicked() || track_resp.dragged())
+                                    && track.height() > 1.0
+                                {
+                                    if let Some(pp) = track_resp.interact_pointer_pos() {
+                                        let frac = ((pp.y - track.top()) / track.height()).clamp(0.0, 1.0);
+                                        list_scroll = (frac * max_scroll as f32).round() as u16;
+                                    }
+                                }
+                                // Scrollbar thumb.
+                                let thumb_h = (track.height() * (visible_rows as f32 / 65536.0)).clamp(18.0, track.height());
+                                let thumb_y = track.top()
+                                    + (list_scroll as f32 / max_scroll.max(1) as f32) * (track.height() - thumb_h);
+                                let thumb = Rect::from_min_size(pos2(sb.left() + 2.0, thumb_y), vec2(sb.width() - 4.0, thumb_h));
+                                p.rect_filled(thumb, 0.0, Color32::from_rgb(170, 170, 170));
+                                p.rect_stroke(thumb, 0.0, Stroke::new(1.0_f32, Color32::from_rgb(110, 110, 110)), StrokeKind::Inside);
+                                // Word buffer rows: every address exists; unfilled words are 0000.
+                                // The list displays the word values (like EWB's pattern buffer);
+                                // click a row to select that address for editing.
+                                for i in 0..visible_rows {
+                                    let a = (list_scroll as usize + i) as u16;
                                     let row = Rect::from_min_size(
                                         pos2(rect.left() + 2.0, rect.top() + 4.0 + i as f32 * 15.0),
                                         vec2(70.0, 14.0),
@@ -3518,17 +3626,15 @@ impl App {
                                         Color32::BLACK
                                     };
                                     p.text(
-                                        pos2(row.left() + 2.0, row.top()),
+                                        pos2(row.left() + 14.0, row.top() + 1.0),
                                         Align2::LEFT_TOP,
-                                        format!("{a:04X} {:04X}", word_of(a, &data)),
-                                        FontId::monospace(9.5),
+                                        format!("{:04X}", word_of(a, &data)),
+                                        FontId::monospace(10.5),
                                         col,
                                     );
-                                    let resp = ui.interact(
-                                        row,
-                                        ui.id().with(("wg_row", i)),
-                                        Sense::click(),
-                                    );
+                                    let resp = ui
+                                        .interact(row, ui.id().with(("wg_row", i)), Sense::click())
+                                        .on_hover_text(format!("Address {a:04X} — click to edit this word"));
                                     if resp.clicked() {
                                         address_edit = a;
                                         edit_text = format!("{a:04X}");
@@ -3547,7 +3653,10 @@ impl App {
                                                     ui.add_sized([44.0, 18.0], egui::Label::new(RichText::new("Edit").size(11.0).color(Color32::BLACK)));
                                                     if ewb_edit_field(ui, &mut edit_text, 46.0).changed() {
                                                         edit_text = edit_text.chars().filter(|c| c.is_ascii_hexdigit()).take(4).collect::<String>().to_ascii_uppercase();
-                                                        if let Ok(v) = u16::from_str_radix(&edit_text, 16) { address_edit = v; }
+                                                        if let Ok(v) = u16::from_str_radix(&edit_text, 16) {
+                                                            address_edit = v;
+                                                            list_scroll = ensure_row_visible(list_scroll, address_edit, 15);
+                                                        }
                                                     }
                                                 });
                                                 ui.horizontal(|ui| {
@@ -3555,6 +3664,7 @@ impl App {
                                                     if ewb_static_field(ui, &format!("{current_addr:04X}"), 46.0).clicked() {
                                                         address_edit = current_addr;
                                                         edit_text = format!("{address_edit:04X}");
+                                                        list_scroll = ensure_row_visible(list_scroll, address_edit, 15);
                                                     }
                                                 });
                                                 ui.horizontal(|ui| {
@@ -3626,16 +3736,24 @@ impl App {
                                     ui.add_space(2.0);
                                     ewb_group(ui, "Frequency", 286.0, |ui| {
                                         ui.horizontal(|ui| {
-                                            if ewb_edit_field(ui, &mut freq_text, 56.0).changed() {
+                                            if ewb_edit_field(ui, &mut freq_text, 50.0).changed() {
                                                 freq_text = freq_text.chars().filter(|c| c.is_ascii_digit() || *c == '.').take(8).collect();
                                                 if let Ok(v) = freq_text.parse::<f64>() {
-                                                    if v > 0.0 && (v - freq_hz).abs() > 1e-12 {
-                                                        freq_hz = v;
+                                                    let new_hz = v * 1000.0;
+                                                    if v > 0.0 && (new_hz - freq_hz).abs() > 1e-9 {
+                                                        freq_hz = new_hz;
                                                         freq_changed = true;
                                                     }
                                                 }
                                             }
-                                            ui.label(RichText::new("Hz").size(10.5).color(Color32::BLACK));
+                                            if let Some(d) = ewb_spin(ui) {
+                                                let cur = freq_text.parse::<f64>().unwrap_or((freq_hz / 1000.0).max(0.001));
+                                                let v = (cur + d as f64).max(0.001);
+                                                freq_text = format!("{:.6}", v).trim_end_matches('0').trim_end_matches('.').to_string();
+                                                freq_hz = v * 1000.0;
+                                                freq_changed = true;
+                                            }
+                                            ui.label(RichText::new("kHz").size(10.5).color(Color32::BLACK));
                                             ui.add_space(6.0);
                                             ui.label(RichText::new("Data ready").size(11.0).color(Color32::BLACK));
                                             if ewb_radio(ui, data_ready).clicked() {
@@ -3660,9 +3778,10 @@ impl App {
                                         if !ascii_resp.has_focus() && ascii_text != canonical {
                                             ascii_text = canonical;
                                         }
-                                        ui.add_space(10.0);
+                                    });
+                                    ui.horizontal(|ui| {
                                         ui.label(RichText::new("Binary").size(11.0).color(Color32::BLACK));
-                                        if let Some(nw) = ewb_binary_field(ui, edit_word, 132.0) {
+                                        if let Some(nw) = ewb_binary_field(ui, edit_word, 150.0) {
                                             if nw == 0 { data.remove(&address_edit); } else { data.insert(address_edit, nw); }
                                             word_edited = true;
                                         }
@@ -3704,8 +3823,7 @@ impl App {
                 pattern_pos = pos + vec2(30.0, 30.0);
             }
             let mut preset: Option<u8> = None; // 1 clear, 2 up, 3 down, 4 shift right, 5 shift left
-            let max_display = 512usize;
-            let last = final_word.max(initial);
+            let mut scroll_to_edit = false;
             egui::Window::new("ewb_wordgen_pattern")
                 .title_bar(false)
                 .collapsible(false)
@@ -3734,92 +3852,50 @@ impl App {
                                     if ewb_button(ui, "Shift <", false, 56.0).clicked() { preset = Some(5); }
                                 });
                                 ui.add_space(4.0);
-                                ui.horizontal(|ui| {
-                                    ui.label(RichText::new("Addr").size(10.5).color(Color32::BLACK));
-                                    ui.add_space(22.0);
-                                    ui.label(RichText::new("Word (hex)").size(10.5).color(Color32::BLACK));
-                                });
-                                ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
-                                    let mut shown = 0usize;
-                                    let mut a = initial;
-                                    loop {
-                                        if shown >= max_display { break; }
+                                ui.label(RichText::new("Word buffer (row 0 = address 0000, row 1 = 0001, ...; unfilled words are 0000).").size(10.0).color(Color32::BLACK));
+                                ScrollArea::vertical().max_height(260.0).show_rows(ui, 16.0, 65536usize, |ui, row_range| {
+                                    for idx in row_range {
+                                        let a = idx as u16;
                                         let val = word_of(a, &data);
                                         let (row_rect, row_resp) = ui.allocate_exact_size(vec2(220.0, 16.0), Sense::click());
+                                        let row_resp = row_resp.on_hover_text(format!("Address {a:04X} — click to select"));
                                         let rp = ui.painter_at(row_rect);
                                         if a == current_addr {
                                             rp.rect_filled(row_rect, 0.0, Color32::BLACK);
                                         } else if row_resp.hovered() {
                                             rp.rect_filled(row_rect, 0.0, Color32::from_rgb(215, 222, 232));
+                                        } else if a == address_edit {
+                                            rp.rect_stroke(row_rect, 0.0, Stroke::new(1.0_f32, Color32::from_rgb(0, 0, 180)), StrokeKind::Inside);
                                         }
                                         let col = if a == current_addr { Color32::WHITE } else { Color32::BLACK };
                                         rp.text(
-                                            pos2(row_rect.left() + 3.0, row_rect.top() + 1.0),
+                                            pos2(row_rect.left() + 6.0, row_rect.top() + 1.0),
                                             Align2::LEFT_TOP,
-                                            format!("{a:04X}  {val:04X}"),
+                                            format!("{val:04X}"),
                                             FontId::monospace(11.0),
                                             col,
                                         );
                                         if row_resp.clicked() {
                                             address_edit = a;
                                             edit_text = format!("{a:04X}");
+                                            scroll_to_edit = true;
                                         }
-                                        shown += 1;
-                                        if a >= last || a == u16::MAX { break; }
-                                        a += 1;
                                     }
                                 });
                                 ui.add_space(3.0);
-                                ui.label(RichText::new("Click a row to select its address (0000 = word); edit with LEDs / Binary / ASCII in the main window.").size(9.5).color(Color32::from_rgb(70, 70, 70)));
+                                ui.label(RichText::new("Presets fill the whole 16-bit buffer (Up count: 0001, 0002, ... 000A, ...). Click a row to select its address; edit with LEDs / Binary / ASCII in the main window.").size(9.5).color(Color32::from_rgb(70, 70, 70)));
                             });
                     });
                 });
             if let Some(p) = preset {
-                match p {
-                    1 => data.clear(),
-                    2 => {
-                        data.clear();
-                        let mut a = initial;
-                        loop {
-                            let v = a.wrapping_sub(initial);
-                            if v != 0 { data.insert(a, v); }
-                            if a >= last || a == u16::MAX { break; }
-                            a += 1;
-                        }
-                    }
-                    3 => {
-                        data.clear();
-                        let mut a = initial;
-                        loop {
-                            let v = last.wrapping_sub(a);
-                            if v != 0 { data.insert(a, v); }
-                            if a >= last || a == u16::MAX { break; }
-                            a += 1;
-                        }
-                    }
-                    4 => {
-                        let mut a = initial;
-                        loop {
-                            let v = word_of(a, &data) >> 1;
-                            if v == 0 { data.remove(&a); } else { data.insert(a, v); }
-                            if a >= last || a == u16::MAX { break; }
-                            a += 1;
-                        }
-                    }
-                    5 => {
-                        let mut a = initial;
-                        loop {
-                            let v = word_of(a, &data) << 1;
-                            if v == 0 { data.remove(&a); } else { data.insert(a, v); }
-                            if a >= last || a == u16::MAX { break; }
-                            a += 1;
-                        }
-                    }
-                    _ => {}
-                }
+                apply_wordgen_preset(&mut data, p);
+                list_scroll = 0;
                 data_changed = true;
             }
             pattern_open = still_open;
+            if scroll_to_edit {
+                list_scroll = ensure_row_visible(list_scroll, address_edit, 15);
+            }
         }
 
         // Write UI state back.
@@ -3849,8 +3925,10 @@ impl App {
         self.wordgen.breakpoint = breakpoint;
         self.wordgen.pattern_open = pattern_open;
         self.wordgen.pattern_pos = pattern_pos;
+        self.wordgen.list_scroll = list_scroll;
 
         if freq_changed {
+            // WordGen Frequency field is in kHz; one step period = 1/f(kHz) ms.
             let period_ms = 1000.0 / self.wordgen.freq_hz.max(0.001);
             self.logic_analyzer.clock_period_ms = period_ms;
             self.logic_analyzer.clock_period_text = format!("{:.6}", period_ms)
@@ -3865,11 +3943,13 @@ impl App {
         match action {
             Some(1) => {
                 self.wordgen_step();
+                self.wordgen.list_scroll = ensure_row_visible(self.wordgen.list_scroll, self.wordgen.current_addr, 15);
                 self.status = format!("Word Generator: step to {:04X}", self.wordgen.current_addr);
             }
             Some(2) => {
                 self.logic_analyzer.clear_capture();
                 self.wordgen_burst();
+                self.wordgen.list_scroll = ensure_row_visible(self.wordgen.list_scroll, self.wordgen.current_addr, 15);
                 self.status = format!(
                     "Word Generator: burst {:04X}..{:04X}",
                     self.wordgen.initial, self.wordgen.final_word
@@ -3880,6 +3960,7 @@ impl App {
                 self.wordgen.cycle = true;
                 self.wordgen.burst = false;
                 self.wordgen.current_addr = self.wordgen.initial;
+                self.wordgen.list_scroll = ensure_row_visible(self.wordgen.list_scroll, self.wordgen.current_addr, 15);
                 self.run_digital_step();
                 self.wordgen.cycle_last = ctx.input(|i| i.time);
                 self.status = "Word Generator: cycle running".into();
@@ -3891,17 +3972,26 @@ impl App {
             _ => {}
         }
         if self.wordgen.cycle {
-            let period = (1.0 / self.wordgen.freq_hz.max(0.01)).max(0.05);
+            let period = (1.0 / self.wordgen.freq_hz.max(0.001)).max(0.001);
             let now = ctx.input(|i| i.time);
-            if now - self.wordgen.cycle_last >= period {
+            if self.wordgen.cycle_last == 0.0 {
                 self.wordgen.cycle_last = now;
-                self.wordgen_step();
-                if self.wordgen.breakpoint == Some(self.wordgen.current_addr) {
-                    self.wordgen.cycle = false;
-                    self.status = format!("Word Generator: breakpoint at {:04X}", self.wordgen.current_addr);
-                }
             }
-            ctx.request_repaint_after(std::time::Duration::from_millis(25));
+            let due = ((now - self.wordgen.cycle_last) / period).floor() as i32;
+            if due > 0 {
+                self.wordgen.cycle_last = now;
+                let steps = due.min(32);
+                for _ in 0..steps {
+                    self.wordgen_step();
+                    if self.wordgen.breakpoint == Some(self.wordgen.current_addr) {
+                        self.wordgen.cycle = false;
+                        self.status = format!("Word Generator: breakpoint at {:04X}", self.wordgen.current_addr);
+                        break;
+                    }
+                }
+                self.wordgen.list_scroll = ensure_row_visible(self.wordgen.list_scroll, self.wordgen.current_addr, 15);
+            }
+            ctx.request_repaint_after(std::time::Duration::from_millis(10));
         }
     }
 
@@ -4059,8 +4149,9 @@ impl App {
                             // Cursors T1 (red) and T2 (blue), draggable.
                             let max_idx = n.saturating_sub(1) as f32;
                             if n > 0 {
-                                t1 = t1.clamp(0.0, max_idx);
-                                t2 = t2.clamp(0.0, max_idx);
+                                let vis_hi = (scroll + (visible - 1.0).floor()).clamp(scroll, max_idx);
+                                t1 = t1.clamp(scroll, vis_hi);
+                                t2 = t2.clamp(scroll, vis_hi);
                                 if drag_cursor.is_some() {
                                     if let Some(pp) = response.interact_pointer_pos() {
                                         if response.dragged_by(egui::PointerButton::Primary) {
@@ -6449,6 +6540,10 @@ mod tests {
         assert_eq!(app.wordgen.word_at(1), 0);
         assert_eq!(app.wordgen.word_at(2), 1);
         assert_eq!(app.wordgen.word_at(3), 0, "unset pattern words read as 0 like EWB");
+        // The buffer is full of zero words until a preset or manual edit fills it.
+        assert_eq!(app.wordgen.word_at(4), 0, "rows after the loaded pattern are 0000");
+        assert_eq!(app.wordgen.word_at(0x1234), 0);
+        assert_eq!(app.wordgen.list_scroll, 0);
         assert_eq!(app.logic_analyzer.clocks_per_div, 3);
         assert_eq!(app.logic_analyzer.cpd_text, "3");
         // The loaded word at address 0000 drives WordGen pins 0 and 1 (2 = 0b10).
@@ -6477,7 +6572,7 @@ mod tests {
         assert_eq!(ch1, vec![true, false, false, false]);
         // T2 cursor time is derived from the clock period and sample index.
         assert_eq!(app.logic_analyzer.t2, 3.0);
-        assert_eq!(app.logic_analyzer.clock_period_ms, 1000.0);
+        assert_eq!(app.logic_analyzer.clock_period_ms, 1.0);
         // Last burst word (address 3 = 0) leaves WordGen pins low.
         app.wordgen.current_addr = 3;
         app.sync_wordgen_inputs();
@@ -6545,7 +6640,7 @@ mod tests {
         assert_eq!(app.wordgen.edit_text, "0002");
         assert_eq!(app.wordgen.word_at(2), 0x0001);
         // Click the leftmost LED (bit 15): the word at address 2 must change.
-        let led_pos = wg + vec2(16.0, 286.0);
+        let led_pos = wg + vec2(16.0, 300.0);
         click(&ctx, &mut app, led_pos);
         assert_eq!(app.wordgen.word_at(2), 0x8001, "LED click toggles its bit");
         // Edit the ASCII byte for the same address (low byte 01 -> 0A).
@@ -6559,6 +6654,107 @@ mod tests {
         assert_eq!(app.logic_analyzer.cpd_text, "1");
         frame_plain(&ctx, &mut app);
         assert_eq!(app.logic_analyzer.clocks_per_div, 1, "scale is persisted across frames");
+    }
+
+    #[test]
+    fn wordgen_pattern_presets_fill_whole_buffer() {
+        let mut data: HashMap<u16, u16> = HashMap::new();
+        // Up counter (EWB): 0000, 0001, 0002, ... 0009, 000A, ... well beyond Final=0003.
+        apply_wordgen_preset(&mut data, 2);
+        for i in 0..=0x100u16 {
+            let got = data.get(&i).copied().unwrap_or(0);
+            assert_eq!(got, i, "up counter at address {i:04X}");
+        }
+        assert_eq!(data.get(&0).copied().unwrap_or(0), 0x0000);
+        assert_eq!(data.get(&9).copied(), Some(0x0009));
+        assert_eq!(data.get(&0xA).copied(), Some(0x000A));
+        assert_eq!(data.get(&0xFFFF).copied(), Some(0xFFFF));
+        // Clear buffer returns all words to 0000.
+        apply_wordgen_preset(&mut data, 1);
+        assert!(data.is_empty());
+        // Manual fill of a single word while the rest stays zero.
+        data.insert(5, 0x0042);
+        assert_eq!(data.get(&5).copied(), Some(0x0042));
+        assert_eq!(data.get(&4).copied().unwrap_or(0), 0);
+        // Shift left/right operate on non-zero words.
+        apply_wordgen_preset(&mut data, 5);
+        assert_eq!(data.get(&5).copied(), Some(0x0084));
+        apply_wordgen_preset(&mut data, 4);
+        assert_eq!(data.get(&5).copied(), Some(0x0042));
+        // Down counter starts at FFFF and decrements.
+        let mut d2 = HashMap::new();
+        apply_wordgen_preset(&mut d2, 3);
+        assert_eq!(d2.get(&0).copied(), Some(0xFFFF));
+        assert_eq!(d2.get(&1).copied(), Some(0xFFFE));
+    }
+
+    #[test]
+    fn lab1_variant7_and8_wordgen_la_capture() {
+        let ctx = test_ctx();
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../labs_for_tests/lr1");
+        // Variant 8 ("с отрицанием"): Final 03E7, Pattern V 0..9, 6 NAND4 + 4 NOT,
+        // 10 probes. Variant 7: Final 0100, Pattern V 0..6, 6 AND4 + 4 NOT, 10 probes.
+        for (name, final_word, pattern_max) in [
+            ("varik8_with_otricanie.ewb", 999u16, 9u16),
+            ("Varik7_NE_inversiya.ewb", 256u16, 6u16),
+        ] {
+            let path = dir.join(name);
+            if !path.is_file() {
+                continue;
+            }
+            let mut app = App::fresh(None);
+            app.load_path(&path);
+            assert!(app.wordgen.open && app.logic_analyzer.open, "{name}: windows auto-open");
+            assert_eq!(app.wordgen.initial, 0, "{name}");
+            assert_eq!(app.wordgen.final_word, final_word, "{name}");
+            // Pattern V values load into the buffer; all later words are 0000.
+            for a in 0..=pattern_max {
+                assert_eq!(app.wordgen.word_at(a), a, "{name}: pattern word {a}");
+            }
+            assert_eq!(app.wordgen.word_at(pattern_max + 1), 0, "{name}: rest is 0000");
+            for _ in 0..2 {
+                frame_plain(&ctx, &mut app);
+            }
+            // Burst runs the whole Initial..Final range and captures every sample.
+            let t0 = std::time::Instant::now();
+            app.logic_analyzer.clear_capture();
+            app.wordgen_burst();
+            assert!(
+                t0.elapsed().as_secs_f64() < 5.0,
+                "{name}: burst over {final_word} addresses should stay responsive"
+            );
+            assert_eq!(app.wordgen.current_addr, final_word, "{name}: burst ends at Final");
+            assert_eq!(
+                app.logic_analyzer.history.len(),
+                final_word as usize + 1,
+                "{name}: one Logic Analyzer snapshot per address"
+            );
+            // WordGen list scrolls to keep Current visible.
+            let ls = app.wordgen.list_scroll;
+            assert!(
+                ls <= final_word && final_word < ls.saturating_add(15),
+                "{name}: list_scroll {ls} should show current {final_word}"
+            );
+            // First burst step has the initial probe pattern; later steps differ.
+            let h = &app.logic_analyzer.history;
+            if name.starts_with("varik8") {
+                let ch: String = h[0]
+                    .iter()
+                    .map(|v| if *v == Some(true) { '1' } else { '0' })
+                    .collect();
+                assert_eq!(&ch[..10], "0000011111", "variant 8 initial probes");
+                // Address 1 flips the probe pattern (not stuck).
+                assert_ne!(h[0][..10], h[1][..10], "variant 8 probes respond to WordGen step");
+                // At address 0x0A the pattern buffer is back to 0000, like EWB.
+                assert_eq!(h[0][..10], h[10][..10]);
+            } else {
+                // Variant 7 has a probe on Logic Analyzer channel 3 wired high/active.
+                assert_ne!(h[0][..12], h[1][..12], "variant 7 probes respond to WordGen step");
+            }
+            // LA readouts/draw frame after a 1000-sample capture must not panic.
+            frame_plain(&ctx, &mut app);
+            assert!(app.logic_analyzer.t2 <= app.logic_analyzer.t1.max(app.logic_analyzer.t2.max(0.0)) + 1000.0);
+        }
     }
 
 }

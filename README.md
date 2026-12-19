@@ -19,6 +19,12 @@
 
 ![ElectricCraft: индикаторы ProbeR](docs/screenshots/indicator-probes.png)
 
+Проверка на лабораторной 1, вариант 8 (`varik8_with_otricanie.ewb`): Word Generator
+показывает буфер слов (`0000..0009`, дальше `0000`), Burst прогоняет `0000..03E7`,
+Logic Analyzer пишет диаграммы:
+
+![ElectricCraft: ЛР1 вариант 8](docs/screenshots/lab1-variant8.png)
+
 Первый сценарий для ручной проверки — в [`TESTING.md`](TESTING.md).
 
 ## Текущий статус
@@ -89,13 +95,19 @@
   открывает классические серые окна:
   - **Word Generator** — Address (Edit/Current/Initial/Final), кнопки
     Cycle/Burst/Step/Breakpoint/Pattern…, Trigger Internal/External и фронт,
-    Frequency (Гц, управляет темпом Cycle и временем в Logic Analyzer),
+    Frequency (кГц со спиннером, как в EWB: управляет темпом Cycle и временем
+    в Logic Analyzer),
     Data ready, ASCII и 16-битный Binary, 16 LED-битов; при открытии `.ewb`
     паттерн из `InstSettings/WordGen/Pattern` (`V`-слова, `Initial`, `Final`)
-    загружается в список слов; поля `Edit`/`Initial`/`Final`/`Frequency`
-    редактируются, клик по LED или биту в `Binary` и правка `ASCII` меняют
-    слово по адресу `Edit`; `Pattern…` показывает все слова и пресеты
-    (Clear/Up counter/Down counter/Shift); `Step`/`Burst`/`Cycle` прогоняют
+    загружается в список слов; список показывает весь 16-битный буфер слов
+    (0000..FFFF): незаполненные слова отображаются как `0000` и остаются
+    нулями, пока пользователь не выберет паттерн заполнения или не впишет
+    слово вручную; список прокручивается (стрелки, колесо, полоса);
+    поля `Edit`/`Initial`/`Final`/`Frequency` редактируются, клик по LED или
+    биту в `Binary` и правка `ASCII` меняют слово по адресу `Edit`;
+    `Pattern…` показывает буфер слов и пресеты заполнения (Clear — всё по
+    `0000`; Up count — `0000, 0001, 0002, ... 0009, 000A, ...` как в EWB;
+    Down counter; Shift right/left); `Step`/`Burst`/`Cycle` прогоняют
     диапазон `Initial..Final`, `Breakpoint` останавливает Cycle;
   - **Logic Analyzer** — 16 каналов с точечной сеткой и вертикальными
     делениями, перетаскиваемые красный/синий курсоры T1/T2, поля
