@@ -7,3 +7,4 @@ description = "Core schematic model, component catalog and net extraction for El
 
 [dependencies]
 serde.workspace = true
+serde_json.workspace = true

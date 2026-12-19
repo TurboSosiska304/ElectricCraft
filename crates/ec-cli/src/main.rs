@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use ec_core::Schematic;
-use ec_ewb::{decode, encode_document, import_bytes, Header};
+use ec_ewb::{decode, encode_document, export_schematic_ewb, import_bytes, import_file, Header};
 use std::path::{Path, PathBuf};
 
 #[derive(Parser)]
@@ -43,6 +43,14 @@ enum Cmd {
     },
     /// Dump the schematic model as JSON
     Json { file: PathBuf },
+    /// Convert between .ewb and .ecsch (also re-exports .ewb from either format)
+    Convert {
+        input: PathBuf,
+        #[arg(short, long)]
+        output: PathBuf,
+        #[arg(long, default_value = "")]
+        description: String,
+    },
     /// List the built-in component catalog
     Parts,
 }
@@ -94,6 +102,11 @@ fn main() -> Result<()> {
             println!("{}", serde_json::to_string_pretty(&imported.schematic)?);
             Ok(())
         }
+        Cmd::Convert {
+            input,
+            output,
+            description,
+        } => cmd_convert(&input, &output, &description),
         Cmd::Parts => {
             for p in ec_core::catalog::PARTS {
                 println!(
@@ -169,6 +182,61 @@ fn cmd_info(file: &Path) -> Result<()> {
             println!("  {n:>4}  {k}");
         }
     }
+    Ok(())
+}
+
+fn cmd_convert(input: &Path, output: &Path, description: &str) -> Result<()> {
+    let is_ecsch = input
+        .extension()
+        .map(|e| e.eq_ignore_ascii_case("ecsch"))
+        .unwrap_or(false);
+    let (mut sch, desc, header): (Schematic, String, Header) = if is_ecsch {
+        let (sch, desc) = ec_core::project::load_project(input).map_err(|e| anyhow::anyhow!(e))?;
+        let header = Header::canonical(&desc, 2);
+        (sch, desc, header)
+    } else {
+        let imp = import_file(input)?;
+        let header = imp.decoded.header.clone();
+        let desc = imp.decoded.header.description.clone();
+        (imp.schematic, desc, header)
+    };
+    sch.name = output
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let desc = if description.is_empty() {
+        desc
+    } else {
+        description.to_string()
+    };
+    let out_ext = output
+        .extension()
+        .map(|e| e.to_ascii_lowercase().to_string_lossy().to_string())
+        .unwrap_or_default();
+    match out_ext.as_str() {
+        "ecsch" => {
+            ec_core::project::save_project(output, &sch, &desc).map_err(|e| anyhow::anyhow!(e))?;
+        }
+        "ewb" => {
+            let header = if is_ecsch {
+                Header::canonical(&desc, 2)
+            } else {
+                header.with_encryption_type(2)
+            };
+            let bytes = export_schematic_ewb(&sch, &header)?;
+            std::fs::write(output, &bytes)?;
+        }
+        other => anyhow::bail!("unsupported output extension {other:?} (use .ewb or .ecsch)"),
+    }
+    let size = std::fs::metadata(output).map(|m| m.len()).unwrap_or(0);
+    eprintln!(
+        "converted {} -> {} ({} components, {} wires, {} bytes)",
+        input.display(),
+        output.display(),
+        sch.components.len(),
+        sch.wires.len(),
+        size
+    );
     Ok(())
 }
 

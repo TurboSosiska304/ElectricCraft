@@ -1,0 +1,121 @@
+use ec_core::edit::{make_component, rotate_offsets, snap_delta, snap_point};
+use ec_core::{project, Endpoint, Point, Schematic};
+
+#[test]
+fn snapping_and_default_values() {
+    assert_eq!(snap_point(Point::new(13, 27)), Point::new(10, 30));
+    assert_eq!(snap_point(Point::new(-13, -27)), Point::new(-10, -30));
+    assert_eq!(snap_delta(4, -6), (0, -10));
+
+    let r = make_component(1, 0, Point::new(100, 100), 0);
+    assert_eq!(r.pins.as_ref().unwrap().len(), 2);
+    assert_eq!(r.values[0], 1.0);
+    // resistor base pins from catalog: (-20,-10) and (40,-10)
+    assert_eq!(r.pin_position(0), Some(Point::new(80, 90)));
+    assert_eq!(r.pin_position(1), Some(Point::new(140, 90)));
+
+    // Rotating offsets four times returns to the original geometry.
+    let mut pins = r.pins.clone().unwrap();
+    for _ in 0..4 {
+        pins = rotate_offsets(&pins);
+    }
+    assert_eq!(pins, r.pins.clone().unwrap());
+
+    // Unknown part geometry (DC current source has no catalog entry in corpus).
+    let i = make_component(10, 0, Point::new(0, 0), 0);
+    assert_eq!(i.pins.as_ref().unwrap().len(), 2);
+    assert_eq!(i.pin_position(0), Some(Point::new(0, 40)));
+}
+
+#[test]
+fn numbering_moving_rotating_and_deleting() {
+    let mut sch = Schematic::default();
+    let r1 = sch.add_builtin(1, Point::new(100, 100), 0);
+    let r2 = sch.add_builtin(1, Point::new(200, 100), 0);
+    let c1 = sch.add_builtin(3, Point::new(300, 100), 0);
+    let g1 = sch.add_builtin(8, Point::new(100, 300), 0);
+    let g2 = sch.add_builtin(8, Point::new(300, 300), 0);
+    let node = sch.add_builtin(39, Point::new(150, 100), 0);
+    assert_eq!(sch.components[r1].ref_id, "R1");
+    assert_eq!(sch.components[r2].ref_id, "R2");
+    assert_eq!(sch.components[c1].ref_id, "C1");
+    assert_eq!(sch.components[g1].ref_id, "0");
+    assert_eq!(sch.components[g2].ref_id, "0");
+    assert_eq!(sch.components[node].ref_id, "1");
+
+    // Delete R1, add another resistor: R2 still exists, so the next designator is R3.
+    sch.remove_component(r1);
+    assert_eq!(sch.components.len(), 5);
+    let r_new = sch.add_builtin(1, Point::new(100, 150), 0);
+    assert_eq!(sch.components[r_new].id, 5);
+    assert_eq!(sch.components[r_new].ref_id, "R3");
+
+    // Wire, move and rotate.
+    let c = sch.components[r_new].pins.clone().unwrap();
+    let cap = sch.components[c1 - 1].pins.clone().unwrap();
+    let w = sch.add_wire(
+        Endpoint { element: r_new, pin: c[0].0 },
+        Endpoint { element: c1 - 1, pin: cap[0].0 },
+    );
+    assert!(sch.wires[w].segments.is_some());
+    let pts0 = sch.wire_points(&sch.wires[w]);
+    sch.translate_component(r_new, 20, 30);
+    let pts1 = sch.wire_points(&sch.wires[w]);
+    assert_ne!(pts0, pts1);
+    assert_eq!(pts1.first().unwrap().x, pts0.first().unwrap().x + 20);
+    assert_eq!(pts1.first().unwrap().y, pts0.first().unwrap().y + 30);
+
+    let before_pin = sch.component_pins(r_new);
+    sch.rotate_component(r_new);
+    let after_pin = sch.component_pins(r_new);
+    assert_ne!(before_pin, after_pin);
+    // The wire now ends at the moved/rotated pin of R1.
+    let wpts = sch.wire_points(&sch.wires[w]);
+    assert_eq!(*wpts.first().unwrap(), after_pin[0].1);
+
+    // Deleting a component removes attached wires and remaps element indices.
+    let nw = sch.wires.len();
+    sch.remove_component(r_new);
+    assert_eq!(sch.wires.len(), nw - 1);
+    for (i, comp) in sch.components.iter().enumerate() {
+        assert_eq!(comp.id, i);
+    }
+    for wire in &sch.wires {
+        assert!(wire.from.element < sch.components.len());
+        assert!(wire.to.element < sch.components.len());
+    }
+}
+
+#[test]
+fn project_json_and_file_roundtrip() {
+    let mut sch = Schematic::default();
+    let a = sch.add_builtin(2, Point::new(100, 100), 0);
+    let b = sch.add_builtin(1, Point::new(200, 140), 1);
+    let pa = sch.component_pins(a);
+    let pb = sch.component_pins(b);
+    sch.add_wire(
+        Endpoint { element: a, pin: pa[0].0 },
+        Endpoint { element: b, pin: pb[0].0 },
+    );
+    let json = project::to_json(&sch, "unit test").unwrap();
+    assert!(!json.contains("derived_pins"));
+    let (sch2, desc) = project::from_json(&json).unwrap();
+    assert_eq!(desc, "unit test");
+    assert_eq!(sch2.components.len(), 2);
+    assert_eq!(sch2.components[1].pins, sch.components[1].pins);
+    assert_eq!(sch2.components[1].rotation, 1);
+    assert_eq!(sch2.wires.len(), 1);
+
+    let path = std::env::temp_dir().join(format!("ec_edit_test_{}.ecsch", std::process::id()));
+    project::save_project(&path, &sch, "file test").unwrap();
+    let (sch3, desc3) = project::load_project(&path).unwrap();
+    assert_eq!(desc3, "file test");
+    assert_eq!(sch3.components.len(), 2);
+    assert_eq!(sch3.wires.len(), 1);
+    assert_eq!(sch3.components[0].ref_id, "V1");
+    let _ = std::fs::remove_file(&path);
+
+    // Bad format is rejected gracefully.
+    assert!(project::from_json("{\"format\":\"other\"}").is_err());
+    assert!(project::from_json("not json").is_err());
+}

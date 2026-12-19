@@ -89,3 +89,35 @@ Project_5_1
 - `akostt/ewb_mcp` (MIT) — описание дерева `Project_5_1`, каталог PartNum и
   геометрия выводов.
 - Файлы `EWB512/`, `labs_for_tests/` — корпус для проверки кодека.
+
+
+## Собственный формат `.ecsch`
+
+JSON-документ:
+
+```json
+{
+  "format": "electriccraft-schematic",
+  "version": 1,
+  "description": "...",
+  "schematic": {
+    "name": "…",
+    "components": [ { "id": 0, "kind": {"Builtin": 1}, "ref_id": "R1",
+                      "position": {"x": 100, "y": 100}, "rotation": 0,
+                      "pins": [[0, -20, -10], [1, 40, -10]],
+                      "values": [1.0, 0, 0, 0, 0], "model_units": [1, 0, 0, 0, 0],
+                      "model_name": "", "label": null, "status": 0 } ],
+    "wires": [ { "from": {"element": 0, "pin": 0}, "to": {"element": 1, "pin": 1},
+                 "segments": [[1, 40], [2, 20]], "color": 0,
+                 "wire_id": 0, "node": "0", "x_factor": 1.0, "y_factor": 1.0 } ]
+  }
+}
+```
+
+- `pins` присутствует у компонентов, созданных/повёрнутых в редакторе, и
+  хранит явные смещения выводов; у импортированных компонентов его нет —
+  используются таблица каталога и выводы, восстановленные из проводов.
+- `derived_pins` в файл не пишутся и пересчитываются при загрузке.
+- Экспорт в `.ewb` собирает минимальный `Project_5_1` (блоки `CircuitHeader`,
+  `Circuit/Preferences`, `Elements`, `Wires`) и кодирует его как
+  EncryptionType 2.

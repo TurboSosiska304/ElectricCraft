@@ -1,10 +1,11 @@
 mod symbols;
 
-use ec_core::{catalog, ElementKind, Schematic};
-use ec_ewb::{import_file, ImportedEwb};
+use ec_core::edit::{snap_delta, snap_point, GRID};
+use ec_core::{catalog, project, ElementKind, Endpoint, Point, Schematic};
+use ec_ewb::{export_schematic_ewb, import_file, Header, ImportedEwb};
 use eframe::egui::{
-    self, Align, Align2, Color32, CornerRadius, FontId, Frame, Layout, Margin, Pos2,
-    Rect, RichText, ScrollArea, Sense, Shape, Stroke, StrokeKind, TextStyle, Ui, Vec2,
+    self, Align, Align2, Color32, CornerRadius, FontId, Frame, Layout, Margin, Pos2, Rect,
+    RichText, ScrollArea, Sense, Shape, Stroke, StrokeKind, TextStyle, Ui, Vec2,
 };
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -34,7 +35,9 @@ const ERR_RED: Color32 = Color32::from_rgb(248, 113, 113);
 struct LoadedDoc {
     path: PathBuf,
     schematic: Schematic,
-    encryption_type: u8,
+    /// `Some(n)` for files imported from `.ewb`, `None` for `.ecsch`.
+    encryption_type: Option<u8>,
+    header: Header,
     description: String,
     raw_size: usize,
     doc_size: usize,
@@ -42,12 +45,48 @@ struct LoadedDoc {
     checksum: Option<(u32, u32, bool)>,
     nets: Vec<ec_core::Net>,
     load_ms: f64,
+    modified: bool,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Selection {
     Component(usize),
     Wire(usize),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum PaletteItem {
+    Builtin(u32),
+    Instrument(u32),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Tool {
+    Select,
+    Place(PaletteItem),
+    Wire,
+}
+
+struct DragState {
+    id: usize,
+    start_cursor: Vec2,
+    applied: Point,
+    pushed: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SaveFormat {
+    Ecsch,
+    Ewb,
+}
+
+struct SaveDialog {
+    dir: PathBuf,
+    entries: Vec<PickerEntry>,
+    path_edit: String,
+    filename: String,
+    format: SaveFormat,
+    error: Option<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -72,6 +111,45 @@ struct PickerEntry {
     path: PathBuf,
     is_dir: bool,
     size: u64,
+}
+
+fn list_entries(dir: &Path) -> (Vec<PickerEntry>, Option<String>) {
+    let mut entries = Vec::new();
+    let rd = match std::fs::read_dir(dir) {
+        Ok(r) => r,
+        Err(e) => return (entries, Some(format!("Cannot read directory: {e}"))),
+    };
+    for entry in rd.flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        let meta = entry.metadata().ok();
+        let is_dir = meta.as_ref().map(|m| m.is_dir()).unwrap_or(false);
+        if is_dir {
+            entries.push(PickerEntry {
+                name,
+                path,
+                is_dir: true,
+                size: 0,
+            });
+        } else if path
+            .extension()
+            .map(|e| e.eq_ignore_ascii_case("ewb") || e.eq_ignore_ascii_case("ecsch"))
+            .unwrap_or(false)
+        {
+            entries.push(PickerEntry {
+                name,
+                path,
+                is_dir: false,
+                size: meta.map(|m| m.len()).unwrap_or(0),
+            });
+        }
+    }
+    entries.sort_by(|a, b| {
+        b.is_dir
+            .cmp(&a.is_dir)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    (entries, None)
 }
 
 struct Picker {
@@ -103,45 +181,9 @@ impl Picker {
     }
 
     fn refresh(&mut self) {
-        self.entries.clear();
-        self.error = None;
-        let rd = match std::fs::read_dir(&self.cwd) {
-            Ok(r) => r,
-            Err(e) => {
-                self.error = Some(format!("Cannot read directory: {e}"));
-                return;
-            }
-        };
-        for entry in rd.flatten() {
-            let path = entry.path();
-            let name = entry.file_name().to_string_lossy().to_string();
-            let meta = entry.metadata().ok();
-            let is_dir = meta.as_ref().map(|m| m.is_dir()).unwrap_or(false);
-            if is_dir {
-                self.entries.push(PickerEntry {
-                    name,
-                    path,
-                    is_dir: true,
-                    size: 0,
-                });
-            } else if path
-                .extension()
-                .map(|e| e.eq_ignore_ascii_case("ewb"))
-                .unwrap_or(false)
-            {
-                self.entries.push(PickerEntry {
-                    name,
-                    path,
-                    is_dir: false,
-                    size: meta.map(|m| m.len()).unwrap_or(0),
-                });
-            }
-        }
-        self.entries.sort_by(|a, b| {
-            b.is_dir
-                .cmp(&a.is_dir)
-                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-        });
+        let (entries, error) = list_entries(&self.cwd);
+        self.entries = entries;
+        self.error = error;
     }
 }
 
@@ -152,7 +194,6 @@ struct App {
     view: ViewState,
     selection: Option<Selection>,
     palette_group: catalog::PartGroup,
-    palette_hover: Option<String>,
     show_grid: bool,
     left_open: bool,
     cursor_world: Option<Vec2>,
@@ -160,6 +201,15 @@ struct App {
     samples: Vec<(String, PathBuf)>,
     auto_fit: bool,
     last_canvas: Option<Vec2>,
+    canvas_rect: Option<Rect>,
+    // editing
+    tool: Tool,
+    place_rotation: u32,
+    wire_start: Option<Endpoint>,
+    undo_stack: Vec<Schematic>,
+    redo_stack: Vec<Schematic>,
+    drag: Option<DragState>,
+    save_dialog: Option<SaveDialog>,
 }
 
 fn default_start_dir() -> PathBuf {
@@ -208,8 +258,7 @@ fn find_samples() -> Vec<(String, PathBuf)> {
     out
 }
 
-impl App {
-    fn new(cc: &eframe::CreationContext<'_>, initial: Option<PathBuf>) -> Self {
+fn install_style(ctx: &egui::Context) {
         let mut visuals = egui::Visuals::dark();
         visuals.panel_fill = PANEL;
         visuals.window_fill = PANEL_HI;
@@ -230,17 +279,26 @@ impl App {
         visuals.selection.stroke = Stroke::new(1.0_f32, ACCENT);
         visuals.window_stroke = Stroke::new(1.0_f32, BORDER);
         visuals.window_corner_radius = CornerRadius::same(10);
-        cc.egui_ctx.set_visuals(visuals);
+        ctx.set_visuals(visuals);
 
-        let mut style = (*cc.egui_ctx.style()).clone();
+        let mut style = (*ctx.style()).clone();
         style.spacing.item_spacing = Vec2::new(8.0, 6.0);
         style.spacing.button_padding = Vec2::new(10.0, 5.0);
         style.text_styles.insert(TextStyle::Body, FontId::proportional(14.0));
         style.text_styles.insert(TextStyle::Button, FontId::proportional(13.5));
         style.text_styles.insert(TextStyle::Small, FontId::proportional(11.5));
         style.text_styles.insert(TextStyle::Monospace, FontId::monospace(12.5));
-        cc.egui_ctx.set_style(style);
+        ctx.set_style(style);
 
+}
+
+impl App {
+    fn new(cc: &eframe::CreationContext<'_>, initial: Option<PathBuf>) -> Self {
+        install_style(&cc.egui_ctx);
+        Self::fresh(initial)
+    }
+
+    fn fresh(initial: Option<PathBuf>) -> Self {
         let mut app = Self {
             doc: None,
             error: None,
@@ -248,14 +306,21 @@ impl App {
             view: ViewState::default(),
             selection: None,
             palette_group: catalog::PartGroup::Basic,
-            palette_hover: None,
             show_grid: true,
             left_open: true,
             cursor_world: None,
-            status: "Drop an .ewb file here or press Open".to_string(),
+            status: "Drop an .ewb / .ecsch file here or press Open".to_string(),
             samples: find_samples(),
             auto_fit: true,
             last_canvas: None,
+            canvas_rect: None,
+            tool: Tool::Select,
+            place_rotation: 0,
+            wire_start: None,
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+            drag: None,
+            save_dialog: None,
         };
         if let Some(path) = initial {
             app.load_path(&path);
@@ -265,48 +330,69 @@ impl App {
 
     fn load_path(&mut self, path: &Path) {
         let t0 = Instant::now();
-        match import_file(path) {
-            Ok(imp) => {
-                let ms = t0.elapsed().as_secs_f64() * 1000.0;
-                let LoadedDoc {
-                    path,
-                    schematic,
-                    encryption_type,
-                    description,
-                    raw_size,
-                    doc_size,
-                    doc_roundtrip,
-                    checksum,
-                    nets,
-                    load_ms,
-                } = build_doc(imp, path, ms);
-                let msg = format!(
+        let is_ecsch = path
+            .extension()
+            .map(|e| e.eq_ignore_ascii_case("ecsch"))
+            .unwrap_or(false);
+        let name = path
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let result: Result<LoadedDoc, String> = if is_ecsch {
+            let raw_size = std::fs::metadata(path).map(|m| m.len() as usize).unwrap_or(0);
+            match project::load_project(path) {
+                Ok((mut sch, description)) => {
+                    sch.name = name;
+                    let ms = t0.elapsed().as_secs_f64() * 1000.0;
+                    Ok(LoadedDoc {
+                        path: path.to_path_buf(),
+                        nets: sch.nets(),
+                        header: Header::canonical(&description, 2),
+                        schematic: sch,
+                        encryption_type: None,
+                        description,
+                        raw_size,
+                        doc_size: 0,
+                        doc_roundtrip: true,
+                        checksum: None,
+                        load_ms: ms,
+                        modified: false,
+                    })
+                }
+                Err(e) => Err(e),
+            }
+        } else {
+            match import_file(path) {
+                Ok(imp) => {
+                    let ms = t0.elapsed().as_secs_f64() * 1000.0;
+                    Ok(build_doc(imp, path, ms))
+                }
+                Err(e) => Err(e.to_string()),
+            }
+        };
+        match result {
+            Ok(doc) => {
+                self.status = format!(
                     "Opened {} · {} components · {} wires · {} nets",
-                    path.file_name()
+                    doc.path
+                        .file_name()
                         .map(|s| s.to_string_lossy().to_string())
                         .unwrap_or_default(),
-                    schematic.components.len(),
-                    schematic.wires.len(),
-                    nets.len()
+                    doc.schematic.components.len(),
+                    doc.schematic.wires.len(),
+                    doc.nets.len()
                 );
-                self.doc = Some(LoadedDoc {
-                    path: path.to_path_buf(),
-                    schematic,
-                    encryption_type,
-                    description,
-                    raw_size,
-                    doc_size,
-                    doc_roundtrip,
-                    checksum,
-                    nets,
-                    load_ms,
-                });
+                self.doc = Some(doc);
                 self.view.fit_pending = true;
                 self.auto_fit = true;
                 self.last_canvas = None;
                 self.selection = None;
+                self.tool = Tool::Select;
+                self.wire_start = None;
+                self.drag = None;
+                self.undo_stack.clear();
+                self.redo_stack.clear();
                 self.error = None;
-                self.status = msg;
             }
             Err(e) => {
                 let msg = format!("Failed to open {}: {e}", path.display());
@@ -327,49 +413,341 @@ impl App {
         self.picker.open = true;
     }
 
+    // ───────────── editing commands ─────────────
+
+    fn push_undo(&mut self) {
+        if let Some(doc) = &mut self.doc {
+            self.undo_stack.push(doc.schematic.clone());
+            self.redo_stack.clear();
+            doc.modified = true;
+        }
+    }
+
+    fn mark_changed(&mut self) {
+        if let Some(doc) = &mut self.doc {
+            doc.modified = true;
+            doc.nets = doc.schematic.nets();
+        }
+    }
+
+    fn edit_undo(&mut self) {
+        let Some(prev) = self.undo_stack.pop() else { return };
+        if let Some(doc) = &mut self.doc {
+            let cur = std::mem::replace(&mut doc.schematic, prev);
+            self.redo_stack.push(cur);
+            doc.nets = doc.schematic.nets();
+            doc.modified = true;
+        }
+        self.selection = None;
+        self.drag = None;
+        self.wire_start = None;
+        self.status = "Undo".to_string();
+    }
+
+    fn edit_redo(&mut self) {
+        let Some(next) = self.redo_stack.pop() else { return };
+        if let Some(doc) = &mut self.doc {
+            let cur = std::mem::replace(&mut doc.schematic, next);
+            self.undo_stack.push(cur);
+            doc.nets = doc.schematic.nets();
+            doc.modified = true;
+        }
+        self.selection = None;
+        self.drag = None;
+        self.wire_start = None;
+        self.status = "Redo".to_string();
+    }
+
+    fn edit_delete(&mut self) {
+        let Some(sel) = self.selection else { return };
+        if self.doc.is_none() {
+            return;
+        }
+        self.push_undo();
+        let msg;
+        if let Some(doc) = &mut self.doc {
+            match sel {
+                Selection::Component(id) => {
+                    let name = doc
+                        .schematic
+                        .element(id)
+                        .map(|c| {
+                            if c.ref_id.is_empty() {
+                                format!("#{id}")
+                            } else {
+                                c.ref_id.clone()
+                            }
+                        })
+                        .unwrap_or_default();
+                    doc.schematic.remove_component(id);
+                    msg = format!("Deleted {name}");
+                }
+                Selection::Wire(i) => {
+                    doc.schematic.remove_wire(i);
+                    msg = "Deleted wire".to_string();
+                }
+            }
+        } else {
+            return;
+        }
+        self.selection = None;
+        self.wire_start = None;
+        self.mark_changed();
+        self.status = msg;
+    }
+
+    fn edit_rotate(&mut self, id: usize) {
+        let can = self
+            .doc
+            .as_ref()
+            .and_then(|d| d.schematic.element(id))
+            .map(|c| matches!(c.kind, ElementKind::Builtin(pn) if !matches!(pn, 8 | 9 | 39)))
+            .unwrap_or(false);
+        if !can {
+            return;
+        }
+        self.push_undo();
+        if let Some(doc) = &mut self.doc {
+            doc.schematic.rotate_component(id);
+        }
+        self.mark_changed();
+        self.status = "Rotated component".to_string();
+    }
+
+    fn edit_nudge(&mut self, dx: i32, dy: i32) {
+        let Some(Selection::Component(id)) = self.selection else { return };
+        if self.doc.is_none() {
+            return;
+        }
+        self.push_undo();
+        if let Some(doc) = &mut self.doc {
+            doc.schematic.translate_component(id, dx, dy);
+        }
+        self.mark_changed();
+        self.status = format!("Moved by ({dx}, {dy})");
+    }
+
+    fn open_save_dialog(&mut self, format: SaveFormat) {
+        let Some(doc) = &self.doc else { return };
+        let dir = doc
+            .path
+            .parent()
+            .map(|p| p.to_path_buf())
+            .filter(|p| p.is_dir())
+            .unwrap_or_else(default_start_dir);
+        let stem = doc
+            .path
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "schematic".to_string());
+        let ext = match format {
+            SaveFormat::Ecsch => "ecsch",
+            SaveFormat::Ewb => "ewb",
+        };
+        let (entries, _) = list_entries(&dir);
+        self.save_dialog = Some(SaveDialog {
+            path_edit: dir.display().to_string(),
+            dir,
+            entries,
+            filename: format!("{stem}.{ext}"),
+            format,
+            error: None,
+        });
+    }
+
+    fn save_quick(&mut self) {
+        let Some(doc) = &self.doc else { return };
+        let is_ecsch = doc
+            .path
+            .extension()
+            .map(|e| e.eq_ignore_ascii_case("ecsch"))
+            .unwrap_or(false);
+        if !is_ecsch {
+            self.open_save_dialog(SaveFormat::Ecsch);
+            return;
+        }
+        let path = doc.path.clone();
+        match project::save_project(&path, &doc.schematic, &doc.description) {
+            Ok(()) => {
+                if let Some(doc) = &mut self.doc {
+                    doc.modified = false;
+                    doc.raw_size = std::fs::metadata(&path).map(|m| m.len() as usize).unwrap_or(0);
+                }
+                self.status = format!("Saved {}", path.display());
+                self.error = None;
+            }
+            Err(e) => {
+                self.error = Some(format!("Save failed: {e}"));
+            }
+        }
+    }
+
+    fn export_quick_dialog(&mut self) {
+        if self.doc.is_some() {
+            self.open_save_dialog(SaveFormat::Ewb);
+        }
+    }
+
+    fn perform_save(&mut self, sd: &SaveDialog) -> Result<PathBuf, String> {
+        let doc = self.doc.as_ref().ok_or_else(|| "No schematic loaded".to_string())?;
+        let mut fname = sd.filename.trim().to_string();
+        if fname.is_empty() {
+            return Err("Filename is empty".to_string());
+        }
+        let ext = match sd.format {
+            SaveFormat::Ecsch => "ecsch",
+            SaveFormat::Ewb => "ewb",
+        };
+        if !fname.to_ascii_lowercase().ends_with(&format!(".{ext}")) {
+            fname.push_str(&format!(".{ext}"));
+        }
+        if fname.contains('/') {
+            return Err("Filename must not contain '/'".to_string());
+        }
+        let path = sd.dir.join(&fname);
+        match sd.format {
+            SaveFormat::Ecsch => {
+                project::save_project(&path, &doc.schematic, &doc.description)?;
+            }
+            SaveFormat::Ewb => {
+                let header = if doc.encryption_type.is_some() {
+                    doc.header.with_encryption_type(2)
+                } else {
+                    Header::canonical(&doc.description, 2)
+                };
+                let bytes = export_schematic_ewb(&doc.schematic, &header)
+                    .map_err(|e| format!("export failed: {e}"))?;
+                std::fs::write(&path, bytes)
+                    .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+            }
+        }
+        let raw_size = std::fs::metadata(&path).map(|m| m.len() as usize).unwrap_or(0);
+        if let Some(doc) = &mut self.doc {
+            doc.path = path.clone();
+            doc.modified = false;
+            doc.raw_size = raw_size;
+            doc.doc_size = 0;
+            doc.checksum = None;
+            doc.doc_roundtrip = true;
+            match sd.format {
+                SaveFormat::Ecsch => {
+                    doc.encryption_type = None;
+                    doc.header = Header::canonical(&doc.description, 2);
+                }
+                SaveFormat::Ewb => {
+                    doc.encryption_type = Some(2);
+                    if !doc
+                        .header
+                        .description
+                        .eq(&doc.description)
+                    {
+                        doc.header = Header::canonical(&doc.description, 2);
+                    }
+                }
+            }
+        }
+        Ok(path)
+    }
+
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        let typing = ctx.wants_keyboard_input();
         let mut open = false;
         let mut fit = false;
         let mut grid = false;
         let mut left = false;
-        let mut clear_err = false;
         let mut esc = false;
+        let mut r_key = false;
+        let mut w_key = false;
+        let mut delete = false;
+        let mut undo = false;
+        let mut redo = false;
+        let mut save = false;
+        let mut save_as = false;
+        let mut export = false;
+        let mut nudge = (0i32, 0i32);
         ctx.input(|i| {
-            if i.key_pressed(egui::Key::O) && !i.modifiers.ctrl {
-                open = true;
-            }
-            if i.key_pressed(egui::Key::F) {
-                fit = true;
-            }
-            if i.key_pressed(egui::Key::G) {
-                grid = true;
-            }
-            if i.key_pressed(egui::Key::B) {
-                left = !left;
-            }
             if i.key_pressed(egui::Key::Escape) {
                 esc = true;
             }
-            if i.key_pressed(egui::Key::Enter) && self.error.is_some() {
-                clear_err = true;
+            if !typing {
+                if i.key_pressed(egui::Key::O) && !i.modifiers.ctrl {
+                    open = true;
+                }
+                if i.key_pressed(egui::Key::F) {
+                    fit = true;
+                }
+                if i.key_pressed(egui::Key::G) {
+                    grid = !grid;
+                }
+                if i.key_pressed(egui::Key::B) {
+                    left = !left;
+                }
+                if i.key_pressed(egui::Key::R) {
+                    r_key = true;
+                }
+                if i.key_pressed(egui::Key::W) {
+                    w_key = true;
+                }
+                if i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace) {
+                    delete = true;
+                }
+                if i.key_pressed(egui::Key::ArrowLeft) {
+                    nudge.0 -= GRID;
+                }
+                if i.key_pressed(egui::Key::ArrowRight) {
+                    nudge.0 += GRID;
+                }
+                if i.key_pressed(egui::Key::ArrowUp) {
+                    nudge.1 -= GRID;
+                }
+                if i.key_pressed(egui::Key::ArrowDown) {
+                    nudge.1 += GRID;
+                }
+                if i.modifiers.ctrl || i.modifiers.command {
+                    if i.key_pressed(egui::Key::Z) {
+                        if i.modifiers.shift {
+                            redo = true;
+                        } else {
+                            undo = true;
+                        }
+                    }
+                    if i.key_pressed(egui::Key::Y) {
+                        redo = true;
+                    }
+                    if i.key_pressed(egui::Key::S) {
+                        if i.modifiers.shift {
+                            save_as = true;
+                        } else {
+                            save = true;
+                        }
+                    }
+                    if i.key_pressed(egui::Key::E) {
+                        export = true;
+                    }
+                }
             }
         });
-        if open && !self.picker.open {
-            self.open_picker();
-        }
+
         if esc {
             if self.picker.open {
                 self.picker.open = false;
-            } else {
+            } else if self.save_dialog.is_some() {
+                self.save_dialog = None;
+            } else if self.tool != Tool::Select {
+                self.tool = Tool::Select;
+                self.wire_start = None;
+                self.drag = None;
+            } else if self.error.is_some() {
                 self.error = None;
+            } else {
+                self.selection = None;
             }
         }
-        if clear_err {
-            self.error = None;
+        if open && !self.picker.open {
+            self.open_picker();
         }
         if fit {
             self.view.fit_pending = true;
-            // Fit is applied in the canvas pass on the next frame.
             ctx.request_repaint();
         }
         if grid {
@@ -377,6 +755,42 @@ impl App {
         }
         if left {
             self.left_open = !self.left_open;
+        }
+        if w_key {
+            self.tool = if self.tool == Tool::Wire {
+                Tool::Select
+            } else {
+                Tool::Wire
+            };
+            self.wire_start = None;
+        }
+        if r_key {
+            if let Tool::Place(_) = self.tool {
+                self.place_rotation = (self.place_rotation + 1) % 4;
+            } else if let Some(Selection::Component(id)) = self.selection {
+                self.edit_rotate(id);
+            }
+        }
+        if delete {
+            self.edit_delete();
+        }
+        if nudge != (0, 0) {
+            self.edit_nudge(nudge.0, nudge.1);
+        }
+        if undo {
+            self.edit_undo();
+        }
+        if redo {
+            self.edit_redo();
+        }
+        if save {
+            self.save_quick();
+        }
+        if save_as {
+            self.open_save_dialog(SaveFormat::Ecsch);
+        }
+        if export {
+            self.export_quick_dialog();
         }
     }
 
@@ -388,8 +802,42 @@ impl App {
                 .filter_map(|f| f.path.clone())
                 .collect()
         });
-        if let Some(p) = dropped.into_iter().next() {
+        if let Some(p) = dropped.first() {
+            let p = p.clone();
             self.load_path(&p);
+        }
+    }
+
+    fn selection_context(&self) -> Option<String> {
+        let doc = self.doc.as_ref()?;
+        match self.selection? {
+            Selection::Component(id) => {
+                let c = doc.schematic.element(id)?;
+                Some(format!(
+                    "Selected: {} ({})",
+                    if c.ref_id.is_empty() {
+                        format!("#{}", c.id)
+                    } else {
+                        c.ref_id.clone()
+                    },
+                    c.type_name()
+                ))
+            }
+            Selection::Wire(i) => {
+                let w = doc.schematic.wires.get(i)?;
+                let names: Vec<String> = [w.from, w.to]
+                    .iter()
+                    .map(|ep| {
+                        let r = doc
+                            .schematic
+                            .element(ep.element)
+                            .map(|c| c.ref_id.clone())
+                            .unwrap_or_default();
+                        format!("{r}[{}].{}", ep.element, ep.pin)
+                    })
+                    .collect();
+                Some(format!("Selected wire: {} → {}", names[0], names[1]))
+            }
         }
     }
 }
@@ -401,12 +849,16 @@ fn build_doc(imp: ImportedEwb, path: &Path, load_ms: f64) -> LoadedDoc {
         document_roundtrip_exact,
         ..
     } = imp;
+    let header = decoded.header.clone();
+    let encryption_type = Some(decoded.header.encryption_type);
+    let description = decoded.header.description.clone();
     let nets = schematic.nets();
     let raw_size = std::fs::metadata(path).map(|m| m.len() as usize).unwrap_or(0);
     LoadedDoc {
         path: path.to_path_buf(),
-        encryption_type: decoded.header.encryption_type,
-        description: decoded.header.description.clone(),
+        encryption_type,
+        header,
+        description,
         doc_size: decoded.document.len(),
         doc_roundtrip: document_roundtrip_exact,
         checksum: match (
@@ -421,6 +873,7 @@ fn build_doc(imp: ImportedEwb, path: &Path, load_ms: f64) -> LoadedDoc {
         schematic,
         raw_size,
         load_ms,
+        modified: false,
     }
 }
 
@@ -498,6 +951,13 @@ fn short_part_label(pn: u32) -> &'static str {
     }
 }
 
+fn palette_item_label(item: PaletteItem) -> String {
+    match item {
+        PaletteItem::Builtin(pn) => short_part_label(pn).to_string(),
+        PaletteItem::Instrument(pn) => catalog::instrument_name(pn).to_string(),
+    }
+}
+
 fn fmt_bytes(n: usize) -> String {
     if n >= 1024 * 1024 {
         format!("{:.1} MB", n as f64 / (1024.0 * 1024.0))
@@ -508,14 +968,102 @@ fn fmt_bytes(n: usize) -> String {
     }
 }
 
+fn tool_hint(tool: Tool) -> String {
+    match tool {
+        Tool::Select => "Select: click to pick, drag a component to move ({GRID}-unit grid), R rotate, Del delete, W wire, Ctrl+Z undo".to_string(),
+        Tool::Place(item) => format!(
+            "Placing {} — click on the sheet to place, R rotate, Esc / right-click cancel",
+            palette_item_label(item)
+        ),
+        Tool::Wire => "Wire: click a pin of the first component, then a pin of the second; Esc / right-click cancel".to_string(),
+    }
+}
+
+// ───────────────────────────── hit testing ─────────────────────────────
+
+fn hit_component_at(sch: &Schematic, w: Vec2) -> Option<usize> {
+    let mut best: Option<usize> = None;
+    let mut best_area = f32::MAX;
+    for c in &sch.components {
+        if symbols::hit_component(sch, c, w, 2.5) {
+            let (min, max) = symbols::component_bounds(sch, c);
+            let mut area = (max.x - min.x) * (max.y - min.y);
+            if c.is_node_marker() || c.is_connector() {
+                area -= 5000.0;
+            }
+            if area < best_area {
+                best_area = area;
+                best = Some(c.id);
+            }
+        }
+    }
+    best
+}
+
+fn hit_wire_at(sch: &Schematic, w: Vec2, tol: f32) -> Option<usize> {
+    for (i, wire) in sch.wires.iter().enumerate() {
+        let pts = sch.wire_points(wire);
+        if polyline_hit(&pts, w, tol) {
+            return Some(i);
+        }
+    }
+    None
+}
+
+fn hit_pin_at(sch: &Schematic, w: Vec2, tol: f32) -> Option<(Endpoint, Vec2)> {
+    let mut best: Option<(Endpoint, Vec2, f32)> = None;
+    for el in 0..sch.components.len() {
+        for (pin, p) in sch.component_pins(el) {
+            let pw = Vec2::new(p.x as f32, p.y as f32);
+            let d = (pw - w).length();
+            if d <= tol && best.as_ref().map(|b| d < b.2).unwrap_or(true) {
+                best = Some((Endpoint { element: el, pin }, pw, d));
+            }
+        }
+    }
+    best.map(|(ep, p, _)| (ep, p))
+}
+
+fn make_ghost(sch: &Schematic, item: PaletteItem, pos: Point, quarter: u32) -> ec_core::Component {
+    match item {
+        PaletteItem::Builtin(pn) => {
+            let mut c = ec_core::edit::make_component(pn, 0, pos, quarter);
+            c.ref_id = sch.next_ref_id(pn);
+            c
+        }
+        PaletteItem::Instrument(pn) => ec_core::Component {
+            id: 0,
+            kind: ElementKind::Instrument(pn),
+            ref_id: catalog::instrument_name(pn).to_string(),
+            position: pos,
+            rotation: 0,
+            pins: None,
+            values: Vec::new(),
+            model_units: Vec::new(),
+            model_name: String::new(),
+            label: None,
+            status: 0,
+            extra: Vec::new(),
+        },
+    }
+}
+
 // ───────────────────────────── update ─────────────────────────────
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.draw_app(ctx);
+    }
+}
+
+impl App {
+    fn draw_app(&mut self, ctx: &egui::Context) {
         self.handle_shortcuts(ctx);
         self.handle_dropped(ctx);
 
         let mut do_open = false;
+        let mut do_save = false;
+        let mut do_export = false;
         let mut do_fit = false;
         let mut do_grid = false;
         let mut do_left = false;
@@ -531,7 +1079,6 @@ impl eframe::App for App {
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    // logo mark
                     let (rect, _) = ui.allocate_exact_size(Vec2::new(26.0, 26.0), Sense::hover());
                     ui.painter()
                         .rect_filled(rect, CornerRadius::same(7), ACCENT_DIM);
@@ -548,20 +1095,21 @@ impl eframe::App for App {
                         FontId::proportional(15.0),
                         ACCENT,
                     );
-                    ui.vertical(|ui| {
-                        ui.add_space(0.0);
-                        ui.label(RichText::new("ElectricCraft").size(16.5).strong().color(TEXT));
-                    });
-                    ui.add_space(2.0);
+                    ui.label(RichText::new("ElectricCraft").size(16.5).strong().color(TEXT));
                     ui.label(
                         RichText::new("EWB 5.12 schematic studio")
-                            .size(11.5)
+                            .size(11.0)
                             .color(MUTED),
                     );
-                    ui.add_space(10.0);
                     ui.separator();
-                    if tb_button(ui, "Open", false, "Open an .ewb file (O)").clicked() {
+                    if tb_button(ui, "Open", false, "Open an .ewb / .ecsch file (O)").clicked() {
                         do_open = true;
+                    }
+                    if tb_button(ui, "Save", false, "Save project (Ctrl+S)").clicked() {
+                        do_save = true;
+                    }
+                    if tb_button(ui, "Export .ewb", false, "Export as Electronics Workbench 5 .ewb (Ctrl+E)").clicked() {
+                        do_export = true;
                     }
                     if tb_button(ui, "Fit", false, "Zoom to fit schematic (F)").clicked() {
                         do_fit = true;
@@ -582,14 +1130,61 @@ impl eframe::App for App {
                                 .file_name()
                                 .map(|s| s.to_string_lossy().to_string())
                                 .unwrap_or_default();
+                            let text = if doc.modified {
+                                format!("● {name}")
+                            } else {
+                                name
+                            };
                             ui.label(
-                                RichText::new(name)
+                                RichText::new(text)
                                     .monospace()
-                                    .size(12.5)
-                                    .color(MUTED),
+                                    .size(12.0)
+                                    .color(if doc.modified { AMBER } else { MUTED }),
                             );
                         }
                     });
+                });
+            });
+
+        // ── edit toolbar ──
+        egui::TopBottomPanel::top("tools")
+            .frame(
+                Frame::default()
+                    .fill(PANEL_HI)
+                    .inner_margin(Margin::symmetric(12, 5)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    let select_active = matches!(self.tool, Tool::Select);
+                    if tb_button(ui, "Select", select_active, "Select / move components (Esc)").clicked() {
+                        self.tool = Tool::Select;
+                        self.wire_start = None;
+                    }
+                    let wire_active = self.tool == Tool::Wire;
+                    if tb_button(ui, "Wire", wire_active, "Draw a wire between two pins (W)").clicked() {
+                        self.tool = if wire_active { Tool::Select } else { Tool::Wire };
+                        self.wire_start = None;
+                    }
+                    if tb_button(ui, "Rotate", false, "Rotate placement ghost or selected component (R)").clicked() {
+                        if let Tool::Place(_) = self.tool {
+                            self.place_rotation = (self.place_rotation + 1) % 4;
+                        } else if let Some(Selection::Component(id)) = self.selection {
+                            self.edit_rotate(id);
+                        }
+                    }
+                    if tb_button(ui, "Delete", false, "Delete selected component or wire (Del)").clicked() {
+                        self.edit_delete();
+                    }
+                    ui.separator();
+                    if tb_button(ui, "Undo", false, "Undo (Ctrl+Z)").clicked() {
+                        self.edit_undo();
+                    }
+                    if tb_button(ui, "Redo", false, "Redo (Ctrl+Y)").clicked() {
+                        self.edit_redo();
+                    }
+                    ui.separator();
+                    let hint_color = if matches!(self.tool, Tool::Select) { MUTED } else { ACCENT };
+                    ui.add(egui::Label::new(RichText::new(tool_hint(self.tool)).size(11.0).color(hint_color)).truncate());
                 });
             });
 
@@ -621,7 +1216,6 @@ impl eframe::App for App {
                                 .corner_radius(14),
                             )
                             .on_hover_text(group_hint(g));
-                        // colored dot before the label
                         let r = resp.rect;
                         ui.painter().circle_filled(
                             Pos2::new(r.left() + 14.0, r.center().y),
@@ -645,7 +1239,20 @@ impl eframe::App for App {
                             (7, "Logic Analyzer"),
                             (8, "Logic Converter"),
                         ] {
-                            palette_chip(ui, &mut self.palette_hover, name, group_color(catalog::PartGroup::Instruments), &format!("Instrument · PartNum {pn}"));
+                            let item = PaletteItem::Instrument(pn);
+                            let active = self.tool == Tool::Place(item);
+                            let resp = palette_chip(
+                                ui,
+                                name,
+                                group_color(catalog::PartGroup::Instruments),
+                                &format!("Instrument · PartNum {pn} — click to place"),
+                                active,
+                            );
+                            if resp.clicked() {
+                                self.tool = if active { Tool::Select } else { Tool::Place(item) };
+                                self.place_rotation = 0;
+                                self.wire_start = None;
+                            }
                         }
                     } else {
                         let any = catalog::PARTS
@@ -662,13 +1269,20 @@ impl eframe::App for App {
                             );
                         }
                         for p in any {
-                            palette_chip(
+                            let item = PaletteItem::Builtin(p.partnum);
+                            let active = self.tool == Tool::Place(item);
+                            let resp = palette_chip(
                                 ui,
-                                &mut self.palette_hover,
                                 short_part_label(p.partnum),
                                 group_color(p.group),
-                                &format!("{} · PartNum {} — {}", p.description, p.partnum, p.name),
+                                &format!("{} · PartNum {} — click to place", p.description, p.partnum),
+                                active,
                             );
+                            if resp.clicked() {
+                                self.tool = if active { Tool::Select } else { Tool::Place(item) };
+                                self.place_rotation = 0;
+                                self.wire_start = None;
+                            }
                         }
                     }
                 });
@@ -724,17 +1338,22 @@ impl eframe::App for App {
                     if let Some(doc) = &self.doc {
                         ui.label(RichText::new("SCHEMATIC").size(10.5).color(MUTED).strong());
                         ui.add_space(2.0);
-                        ui.label(
-                            RichText::new(
-                                doc.path
-                                    .file_name()
-                                    .map(|s| s.to_string_lossy().to_string())
-                                    .unwrap_or_default(),
-                            )
-                            .size(15.0)
-                            .strong()
-                            .color(TEXT),
-                        );
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(
+                                    doc.path
+                                        .file_name()
+                                        .map(|s| s.to_string_lossy().to_string())
+                                        .unwrap_or_default(),
+                                )
+                                .size(15.0)
+                                .strong()
+                                .color(TEXT),
+                            );
+                            if doc.modified {
+                                ui.label(RichText::new("modified").size(11.0).color(AMBER));
+                            }
+                        });
                         if !doc.description.is_empty() {
                             let first = doc.description.lines().next().unwrap_or("").trim();
                             if !first.is_empty() {
@@ -749,7 +1368,10 @@ impl eframe::App for App {
                         }
                         ui.add_space(6.0);
                         ui.horizontal_wrapped(|ui| {
-                            badge(ui, &format!("EWB enc {}", doc.encryption_type), MUTED);
+                            match doc.encryption_type {
+                                Some(n) => badge(ui, &format!("EWB enc {n}"), MUTED),
+                                None => badge(ui, ".ecsch project", ACCENT),
+                            }
                             if doc.doc_roundtrip {
                                 badge(ui, "doc roundtrip exact", OK_GREEN);
                             } else {
@@ -766,12 +1388,11 @@ impl eframe::App for App {
                         ui.add_space(4.0);
                         ui.label(
                             RichText::new(format!(
-                                "{} components · {} wires · {} nets · {} (doc {}) · {:.1} ms",
+                                "{} components · {} wires · {} nets · {} · {:.1} ms",
                                 doc.schematic.components.len(),
                                 doc.schematic.wires.len(),
                                 doc.nets.len(),
                                 fmt_bytes(doc.raw_size),
-                                fmt_bytes(doc.doc_size),
                                 doc.load_ms
                             ))
                             .size(11.0)
@@ -779,8 +1400,6 @@ impl eframe::App for App {
                         );
                         ui.add_space(8.0);
                         ui.separator();
-
-                        // search box
                         ui.add_space(4.0);
                         ui.label(RichText::new("COMPONENTS").size(10.5).color(MUTED).strong());
                         ui.add_space(2.0);
@@ -838,251 +1457,418 @@ impl eframe::App for App {
             }
         }
 
-        // ── central canvas ──
-        let mut view = self.view;
-        let mut selection = self.selection;
-        let mut cursor_world = self.cursor_world;
-        let mut status_override: Option<String> = None;
+        // ── central canvas (editing) ──
         let mut open_request = false;
-        let mut auto_fit = self.auto_fit;
-        let mut last_canvas = self.last_canvas;
+        {
+            let App {
+                doc: doc_opt,
+                view,
+                selection,
+                tool,
+                place_rotation,
+                wire_start,
+                undo_stack,
+                redo_stack,
+                drag,
+                cursor_world,
+                auto_fit,
+                last_canvas,
+                canvas_rect,
+                show_grid,
+                status,
+                ..
+            } = self;
+            let mut status_override: Option<String> = None;
 
-        egui::CentralPanel::default()
-            .frame(Frame::default().fill(PAPER).inner_margin(Margin::same(0)))
-            .show(ctx, |ui| {
-                let (response, painter) =
-                    ui.allocate_painter(ui.available_size(), Sense::click_and_drag());
-                let rect = response.rect;
-                painter.rect_filled(rect, CornerRadius::ZERO, PAPER);
+            egui::CentralPanel::default()
+                .frame(Frame::default().fill(PAPER).inner_margin(Margin::same(0)))
+                .show(ctx, |ui| {
+                    let (response, painter) =
+                        ui.allocate_painter(ui.available_size(), Sense::click_and_drag());
+                    let rect = response.rect;
+                    *canvas_rect = Some(rect);
+                    painter.rect_filled(rect, CornerRadius::ZERO, PAPER);
 
-                let Some(doc) = &self.doc else {
-                    if let Some(sample) = draw_empty_state(ui, &painter, rect, &self.samples, &mut open_request) {
-                        pending_open = Some(sample);
+                    if doc_opt.is_none() {
+                        if let Some(sample) =
+                            draw_empty_state(ui, &painter, rect, &self.samples, &mut open_request)
+                        {
+                            pending_open = Some(sample);
+                        }
+                        return;
                     }
-                    return;
-                };
-                let sch = &doc.schematic;
 
-                // Keep the schematic fitted while the window is being laid out
-                // or resized, until the user interacts with the view.
-                if auto_fit && last_canvas != Some(rect.size()) {
-                    last_canvas = Some(rect.size());
-                    view.fit_pending = true;
-                }
-                // Fit-to-view request.
-                if view.fit_pending {
-                    if let Some((min, max)) = sch.bounds() {
-                        let bw = (max.x - min.x) as f32 + 160.0;
-                        let bh = (max.y - min.y) as f32 + 160.0;
-                        let z = (rect.width() / bw).min(rect.height() / bh);
-                        view.zoom = z.clamp(0.32, 3.0);
-                        view.center = Vec2::new(
-                            (min.x + max.x) as f32 / 2.0,
-                            (min.y + max.y) as f32 / 2.0,
-                        );
+                    let doc = doc_opt.as_mut().unwrap();
+                    let sch = &mut doc.schematic;
+
+                    // Keep fitted while the window is being laid out, until user interaction.
+                    if *auto_fit && *last_canvas != Some(rect.size()) {
+                        *last_canvas = Some(rect.size());
+                        view.fit_pending = true;
                     }
-                    view.fit_pending = false;
-                }
+                    if view.fit_pending {
+                        if let Some((min, max)) = sch.bounds() {
+                            let bw = (max.x - min.x) as f32 + 160.0;
+                            let bh = (max.y - min.y) as f32 + 160.0;
+                            let z = (rect.width() / bw).min(rect.height() / bh);
+                            view.zoom = z.clamp(0.32, 3.0);
+                            view.center = Vec2::new(
+                                (min.x + max.x) as f32 / 2.0,
+                                (min.y + max.y) as f32 / 2.0,
+                            );
+                        } else {
+                            view.zoom = 1.4;
+                            view.center = Vec2::ZERO;
+                        }
+                        view.fit_pending = false;
+                    }
 
-                let mut xf = Xf {
-                    origin: rect.center(),
-                    center: view.center,
-                    zoom: view.zoom,
-                };
-
-                // Pointer interaction (zoom at pointer, pan, hover, select).
-                let pointer = response.hover_pos().or(response.interact_pointer_pos());
-                if response.hovered() {
-                    let scroll = ui.input(|i| i.smooth_scroll_delta.y);
-                    let zoom_delta = ui.input(|i| i.zoom_delta());
-                    let factor = if zoom_delta != 1.0 {
-                        zoom_delta
-                    } else if scroll != 0.0 {
-                        (scroll * 0.0016).exp()
-                    } else {
-                        1.0
+                    let mut xf = Xf {
+                        origin: rect.center(),
+                        center: view.center,
+                        zoom: view.zoom,
                     };
-                    if factor != 1.0 {
-                        auto_fit = false;
-                        let p = pointer.unwrap_or(rect.center());
-                        let before = xf.world(p);
-                        view.zoom = (view.zoom * factor).clamp(0.15, 10.0);
-                        xf.zoom = view.zoom;
-                        let after = xf.world(p);
-                        view.center += before - after;
+
+                    // Scroll / pinch zoom at pointer.
+                    let pointer = response.hover_pos().or(response.interact_pointer_pos());
+                    if response.hovered() {
+                        let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+                        let zoom_delta = ui.input(|i| i.zoom_delta());
+                        let factor = if zoom_delta != 1.0 {
+                            zoom_delta
+                        } else if scroll != 0.0 {
+                            (scroll * 0.0016).exp()
+                        } else {
+                            1.0
+                        };
+                        if factor != 1.0 {
+                            *auto_fit = false;
+                            let p = pointer.unwrap_or(rect.center());
+                            let before = xf.world(p);
+                            view.zoom = (view.zoom * factor).clamp(0.15, 10.0);
+                            xf.zoom = view.zoom;
+                            let after = xf.world(p);
+                            view.center += before - after;
+                            xf.center = view.center;
+                        }
+                    }
+
+                    // Start dragging a component (Select tool).
+                    if response.drag_started_by(egui::PointerButton::Primary)
+                        && *tool == Tool::Select
+                    {
+                        // Use the press origin (not the already-moved pointer) so
+                        // thin symbols are still grabbed reliably.
+                        let origin = ui
+                            .input(|i| i.pointer.press_origin())
+                            .or(pointer);
+                        if let Some(p) = origin {
+                            let w = xf.world(p);
+                            if let Some(id) = hit_component_at(sch, w) {
+                                if let Some(c) = sch.element(id) {
+                                    let _ = c;
+                                    *drag = Some(DragState {
+                                        id,
+                                        start_cursor: w,
+                                        applied: Point::new(0, 0),
+                                        pushed: false,
+                                    });
+                                }
+                            }
+                        }
+                    }
+
+                    if let Some(d) = drag.as_mut() {
+                        if let Some(p) = response.interact_pointer_pos().or(pointer) {
+                            let w = xf.world(p);
+                            let raw_dx = (w.x - d.start_cursor.x).round() as i32;
+                            let raw_dy = (w.y - d.start_cursor.y).round() as i32;
+                            let (sdx, sdy) = snap_delta(raw_dx, raw_dy);
+                            let ddx = sdx - d.applied.x;
+                            let ddy = sdy - d.applied.y;
+                            if (ddx != 0 || ddy != 0)
+                                && d.id < sch.components.len()
+                            {
+                                if !d.pushed {
+                                    undo_stack.push(sch.clone());
+                                    redo_stack.clear();
+                                    doc.modified = true;
+                                    d.pushed = true;
+                                }
+                                sch.translate_component(d.id, ddx, ddy);
+                                d.applied = Point::new(sdx, sdy);
+                                *auto_fit = false;
+                            }
+                        }
+                        if response.drag_stopped()
+                            || !response.dragged_by(egui::PointerButton::Primary)
+                        {
+                            if d.pushed {
+                                doc.nets = sch.nets();
+                                let name = sch
+                                    .element(d.id)
+                                    .map(|c| c.ref_id.clone())
+                                    .unwrap_or_default();
+                                status_override = Some(format!("Moved {name}"));
+                            }
+                            *drag = None;
+                        }
+                    }
+
+                    // Panning: middle mouse, or primary drag on empty canvas in Select mode.
+                    if response.dragged_by(egui::PointerButton::Middle)
+                        || (response.dragged_by(egui::PointerButton::Primary)
+                            && drag.is_none()
+                            && *tool == Tool::Select)
+                    {
+                        *auto_fit = false;
+                        let d = response.drag_delta();
+                        view.center -= d / view.zoom;
                         xf.center = view.center;
                     }
-                }
-                if response.dragged_by(egui::PointerButton::Primary)
-                    || response.dragged_by(egui::PointerButton::Middle)
-                {
-                    auto_fit = false;
-                    let d = response.drag_delta();
-                    view.center -= d / view.zoom;
-                    xf.center = view.center;
-                }
-                if let Some(p) = pointer {
-                    cursor_world = Some(xf.world(p));
-                } else {
-                    cursor_world = None;
-                }
 
-                // Grid.
-                if self.show_grid {
-                    draw_grid(&painter, rect, &xf);
-                }
+                    // Pointer world position for the status bar.
+                    *cursor_world = pointer.map(|p| xf.world(p));
 
-                // Hit testing.
-                let mut hovered_comp: Option<usize> = None;
-                let mut hovered_wire: Option<usize> = None;
-                if let Some(p) = pointer {
-                    let w = xf.world(p);
-                    let mut best_area = f32::MAX;
-                    for c in &sch.components {
-                        if symbols::hit_component(sch, c, w, 2.5) {
-                            let (min, max) = symbols::component_bounds(sch, c);
-                            let area = (max.x - min.x) * (max.y - min.y)
-                                + if c.is_node_marker() || c.is_connector() { -5000.0 } else { 0.0 };
-                            if area < best_area {
-                                best_area = area;
-                                hovered_comp = Some(c.id);
+                    // Hit testing.
+                    let mut hovered_comp: Option<usize> = None;
+                    let mut hovered_wire: Option<usize> = None;
+                    let mut hovered_pin: Option<(Endpoint, Vec2)> = None;
+                    let mut pointer_world: Option<Vec2> = None;
+                    if let Some(p) = pointer {
+                        let w = xf.world(p);
+                        pointer_world = Some(w);
+                        hovered_comp = hit_component_at(sch, w);
+                        if hovered_comp.is_none() {
+                            hovered_wire = hit_wire_at(sch, w, 6.0 / xf.zoom);
+                        }
+                        if *tool == Tool::Wire {
+                            hovered_pin = hit_pin_at(sch, w, 10.0 / xf.zoom);
+                        }
+                    }
+
+                    // Clicks: selection, placement and wiring.
+                    if response.clicked_by(egui::PointerButton::Secondary) {
+                        if *tool != Tool::Select {
+                            *tool = Tool::Select;
+                            *wire_start = None;
+                        }
+                    }
+                    if response.clicked_by(egui::PointerButton::Primary) {
+                        match *tool {
+                            Tool::Select => {
+                                if let Some(id) = hovered_comp {
+                                    *selection = Some(Selection::Component(id));
+                                } else if let Some(i) = hovered_wire {
+                                    *selection = Some(Selection::Wire(i));
+                                } else {
+                                    *selection = None;
+                                }
+                            }
+                            Tool::Place(item) => {
+                                if let Some(p) = response.interact_pointer_pos() {
+                                    let w = xf.world(p);
+                                    let pos = snap_point(Point::new(
+                                        w.x.round() as i32,
+                                        w.y.round() as i32,
+                                    ));
+                                    undo_stack.push(sch.clone());
+                                    redo_stack.clear();
+                                    doc.modified = true;
+                                    let new_id = match item {
+                                        PaletteItem::Builtin(pn) => {
+                                            sch.add_builtin(pn, pos, *place_rotation)
+                                        }
+                                        PaletteItem::Instrument(pn) => sch.add_instrument(pn, pos),
+                                    };
+                                    doc.nets = sch.nets();
+                                    *selection = Some(Selection::Component(new_id));
+                                    let name = sch
+                                        .element(new_id)
+                                        .map(|c| c.ref_id.clone())
+                                        .unwrap_or_default();
+                                    status_override = Some(format!(
+                                        "Placed {} {} at ({}, {})",
+                                        palette_item_label(item),
+                                        name,
+                                        pos.x,
+                                        pos.y
+                                    ));
+                                }
+                            }
+                            Tool::Wire => {
+                                if let Some((ep, _)) = hovered_pin {
+                                    match *wire_start {
+                                        None => {
+                                            *wire_start = Some(ep);
+                                        }
+                                        Some(start) if start == ep => {
+                                            *wire_start = None;
+                                        }
+                                        Some(start) => {
+                                            undo_stack.push(sch.clone());
+                                            redo_stack.clear();
+                                            doc.modified = true;
+                                            let wi = sch.add_wire(start, ep);
+                                            doc.nets = sch.nets();
+                                            *selection = Some(Selection::Wire(wi));
+                                            *wire_start = None;
+                                            status_override = Some("Wire added".to_string());
+                                        }
+                                    }
+                                } else if wire_start.is_some() {
+                                    *wire_start = None;
+                                }
                             }
                         }
                     }
-                    if hovered_comp.is_none() {
-                        let tol = 6.0 / xf.zoom;
-                        for (i, wire) in sch.wires.iter().enumerate() {
-                            let pts = sch.wire_points(wire);
-                            if polyline_hit(&pts, w, tol) {
-                                hovered_wire = Some(i);
-                                break;
-                            }
+
+                    // ---- drawing ----
+                    if *show_grid {
+                        draw_grid(&painter, rect, &xf);
+                    }
+                    let clip = rect.expand(80.0);
+                    let pctx = PainterCtx {
+                        p: &painter,
+                        xf,
+                        zoom: xf.zoom,
+                    };
+
+                    // Wires.
+                    for (i, wire) in sch.wires.iter().enumerate() {
+                        let pts = sch.wire_points_with(wire, |el, pin| sch.pin_position(el, pin));
+                        if pts.len() < 2 {
+                            continue;
                         }
-                    }
-                }
-
-                if response.clicked() {
-                    if let Some(p) = response.interact_pointer_pos() {
-                        let _ = p;
-                        if let Some(id) = hovered_comp {
-                            selection = Some(Selection::Component(id));
-                        } else if let Some(i) = hovered_wire {
-                            selection = Some(Selection::Wire(i));
-                        } else {
-                            selection = None;
+                        let screen: Vec<Pos2> = pts.iter().map(|p| xf.p(*p)).collect();
+                        if !screen_bbox_hits(&screen, clip) {
+                            continue;
                         }
-                    }
-                }
-
-                // Culling helper in screen space.
-                let clip = rect.expand(80.0);
-                let pctx = PainterCtx {
-                    p: &painter,
-                    xf,
-                    zoom: xf.zoom,
-                };
-
-                // Wires.
-                for (i, wire) in sch.wires.iter().enumerate() {
-                    let pts = sch.wire_points_with(wire, |el, pin| {
-                        // builtin pins plus derived pins
-                        sch.pin_position(el, pin)
-                    });
-                    if pts.len() < 2 {
-                        continue;
-                    }
-                    let screen: Vec<Pos2> = pts.iter().map(|p| xf.p(*p)).collect();
-                    if !screen_bbox_hits(&screen, clip) {
-                        continue;
-                    }
-                    let selected = selection == Some(Selection::Wire(i));
-                    let hovered = hovered_wire == Some(i);
-                    let base = symbols::wire_color(wire.color);
-                    let w_base = (xf.zoom * 1.45).clamp(1.4, 3.4);
-                    if selected || hovered {
-                        let glow = if selected { symbols::SELECT } else { symbols::HOVER };
+                        let selected = *selection == Some(Selection::Wire(i));
+                        let hovered = hovered_wire == Some(i);
+                        let base = symbols::wire_color(wire.color);
+                        let w_base = (xf.zoom * 1.45).clamp(1.4, 3.4);
+                        if selected || hovered {
+                            let glow = if selected { symbols::SELECT } else { symbols::HOVER };
+                            painter.add(Shape::line(
+                                screen.clone(),
+                                Stroke::new(
+                                    w_base + 4.0,
+                                    Color32::from_rgba_unmultiplied(
+                                        glow.r(),
+                                        glow.g(),
+                                        glow.b(),
+                                        70,
+                                    ),
+                                ),
+                            ));
+                        }
                         painter.add(Shape::line(
                             screen.clone(),
-                            Stroke::new(w_base + 4.0, Color32::from_rgba_unmultiplied(glow.r(), glow.g(), glow.b(), 70)),
+                            Stroke::new(w_base, if selected { symbols::SELECT } else { base }),
                         ));
                     }
-                    painter.add(Shape::line(
-                        screen.clone(),
-                        Stroke::new(
-                            w_base,
-                            if selected { symbols::SELECT } else { base },
-                        ),
-                    ));
-                    // junction dot if two wire ends meet mid-way? (handled by NODE markers)
-                }
 
-                // Components (normal pass).
-                for c in &sch.components {
-                    if c.is_node_marker() {
-                        continue;
-                    }
-                    let (min, max) = symbols::component_bounds(sch, c);
-                    let r = Rect::from_min_max(xf.w(min - Vec2::splat(30.0)), xf.w(max + Vec2::splat(30.0)));
-                    if !clip.intersects(r) {
-                        continue;
-                    }
-                    let selected = selection == Some(Selection::Component(c.id));
-                    let hovered = hovered_comp == Some(c.id);
-                    symbols::draw_component(&pctx, sch, c, selected, hovered);
-                }
-                // Node markers on top.
-                for c in &sch.components {
-                    if !c.is_node_marker() {
-                        continue;
-                    }
-                    let selected = selection == Some(Selection::Component(c.id));
-                    let hovered = hovered_comp == Some(c.id);
-                    symbols::draw_component(&pctx, sch, c, selected, hovered);
-                }
-
-                // Hover / selection details card overlay.
-                if let Some(id) = selection_component(selection) {
-                    if let Some(c) = sch.element(id) {
+                    // Components (normal pass).
+                    for c in &sch.components {
+                        if c.is_node_marker() {
+                            continue;
+                        }
                         let (min, max) = symbols::component_bounds(sch, c);
-                        let _ = (min, max);
+                        let r = Rect::from_min_max(
+                            xf.w(min - Vec2::splat(30.0)),
+                            xf.w(max + Vec2::splat(30.0)),
+                        );
+                        if !clip.intersects(r) {
+                            continue;
+                        }
+                        let selected = *selection == Some(Selection::Component(c.id));
+                        let hovered = hovered_comp == Some(c.id) && *tool == Tool::Select;
+                        symbols::draw_component(&pctx, sch, c, selected, hovered);
                     }
-                }
-                if let Some(id) = hovered_comp {
-                    if let Some(c) = sch.element(id) {
-                        status_override = Some(format!(
-                            "{} · {} · {}",
-                            if c.ref_id.is_empty() { format!("#{}", c.id) } else { c.ref_id.clone() },
-                            c.type_name(),
-                            c.value_label().unwrap_or_default()
-                        ));
+                    // Node markers on top.
+                    for c in &sch.components {
+                        if !c.is_node_marker() {
+                            continue;
+                        }
+                        let selected = *selection == Some(Selection::Component(c.id));
+                        let hovered = hovered_comp == Some(c.id) && *tool == Tool::Select;
+                        symbols::draw_component(&pctx, sch, c, selected, hovered);
                     }
-                }
-            });
 
-        self.view = view;
-        self.selection = selection;
-        self.cursor_world = cursor_world;
-        self.auto_fit = auto_fit;
-        self.last_canvas = last_canvas;
-        if let Some(s) = status_override {
-            self.status = s;
-        } else if self.error.is_none() {
-            if let Some(doc) = &self.doc {
-                self.status = format!(
-                    "{} · {} components · {} wires · {} nets — scroll to zoom, drag to pan, click to select",
-                    doc.path
-                        .file_name()
-                        .map(|s| s.to_string_lossy().to_string())
-                        .unwrap_or_default(),
-                    doc.schematic.components.len(),
-                    doc.schematic.wires.len(),
-                    doc.nets.len()
-                );
+                    // Ghost preview for placement.
+                    if let Tool::Place(item) = *tool {
+                        if let Some(w) = pointer_world {
+                            let pos = snap_point(Point::new(w.x.round() as i32, w.y.round() as i32));
+                            let ghost = make_ghost(sch, item, pos, *place_rotation);
+                            let mut tmp = Schematic::default();
+                            tmp.components.push(ghost);
+                            let c = &tmp.components[0];
+                            symbols::draw_component(&pctx, &tmp, c, false, true);
+                        }
+                    }
+
+                    // Pin highlight + wire preview.
+                    if let Some((_, pw)) = hovered_pin {
+                        let sp = xf.w(pw);
+                        painter.circle_stroke(
+                            sp,
+                            7.5,
+                            Stroke::new(2.2_f32, symbols::HOVER),
+                        );
+                        painter.circle_filled(sp, 3.0, symbols::HOVER);
+                    }
+                    if let Some(start_ep) = *wire_start {
+                        if let Some(p0) = sch.pin_position(start_ep.element, start_ep.pin) {
+                            let s = xf.p(p0);
+                            let e = match (hovered_pin, pointer) {
+                                (Some((_, pw)), _) => xf.w(pw),
+                                (None, Some(p)) => p,
+                                _ => s,
+                            };
+                            let stroke =
+                                Stroke::new((xf.zoom * 1.5).clamp(1.5, 3.0), ACCENT);
+                            // orthogonal preview: horizontal then vertical
+                            let corner = Pos2::new(e.x, s.y);
+                            painter.line_segment([s, corner], stroke);
+                            painter.line_segment([corner, e], stroke);
+                            painter.circle_filled(s, 4.5, ACCENT);
+                            painter.circle_stroke(e, 5.0, Stroke::new(1.8_f32, ACCENT));
+                        }
+                    }
+
+                    // Hovered component summary for the status bar.
+                    if status_override.is_none() {
+                        if let Some(id) = hovered_comp {
+                            if let Some(c) = sch.element(id) {
+                                status_override = Some(format!(
+                                    "{} · {} · {}",
+                                    if c.ref_id.is_empty() {
+                                        format!("#{}", c.id)
+                                    } else {
+                                        c.ref_id.clone()
+                                    },
+                                    c.type_name(),
+                                    c.value_label().unwrap_or_default()
+                                ));
+                            }
+                        }
+                    }
+                });
+
+            if let Some(s) = status_override {
+                *status = s;
             }
         }
 
         if do_open || open_request {
             self.open_picker();
+        }
+        if do_save {
+            self.save_quick();
+        }
+        if do_export {
+            self.export_quick_dialog();
         }
         if do_fit {
             self.view.fit_pending = true;
@@ -1104,16 +1890,24 @@ impl eframe::App for App {
             self.left_open = !self.left_open;
         }
 
+        // Update default status text (tool hints / file summary) unless a hover
+        // or action message was set during the canvas pass.
+        self.refresh_status();
+
         // ── file picker window ──
         if self.picker.open {
             if let Some(p) = self.show_picker(ctx) {
+                self.picker.open = false;
                 pending_open = Some(p);
             }
         }
 
+        // ── save dialog ──
+        self.show_save_dialog(ctx);
+
         // ── error window ──
         if let Some(err) = self.error.clone() {
-            egui::Window::new("Could not open file")
+            egui::Window::new("Notice")
                 .collapsible(false)
                 .resizable(false)
                 .anchor(Align2::CENTER_TOP, [0.0, 84.0])
@@ -1127,50 +1921,33 @@ impl eframe::App for App {
         }
 
         if let Some(p) = pending_open {
-            self.picker.open = false;
             self.load_path(&p);
         }
     }
 }
 
 impl App {
-    fn selection_context(&self) -> Option<String> {
-        let doc = self.doc.as_ref()?;
-        match self.selection? {
-            Selection::Component(id) => {
-                let c = doc.schematic.element(id)?;
-                Some(format!(
-                    "Selected: {} ({})",
-                    if c.ref_id.is_empty() {
-                        format!("#{}", c.id)
-                    } else {
-                        c.ref_id.clone()
-                    },
-                    c.type_name()
-                ))
-            }
-            Selection::Wire(i) => {
-                let w = doc.schematic.wires.get(i)?;
-                let names: Vec<String> = [w.from, w.to]
-                    .iter()
-                    .map(|ep| {
-                        let r = doc
-                            .schematic
-                            .element(ep.element)
-                            .map(|c| c.ref_id.clone())
-                            .unwrap_or_default();
-                        format!("{r}[{}].{}", ep.element, ep.pin)
-                    })
-                    .collect();
-                Some(format!("Selected wire: {} → {}", names[0], names[1]))
-            }
+    fn refresh_status(&mut self) {
+        if self.doc.is_none() {
+            return;
+        }
+        // Action/hover messages set during the canvas pass survive here only if
+        // they are not the generic summary (we keep them simple: tool hints win
+        // when a non-Select tool is active).
+        if self.tool != Tool::Select {
+            self.status = tool_hint(self.tool);
+        } else if self.status.starts_with("Placing ")
+            || self.status.starts_with("Wire:")
+            || self.status == "Drop an .ewb / .ecsch file here or press Open"
+        {
+            self.status = tool_hint(Tool::Select);
         }
     }
 
     fn show_picker(&mut self, ctx: &egui::Context) -> Option<PathBuf> {
         let mut chosen: Option<PathBuf> = None;
         let mut close = false;
-        egui::Window::new("Open Electronics Workbench circuit")
+        egui::Window::new("Open schematic")
             .collapsible(false)
             .resizable(true)
             .default_size([680.0, 480.0])
@@ -1214,18 +1991,24 @@ impl App {
                     .max_height(340.0)
                     .show(ui, |ui| {
                         if self.picker.entries.is_empty() {
-                            ui.label(RichText::new("No folders or .ewb files here").color(MUTED));
+                            ui.label(RichText::new("No folders or .ewb/.ecsch files here").color(MUTED));
                         }
                         for (i, e) in self.picker.entries.iter().enumerate() {
                             let (tag, color) = if e.is_dir {
                                 ("DIR", AMBER)
+                            } else if e
+                                .name
+                                .to_ascii_lowercase()
+                                .ends_with(".ecsch")
+                            {
+                                ("EC ", ACCENT)
                             } else {
                                 ("EWB", ACCENT)
                             };
                             let label = if e.is_dir {
                                 e.name.clone()
                             } else {
-                                format!("{}   ({} )", e.name, fmt_bytes(e.size as usize))
+                                format!("{}   ({})", e.name, fmt_bytes(e.size as usize))
                             };
                             let resp = ui
                                 .push_id(i, |ui| {
@@ -1267,7 +2050,7 @@ impl App {
                         close = true;
                     }
                     ui.label(
-                        RichText::new("Tip: you can also drag & drop an .ewb file onto the window.")
+                        RichText::new("Tip: you can also drag & drop an .ewb / .ecsch file onto the window.")
                             .size(11.5)
                             .color(MUTED),
                     );
@@ -1277,6 +2060,165 @@ impl App {
             self.picker.open = false;
         }
         chosen
+    }
+
+    fn show_save_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut sd) = self.save_dialog.take() else { return };
+        let mut keep_open = true;
+        let mut save_clicked = false;
+        egui::Window::new("Save schematic")
+            .collapsible(false)
+            .resizable(true)
+            .default_size([640.0, 440.0])
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Format:").color(MUTED));
+                    let old_format = sd.format;
+                    ui.radio_value(&mut sd.format, SaveFormat::Ecsch, "ElectricCraft (.ecsch)");
+                    ui.radio_value(&mut sd.format, SaveFormat::Ewb, "Electronics Workbench 5 (.ewb)");
+                    if sd.format != old_format {
+                        let new_ext = match sd.format {
+                            SaveFormat::Ecsch => "ecsch",
+                            SaveFormat::Ewb => "ewb",
+                        };
+                        let current = sd.filename.trim().to_string();
+                        let stem = match current.rsplit_once('.') {
+                            Some((s, ext))
+                                if ext.eq_ignore_ascii_case("ewb")
+                                    || ext.eq_ignore_ascii_case("ecsch") =>
+                            {
+                                s.to_string()
+                            }
+                            _ => current,
+                        };
+                        let stem = if stem.is_empty() { "schematic".to_string() } else { stem };
+                        sd.filename = format!("{stem}.{new_ext}");
+                    }
+                });
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Up").clicked() {
+                        if let Some(parent) = sd.dir.parent() {
+                            sd.dir = parent.to_path_buf();
+                            sd.path_edit = sd.dir.display().to_string();
+                            let (entries, err) = list_entries(&sd.dir);
+                            sd.entries = entries;
+                            sd.error = err;
+                        }
+                    }
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(&mut sd.path_edit)
+                            .desired_width(430.0)
+                            .font(TextStyle::Monospace),
+                    );
+                    let go = ui.button("Go").clicked()
+                        || (resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+                    if go {
+                        let p = PathBuf::from(sd.path_edit.trim());
+                        if p.is_dir() {
+                            sd.dir = p;
+                            sd.path_edit = sd.dir.display().to_string();
+                            let (entries, err) = list_entries(&sd.dir);
+                            sd.entries = entries;
+                            sd.error = err;
+                        } else {
+                            sd.error = Some(format!("No such directory: {}", p.display()));
+                        }
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("File:").color(MUTED));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut sd.filename)
+                            .desired_width(360.0)
+                            .font(TextStyle::Monospace),
+                    );
+                });
+                if let Some(err) = &sd.error {
+                    ui.label(RichText::new(err).color(ERR_RED).size(12.0));
+                }
+                ui.separator();
+                let mut nav: Option<PathBuf> = None;
+                ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .max_height(230.0)
+                    .show(ui, |ui| {
+                        for (i, e) in sd.entries.iter().enumerate() {
+                            if !e.is_dir {
+                                continue;
+                            }
+                            let resp = ui
+                                .push_id(i, |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new("DIR")
+                                                .monospace()
+                                                .size(10.5)
+                                                .color(AMBER)
+                                                .strong(),
+                                        );
+                                        ui.add(
+                                            egui::Button::new(
+                                                RichText::new(&e.name).size(13.0).color(TEXT),
+                                            )
+                                            .fill(Color32::TRANSPARENT)
+                                            .stroke(Stroke::NONE)
+                                            .corner_radius(4),
+                                        )
+                                    })
+                                    .inner
+                                })
+                                .inner;
+                            if resp.clicked() {
+                                nav = Some(e.path.clone());
+                            }
+                        }
+                    });
+                if let Some(dir) = nav {
+                    sd.dir = dir;
+                    sd.path_edit = sd.dir.display().to_string();
+                    let (entries, err) = list_entries(&sd.dir);
+                    sd.entries = entries;
+                    sd.error = err;
+                }
+                ui.separator();
+                ui.horizontal(|ui| {
+                    let label = match sd.format {
+                        SaveFormat::Ecsch => "Save project",
+                        SaveFormat::Ewb => "Export .ewb",
+                    };
+                    if ui
+                        .add(
+                            egui::Button::new(RichText::new(format!("  {label}  ")).color(Color32::from_rgb(8, 22, 36)))
+                                .fill(ACCENT)
+                                .stroke(Stroke::NONE)
+                                .corner_radius(6),
+                        )
+                        .clicked()
+                    {
+                        save_clicked = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        keep_open = false;
+                    }
+                });
+            });
+        if save_clicked {
+            match self.perform_save(&sd) {
+                Ok(path) => {
+                    self.status = format!("Saved {}", path.display());
+                    self.error = None;
+                    keep_open = false;
+                }
+                Err(e) => {
+                    sd.error = Some(e);
+                }
+            }
+        }
+        if keep_open {
+            self.save_dialog = Some(sd);
+        }
     }
 }
 
@@ -1314,19 +2256,19 @@ fn draw_empty_state(
             .color(Color32::from_rgb(15, 42, 74)),
     );
     child.label(
-        RichText::new("Open an Electronics Workbench 5.x schematic")
+        RichText::new("Open or create an Electronics Workbench schematic")
             .size(14.5)
             .color(Color32::from_rgb(80, 96, 118)),
     );
     child.add_space(6.0);
     child.label(
-        RichText::new("Drop an .ewb file here, click Open, or press O")
+        RichText::new("Drop an .ewb / .ecsch file here, click Open, or press O")
             .size(12.5)
             .color(Color32::from_rgb(120, 134, 154)),
     );
     child.add_space(12.0);
     let btn = child.add(
-        egui::Button::new(RichText::new("  Open .ewb file…  ").size(15.0).color(Color32::from_rgb(8, 22, 36)))
+        egui::Button::new(RichText::new("  Open file…  ").size(15.0).color(Color32::from_rgb(8, 22, 36)))
             .fill(ACCENT)
             .stroke(Stroke::NONE)
             .corner_radius(8),
@@ -1345,9 +2287,14 @@ fn draw_empty_state(
         for (label, path) in samples {
             let resp = child.add(
                 egui::Button::new(
-                    RichText::new(format!("{label}   ·   {}", path.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default()))
-                        .size(12.5)
-                        .color(Color32::from_rgb(24, 64, 110)),
+                    RichText::new(format!(
+                        "{label}   ·   {}",
+                        path.file_name()
+                            .map(|s| s.to_string_lossy().to_string())
+                            .unwrap_or_default()
+                    ))
+                    .size(12.5)
+                    .color(Color32::from_rgb(24, 64, 110)),
                 )
                 .fill(Color32::from_rgb(238, 245, 253))
                 .stroke(Stroke::new(1.0_f32, Color32::from_rgb(206, 224, 244)))
@@ -1369,10 +2316,10 @@ fn draw_grid(painter: &egui::Painter, rect: Rect, xf: &Xf) {
     let minor = 10.0f32;
     let major = 50.0f32;
     if minor * xf.zoom >= 6.5 {
-        draw_grid_lines(painter, rect, xf, x0, x1, y0, y1, minor, GRID_MINOR, 1.0, false);
+        draw_grid_lines(painter, rect, xf, x0, x1, y0, y1, minor, GRID_MINOR, 1.0);
     }
     if major * xf.zoom >= 6.0 {
-        draw_grid_lines(painter, rect, xf, x0, x1, y0, y1, major, GRID_MAJOR, 1.0, true);
+        draw_grid_lines(painter, rect, xf, x0, x1, y0, y1, major, GRID_MAJOR, 1.0);
     }
 }
 
@@ -1388,9 +2335,7 @@ fn draw_grid_lines(
     step: f32,
     color: Color32,
     width: f32,
-    vertical_only_major: bool,
 ) {
-    let _ = vertical_only_major;
     let stroke = Stroke::new(width, color);
     let start_x = (x0 / step).floor() * step;
     let mut x = start_x;
@@ -1418,7 +2363,7 @@ fn draw_grid_lines(
     }
 }
 
-fn polyline_hit(pts: &[ec_core::Point], w: Vec2, tol: f32) -> bool {
+fn polyline_hit(pts: &[Point], w: Vec2, tol: f32) -> bool {
     if pts.len() < 2 {
         return false;
     }
@@ -1458,7 +2403,10 @@ fn badge(ui: &mut Ui, text: &str, color: Color32) {
     let fill = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 26);
     Frame::default()
         .fill(fill)
-        .stroke(Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 110)))
+        .stroke(Stroke::new(
+            1.0_f32,
+            Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 110),
+        ))
         .inner_margin(Margin::symmetric(6, 2))
         .corner_radius(10)
         .show(ui, |ui| {
@@ -1468,25 +2416,29 @@ fn badge(ui: &mut Ui, text: &str, color: Color32) {
 
 fn palette_chip(
     ui: &mut Ui,
-    hover: &mut Option<String>,
     label: &str,
     color: Color32,
     hint: &str,
-) {
+    active: bool,
+) -> egui::Response {
+    let fill = if active { ACCENT_DIM } else { PANEL };
+    let stroke = Stroke::new(1.0_f32, if active { ACCENT } else { BORDER });
     let resp = ui
         .add(
-            egui::Button::new(RichText::new(label).size(12.0).color(TEXT))
-                .fill(PANEL)
-                .stroke(Stroke::new(1.0_f32, BORDER))
-                .corner_radius(6),
+            egui::Button::new(
+                RichText::new(format!("   {label}"))
+                    .size(12.0)
+                    .color(if active { TEXT } else { TEXT }),
+            )
+            .fill(fill)
+            .stroke(stroke)
+            .corner_radius(6),
         )
         .on_hover_text(hint);
-    // colored marker at the left edge of the chip
     let r = resp.rect;
-    ui.painter().circle_filled(Pos2::new(r.left() + 8.0, r.center().y), 2.6, color);
-    if resp.hovered() {
-        *hover = Some(label.to_string());
-    }
+    ui.painter()
+        .circle_filled(Pos2::new(r.left() + 12.0, r.center().y), 2.6, color);
+    resp
 }
 
 fn group_hint(g: catalog::PartGroup) -> &'static str {
@@ -1511,13 +2463,6 @@ fn short_type_name(c: &ec_core::Component) -> String {
     }
 }
 
-fn selection_component(s: Option<Selection>) -> Option<usize> {
-    match s {
-        Some(Selection::Component(id)) => Some(id),
-        _ => None,
-    }
-}
-
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().collect();
     let initial = args
@@ -1538,4 +2483,308 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |cc| Ok(Box::new(App::new(cc, initial)))),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::Event;
+
+    fn test_ctx() -> egui::Context {
+        let ctx = egui::Context::default();
+        install_style(&ctx);
+        ctx
+    }
+
+    fn sample_file() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../EWB512/CIRCUITS/555-1.ewb")
+    }
+
+    fn frame(ctx: &egui::Context, app: &mut App, events: Vec<Event>, modifiers: egui::Modifiers) {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0))),
+            events,
+            modifiers,
+            focused: true,
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |c| app.draw_app(c));
+    }
+
+    fn frame_plain(ctx: &egui::Context, app: &mut App) {
+        frame(ctx, app, vec![], egui::Modifiers::NONE);
+    }
+
+    fn pointer_btn(pos: Pos2, pressed: bool) -> Event {
+        Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    fn key_ev(key: egui::Key, modifiers: egui::Modifiers) -> Event {
+        Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    fn click(ctx: &egui::Context, app: &mut App, pos: Pos2) {
+        frame(ctx, app, vec![Event::PointerMoved(pos)], egui::Modifiers::NONE);
+        frame(ctx, app, vec![pointer_btn(pos, true)], egui::Modifiers::NONE);
+        frame(ctx, app, vec![pointer_btn(pos, false)], egui::Modifiers::NONE);
+        // Let the click settle and layout recompute.
+        frame_plain(ctx, app);
+    }
+
+    fn xf_of(app: &App) -> Xf {
+        let rect = app.canvas_rect.expect("canvas rect captured");
+        Xf {
+            origin: rect.center(),
+            center: app.view.center,
+            zoom: app.view.zoom,
+        }
+    }
+
+    fn loaded_app(ctx: &egui::Context) -> App {
+        let mut app = App::fresh(None);
+        let path = sample_file();
+        if !path.is_file() {
+            eprintln!("skipping UI test: sample {} missing", path.display());
+        }
+        app.load_path(&path);
+        for _ in 0..3 {
+            frame_plain(ctx, &mut app);
+        }
+        app
+    }
+
+    #[test]
+    fn ui_place_component_and_undo_redo() {
+        let path = sample_file();
+        if !path.is_file() {
+            return;
+        }
+        let ctx = test_ctx();
+        let mut app = loaded_app(&ctx);
+        let n0 = app.doc.as_ref().unwrap().schematic.components.len();
+        assert_eq!(n0, 21);
+        assert!(app.canvas_rect.is_some());
+
+        app.tool = Tool::Place(PaletteItem::Builtin(1));
+        app.place_rotation = 0;
+        let rect = app.canvas_rect.unwrap();
+        let pos = rect.center() + Vec2::new(160.0, -140.0);
+        let xf = xf_of(&app);
+        let w = xf.world(pos);
+        let expected = snap_point(Point::new(w.x.round() as i32, w.y.round() as i32));
+        click(&ctx, &mut app, pos);
+
+        {
+            let doc = app.doc.as_ref().unwrap();
+            assert_eq!(doc.schematic.components.len(), n0 + 1);
+            let c = doc.schematic.components.last().unwrap();
+            assert_eq!(c.ref_id, "R3");
+            assert_eq!(c.position, expected);
+            assert!(matches!(c.kind, ElementKind::Builtin(1)));
+            assert!(doc.modified);
+            assert_eq!(app.undo_stack.len(), 1);
+            assert_eq!(app.selection, Some(Selection::Component(n0)));
+        }
+
+        // Ctrl+Z undoes the placement.
+        let mut ctrl = egui::Modifiers::NONE;
+        ctrl.ctrl = true;
+        ctrl.command = true;
+        frame(&ctx, &mut app, vec![key_ev(egui::Key::Z, ctrl)], ctrl);
+        frame_plain(&ctx, &mut app);
+        {
+            let doc = app.doc.as_ref().unwrap();
+            assert_eq!(doc.schematic.components.len(), n0);
+            assert_eq!(app.undo_stack.len(), 0);
+            assert_eq!(app.redo_stack.len(), 1);
+        }
+        // Ctrl+Y redoes it.
+        frame(&ctx, &mut app, vec![key_ev(egui::Key::Y, ctrl)], ctrl);
+        frame_plain(&ctx, &mut app);
+        assert_eq!(app.doc.as_ref().unwrap().schematic.components.len(), n0 + 1);
+        // And undo again for clean state.
+        frame(&ctx, &mut app, vec![key_ev(egui::Key::Z, ctrl)], ctrl);
+        frame_plain(&ctx, &mut app);
+        assert_eq!(app.doc.as_ref().unwrap().schematic.components.len(), n0);
+    }
+
+    #[test]
+    fn ui_wire_tool_connects_pins() {
+        let path = sample_file();
+        if !path.is_file() {
+            return;
+        }
+        let ctx = test_ctx();
+        let mut app = loaded_app(&ctx);
+        let n_wires = app.doc.as_ref().unwrap().schematic.wires.len();
+        assert_eq!(n_wires, 20);
+
+        // Pick two known pins on different elements: R1 pin0 and R2 pin0.
+        let (a, b) = {
+            let sch = &app.doc.as_ref().unwrap().schematic;
+            let (r1, r2) = (15usize, 16usize);
+            let pa = sch.pin_position(r1, 0).unwrap();
+            let pb = sch.pin_position(r2, 0).unwrap();
+            (pa, pb)
+        };
+        let xf = xf_of(&app);
+        let sa = xf.p(a);
+        let sb = xf.p(b);
+
+        // Arm Wire tool via the W shortcut.
+        frame(&ctx, &mut app, vec![key_ev(egui::Key::W, egui::Modifiers::NONE)], egui::Modifiers::NONE);
+        frame_plain(&ctx, &mut app);
+        assert_eq!(app.tool, Tool::Wire);
+
+        click(&ctx, &mut app, sa);
+        assert_eq!(app.wire_start, Some(Endpoint { element: 15, pin: 0 }));
+        click(&ctx, &mut app, sb);
+
+        let doc = app.doc.as_ref().unwrap();
+        assert_eq!(doc.schematic.wires.len(), n_wires + 1);
+        let w = doc.schematic.wires.last().unwrap();
+        assert_eq!(w.from, Endpoint { element: 15, pin: 0 });
+        assert_eq!(w.to, Endpoint { element: 16, pin: 0 });
+        assert!(w.segments.is_some());
+        assert!(doc.modified);
+        assert_eq!(app.wire_start, None);
+        assert!(doc.nets.len() <= 20);
+        assert!(doc
+            .nets
+            .iter()
+            .any(|n| n.pins.contains(&w.from) && n.pins.contains(&w.to)));
+    }
+
+    #[test]
+    fn ui_select_move_rotate_delete() {
+        let path = sample_file();
+        if !path.is_file() {
+            return;
+        }
+        let ctx = test_ctx();
+        let mut app = loaded_app(&ctx);
+
+        // Select R1 by clicking its body anchor.
+        let (r1_pos, r1_pin) = {
+            let sch = &app.doc.as_ref().unwrap().schematic;
+            (sch.components[15].position, sch.pin_position(15, 1).unwrap())
+        };
+        let xf = xf_of(&app);
+        let start = xf.p(r1_pin);
+        click(&ctx, &mut app, start);
+        assert_eq!(app.selection, Some(Selection::Component(15)));
+        let _ = r1_pos;
+
+        // Drag by a few screen pixels: converts to world grid steps.
+        let xf = xf_of(&app);
+        let zoom = xf.zoom;
+        let drag_px = Vec2::new(18.0, 12.0);
+        let end = start + drag_px;
+        frame(&ctx, &mut app, vec![Event::PointerMoved(start)], egui::Modifiers::NONE);
+        frame(&ctx, &mut app, vec![pointer_btn(start, true)], egui::Modifiers::NONE);
+        frame(
+            &ctx,
+            &mut app,
+            vec![Event::PointerMoved(start + drag_px * 0.5)],
+            egui::Modifiers::NONE,
+        );
+        frame(&ctx, &mut app, vec![Event::PointerMoved(end)], egui::Modifiers::NONE);
+        frame(&ctx, &mut app, vec![pointer_btn(end, false)], egui::Modifiers::NONE);
+        frame_plain(&ctx, &mut app);
+
+        let new_pos = app.doc.as_ref().unwrap().schematic.components[15].position;
+        let (sdx, sdy) = snap_delta(
+            (drag_px.x / zoom).round() as i32,
+            (drag_px.y / zoom).round() as i32,
+        );
+        assert_eq!(new_pos, r1_pos.offset(sdx, sdy), "component should move by snapped drag delta");
+        assert!(sdx != 0 || sdy != 0);
+
+        // Rotate with R: pins geometry changes.
+        let pins_before = app.doc.as_ref().unwrap().schematic.components[15].effective_pins();
+        let undo_before = app.undo_stack.len();
+        frame(&ctx, &mut app, vec![key_ev(egui::Key::R, egui::Modifiers::NONE)], egui::Modifiers::NONE);
+        frame_plain(&ctx, &mut app);
+        let pins_after = app.doc.as_ref().unwrap().schematic.components[15].effective_pins();
+        assert_ne!(pins_before, pins_after);
+        assert_eq!(app.undo_stack.len(), undo_before + 1);
+
+        // Delete with Del.
+        let n = app.doc.as_ref().unwrap().schematic.components.len();
+        frame(&ctx, &mut app, vec![key_ev(egui::Key::Delete, egui::Modifiers::NONE)], egui::Modifiers::NONE);
+        frame_plain(&ctx, &mut app);
+        assert_eq!(app.doc.as_ref().unwrap().schematic.components.len(), n - 1);
+        assert_eq!(app.selection, None);
+    }
+
+    #[test]
+    fn ui_save_ecsch_and_export_ewb_roundtrip() {
+        let path = sample_file();
+        if !path.is_file() {
+            return;
+        }
+        let ctx = test_ctx();
+        let mut app = loaded_app(&ctx);
+
+        // Make a change so that "modified" is set.
+        app.push_undo();
+        app.doc.as_mut().unwrap().schematic.add_builtin(1, Point::new(100, 100), 0);
+        app.mark_changed();
+        assert!(app.doc.as_ref().unwrap().modified);
+
+        let dir = std::env::temp_dir().join(format!("ec_app_save_test_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let entries = list_entries(&dir).0;
+
+        let mut sd = SaveDialog {
+            dir: dir.clone(),
+            entries,
+            path_edit: dir.display().to_string(),
+            filename: "my_circuit".to_string(),
+            format: SaveFormat::Ecsch,
+            error: None,
+        };
+        let ecsch_path = app.perform_save(&sd).unwrap();
+        assert_eq!(ecsch_path, dir.join("my_circuit.ecsch"));
+        assert!(ecsch_path.is_file());
+        assert!(!app.doc.as_ref().unwrap().modified);
+        assert_eq!(app.doc.as_ref().unwrap().encryption_type, None);
+        let ncomp = app.doc.as_ref().unwrap().schematic.components.len();
+        assert_eq!(ncomp, 22);
+
+        // Re-open the saved native project.
+        app.load_path(&ecsch_path);
+        assert_eq!(app.doc.as_ref().unwrap().schematic.components.len(), ncomp);
+        assert_eq!(app.doc.as_ref().unwrap().encryption_type, None);
+
+        // Export to .ewb and re-open it.
+        sd.format = SaveFormat::Ewb;
+        sd.filename = "my_circuit".to_string();
+        let ewb_path = app.perform_save(&sd).unwrap();
+        assert_eq!(ewb_path, dir.join("my_circuit.ewb"));
+        assert!(ewb_path.is_file());
+        let imp = import_file(&ewb_path).unwrap();
+        assert_eq!(imp.decoded.checksum_valid, Some(true));
+        assert_eq!(imp.schematic.components.len(), ncomp);
+        assert_eq!(imp.schematic.wires.len(), 20);
+        app.load_path(&ewb_path);
+        let doc = app.doc.as_ref().unwrap();
+        assert_eq!(doc.encryption_type, Some(2));
+        assert_eq!(doc.schematic.components.len(), ncomp);
+        // New resistor placed by the editor is present after export/import.
+        assert!(doc.schematic.components.iter().any(|c| c.ref_id == "R3"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

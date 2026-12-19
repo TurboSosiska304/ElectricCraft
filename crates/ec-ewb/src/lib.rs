@@ -1,6 +1,7 @@
 //! Electronics Workbench 5.x (`.ewb`) container codec, document parser and
 //! importer into [`ec_core::Schematic`].
 
+pub mod builder;
 pub mod container;
 pub mod convert;
 pub mod dcl;
@@ -61,4 +62,11 @@ pub fn import_file(path: &std::path::Path) -> Result<ImportedEwb, EwbError> {
 /// Encode a schematic back to `.ewb` (EncryptionType 2, literal DCL blocks).
 pub fn export_ewb(schematic_doc: &Document, header: &Header) -> Result<Vec<u8>, EwbError> {
     encode_document(&schematic_doc.to_bytes(), header, 2)
+}
+
+/// Build a fresh `Project_5_1` document from a schematic and encode it as
+/// `.ewb` (EncryptionType 2).
+pub fn export_schematic_ewb(schematic: &Schematic, header: &Header) -> Result<Vec<u8>, EwbError> {
+    let doc = builder::schematic_to_document(schematic);
+    encode_document(&doc.to_bytes(), header, 2)
 }

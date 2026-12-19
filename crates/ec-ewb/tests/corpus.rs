@@ -198,3 +198,124 @@ fn schematic_geometry_and_nets() {
         }
     }
 }
+
+#[test]
+fn builder_export_roundtrip() {
+    use ec_core::edit::{make_component, snap_point};
+    use ec_core::{ElementKind, Point, Schematic};
+    use ec_ewb::builder::schematic_to_document;
+    use ec_ewb::{export_schematic_ewb, Header};
+
+    // Build a small schematic from scratch: battery + resistor + LED + wires.
+    let mut sch = Schematic::default();
+    let v = sch.add_builtin(2, Point::new(100, 100), 0);
+    let r = sch.add_builtin(1, Point::new(200, 140), 0);
+    let led = sch.add_builtin(17, Point::new(320, 140), 0);
+    let gnd = sch.add_builtin(8, Point::new(100, 260), 0);
+    assert_eq!(sch.components[v].ref_id, "V1");
+    assert_eq!(sch.components[r].ref_id, "R1");
+    assert!(sch.components[led].ref_id.starts_with('D'));
+    assert_eq!(sch.components[gnd].ref_id, "0");
+    assert_eq!(sch.components[r].value_label().as_deref(), Some("1 kΩ"));
+
+    let pv = sch.component_pins(v);
+    let pr = sch.component_pins(r);
+    let pl = sch.component_pins(led);
+    let pg = sch.component_pins(gnd);
+    assert_eq!(pv.len(), 2);
+    assert_eq!(pr.len(), 2);
+    assert!(pg.len() == 1);
+
+    let w1 = sch.add_wire(
+        ec_core::Endpoint { element: v, pin: pv[0].0 },
+        ec_core::Endpoint { element: gnd, pin: pg[0].0 },
+    );
+    let w2 = sch.add_wire(
+        ec_core::Endpoint { element: v, pin: pv[1].0 },
+        ec_core::Endpoint { element: r, pin: pr[0].0 },
+    );
+    let w3 = sch.add_wire(
+        ec_core::Endpoint { element: r, pin: pr[1].0 },
+        ec_core::Endpoint { element: led, pin: pl[0].0 },
+    );
+    assert_eq!(sch.wires.len(), 3);
+    for i in [w1, w2, w3] {
+        let pts = sch.wire_points(&sch.wires[i]);
+        assert!(pts.len() >= 2, "wire {i} has no points");
+    }
+
+    // Move, rotate and delete operations.
+    let before = sch.components[r].clone();
+    sch.translate_component(r, 20, -10);
+    assert_eq!(sch.components[r].position, before.position.offset(20, -10));
+    assert_eq!(sch.nets().len() >= 2, true);
+    let pins_before = sch.components[r].effective_pins();
+    sch.rotate_component(r);
+    let pins_after = sch.components[r].effective_pins();
+    assert_ne!(pins_before, pins_after);
+    // Rotating 4 times restores the original pin offsets.
+    for _ in 0..3 {
+        sch.rotate_component(r);
+    }
+    assert_eq!(sch.components[r].effective_pins(), pins_before);
+
+    // Remove a component: attached wires disappear and indices are remapped.
+    let led_wire_count = sch
+        .wires
+        .iter()
+        .filter(|w| w.from.element == led || w.to.element == led)
+        .count();
+    assert_eq!(led_wire_count, 1);
+    let ncomp = sch.components.len();
+    let nwires = sch.wires.len();
+    sch.remove_component(led);
+    assert_eq!(sch.components.len(), ncomp - 1);
+    assert_eq!(sch.wires.len(), nwires - 1);
+    for (i, c) in sch.components.iter().enumerate() {
+        assert_eq!(c.id, i);
+    }
+    for w in &sch.wires {
+        assert!(w.from.element < sch.components.len());
+        assert!(w.to.element < sch.components.len());
+    }
+
+    // Document serialization roundtrip.
+    let doc = schematic_to_document(&sch);
+    let bytes = doc.to_bytes();
+    let parsed = ec_ewb::Document::parse(&bytes).unwrap();
+    assert_eq!(parsed.to_bytes(), bytes);
+
+    // Export to .ewb and re-import.
+    let header = Header::canonical("builder roundtrip", 2);
+    let ewb_bytes = export_schematic_ewb(&sch, &header).unwrap();
+    let imp = import_bytes(&ewb_bytes, "exported").unwrap();
+    assert_eq!(imp.decoded.header.description, "builder roundtrip");
+    assert_eq!(imp.decoded.checksum_valid, Some(true));
+    assert!(imp.document_roundtrip_exact);
+    assert_eq!(imp.schematic.components.len(), sch.components.len());
+    assert_eq!(imp.schematic.wires.len(), sch.wires.len());
+    for (a, b) in imp.schematic.components.iter().zip(sch.components.iter()) {
+        assert_eq!(a.ref_id, b.ref_id);
+        assert_eq!(a.position, b.position);
+        assert_eq!(a.rotation, b.rotation);
+        assert_eq!(a.kind, b.kind);
+        assert_eq!(a.values, b.values);
+        assert_eq!(a.model_units, b.model_units);
+        assert!(matches!(a.kind, ElementKind::Builtin(_)));
+    }
+    for (a, b) in imp.schematic.wires.iter().zip(sch.wires.iter()) {
+        assert_eq!(a.from, b.from);
+        assert_eq!(a.to, b.to);
+        assert_eq!(a.segments, b.segments);
+    }
+    let _ = make_component(1, 0, snap_point(Point::new(3, 7)), 1);
+
+    // Native .ecsch project roundtrip (via JSON without derived pins).
+    let json = ec_core::project::to_json(&sch, "builder roundtrip").unwrap();
+    let (sch2, desc) = ec_core::project::from_json(&json).unwrap();
+    assert_eq!(desc, "builder roundtrip");
+    assert_eq!(sch2.components.len(), sch.components.len());
+    assert_eq!(sch2.wires.len(), sch.wires.len());
+    assert_eq!(sch2.components[r].pins, sch.components[r].pins);
+    assert_eq!(sch2.components[r].position, sch.components[r].position);
+}

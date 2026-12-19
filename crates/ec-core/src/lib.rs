@@ -1,7 +1,9 @@
 //! ElectricCraft core: schematic model, EWB part catalog, pin geometry and nets.
 
 pub mod catalog;
+pub mod edit;
 pub mod model;
+pub mod project;
 
 pub use catalog::{PartGroup, PartInfo};
 pub use model::{Component, ElementKind, Endpoint, Net, Point, Schematic, Wire};

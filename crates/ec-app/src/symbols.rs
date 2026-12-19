@@ -112,13 +112,18 @@ pub fn component_bounds(sch: &Schematic, comp: &Component) -> (Vec2, Vec2) {
             let mut max = Vec2::new(f32::MIN, f32::MIN);
             let pos = Vec2::new(comp.position.x as f32, comp.position.y as f32);
             let mut any = false;
-            if let Some(pins) = catalog::pin_offsets(*pn, comp.rotation) {
-                for &(_, dx, dy) in pins {
-                    let p = pos + Vec2::new(dx as f32, dy as f32);
-                    min = min.min(p);
-                    max = max.max(p);
-                    any = true;
-                }
+            let pins: Vec<(u32, i32, i32)> = if let Some(p) = &comp.pins {
+                p.clone()
+            } else {
+                catalog::pin_offsets(*pn, comp.rotation)
+                    .map(|p| p.to_vec())
+                    .unwrap_or_default()
+            };
+            for (_, dx, dy) in pins {
+                let p = pos + Vec2::new(dx as f32, dy as f32);
+                min = min.min(p);
+                max = max.max(p);
+                any = true;
             }
             if !any {
                 min = pos - Vec2::new(28.0, 22.0);
@@ -206,8 +211,8 @@ impl<'a> PainterCtx<'a> {
     }
 }
 
-fn pin(comp: &Component, n: u32) -> Option<Vec2> {
-    comp.pin_position(n)
+fn pin(sch: &Schematic, comp: &Component, n: u32) -> Option<Vec2> {
+    sch.pin_position(comp.id, n)
         .map(|p| Vec2::new(p.x as f32, p.y as f32))
 }
 
@@ -290,11 +295,10 @@ pub fn draw_component(
 fn draw_builtin(ctx: &PainterCtx, sch: &Schematic, comp: &Component, pn: u32) {
     let stroke = ctx.stroke(1.35);
     let thick = ctx.stroke(2.4);
-    let _ = sch;
     match pn {
         // Resistor
         1 => {
-            if let (Some(a), Some(b)) = (pin(comp, 0), pin(comp, 1)) {
+            if let (Some(a), Some(b)) = (pin(sch, comp, 0), pin(sch, comp, 1)) {
                 let d = b - a;
                 let len = d.length();
                 let u = d / len;
@@ -319,7 +323,7 @@ fn draw_builtin(ctx: &PainterCtx, sch: &Schematic, comp: &Component, pn: u32) {
         }
         // Capacitor (polarised variants share the look)
         3 => {
-            if let (Some(a), Some(b)) = (pin(comp, 0), pin(comp, 1)) {
+            if let (Some(a), Some(b)) = (pin(sch, comp, 0), pin(sch, comp, 1)) {
                 let d = b - a;
                 let len = d.length();
                 let u = d / len;
@@ -337,7 +341,7 @@ fn draw_builtin(ctx: &PainterCtx, sch: &Schematic, comp: &Component, pn: u32) {
         }
         // Battery
         2 => {
-            if let (Some(a), Some(b)) = (pin(comp, 0), pin(comp, 1)) {
+            if let (Some(a), Some(b)) = (pin(sch, comp, 0), pin(sch, comp, 1)) {
                 let d = b - a;
                 let len = d.length();
                 let u = d / len;
@@ -359,7 +363,7 @@ fn draw_builtin(ctx: &PainterCtx, sch: &Schematic, comp: &Component, pn: u32) {
         }
         // AC voltage source
         0 | 7 => {
-            if let (Some(a), Some(b)) = (pin(comp, 0), pin(comp, 1)) {
+            if let (Some(a), Some(b)) = (pin(sch, comp, 0), pin(sch, comp, 1)) {
                 let d = b - a;
                 let len = d.length();
                 let u = d / len;
@@ -390,7 +394,7 @@ fn draw_builtin(ctx: &PainterCtx, sch: &Schematic, comp: &Component, pn: u32) {
         }
         // DC current source
         10 => {
-            if let (Some(a), Some(b)) = (pin(comp, 0), pin(comp, 1)) {
+            if let (Some(a), Some(b)) = (pin(sch, comp, 0), pin(sch, comp, 1)) {
                 let d = b - a;
                 let len = d.length();
                 let u = d / len;
@@ -408,7 +412,7 @@ fn draw_builtin(ctx: &PainterCtx, sch: &Schematic, comp: &Component, pn: u32) {
         }
         // Diode / Zener / LED
         4 | 16 | 17 => {
-            if let (Some(a), Some(b)) = (pin(comp, 0), pin(comp, 1)) {
+            if let (Some(a), Some(b)) = (pin(sch, comp, 0), pin(sch, comp, 1)) {
                 let d = b - a;
                 let len = d.length();
                 let u = d / len;
@@ -442,7 +446,7 @@ fn draw_builtin(ctx: &PainterCtx, sch: &Schematic, comp: &Component, pn: u32) {
         }
         // NPN / PNP transistors
         5 | 11 => {
-            if let (Some(base), Some(c), Some(e)) = (pin(comp, 0), pin(comp, 1), pin(comp, 2)) {
+            if let (Some(base), Some(c), Some(e)) = (pin(sch, comp, 0), pin(sch, comp, 1), pin(sch, comp, 2)) {
                 // identify collector (upper) and emitter (lower) by y
                 let (col, em) = if c.y <= e.y { (c, e) } else { (e, c) };
                 let side = if col.x >= base.x { 1.0 } else { -1.0 };
@@ -473,7 +477,7 @@ fn draw_builtin(ctx: &PainterCtx, sch: &Schematic, comp: &Component, pn: u32) {
         }
         // Inductor
         6 => {
-            if let (Some(a), Some(b)) = (pin(comp, 0), pin(comp, 1)) {
+            if let (Some(a), Some(b)) = (pin(sch, comp, 0), pin(sch, comp, 1)) {
                 let d = b - a;
                 let len = d.length();
                 let u = d / len;
@@ -503,7 +507,7 @@ fn draw_builtin(ctx: &PainterCtx, sch: &Schematic, comp: &Component, pn: u32) {
         }
         // Operational amplifier
         15 => {
-            if let (Some(p0), Some(p1), Some(p2)) = (pin(comp, 0), pin(comp, 1), pin(comp, 2)) {
+            if let (Some(p0), Some(p1), Some(p2)) = (pin(sch, comp, 0), pin(sch, comp, 1), pin(sch, comp, 2)) {
                 let x_in = p0.x.max(p1.x);
                 let x_out = p2.x;
                 let top = p0.y.min(p1.y) - 8.0;
@@ -532,7 +536,7 @@ fn draw_builtin(ctx: &PainterCtx, sch: &Schematic, comp: &Component, pn: u32) {
         }
         // Ground
         8 => {
-            if let Some(p) = pin(comp, 0) {
+            if let Some(p) = pin(sch, comp, 0) {
                 ctx.line(p, p + Vec2::new(0.0, 9.0), stroke);
                 ctx.line(p + Vec2::new(-15.0, 9.0), p + Vec2::new(15.0, 9.0), thick);
                 ctx.line(p + Vec2::new(-9.5, 15.0), p + Vec2::new(9.5, 15.0), stroke);
@@ -543,7 +547,7 @@ fn draw_builtin(ctx: &PainterCtx, sch: &Schematic, comp: &Component, pn: u32) {
         }
         // Node marker
         39 => {
-            if let Some(p) = pin(comp, 0) {
+            if let Some(p) = pin(sch, comp, 0) {
                 let r = 3.6f32;
                 ctx.circle(p, r + 1.2, Color32::from_rgb(244, 246, 249), Stroke::NONE);
                 ctx.circle(p, r, INK, Stroke::NONE);
@@ -564,7 +568,7 @@ fn draw_builtin(ctx: &PainterCtx, sch: &Schematic, comp: &Component, pn: u32) {
         }
         // Voltmeter / Ammeter
         12 | 13 => {
-            if let (Some(a), Some(b)) = (pin(comp, 0), pin(comp, 1)) {
+            if let (Some(a), Some(b)) = (pin(sch, comp, 0), pin(sch, comp, 1)) {
                 let d = b - a;
                 let len = d.length();
                 let u = d / len;
@@ -588,7 +592,7 @@ fn draw_builtin(ctx: &PainterCtx, sch: &Schematic, comp: &Component, pn: u32) {
         }
         // Switch
         38 => {
-            if let (Some(a), Some(b)) = (pin(comp, 0), pin(comp, 1)) {
+            if let (Some(a), Some(b)) = (pin(sch, comp, 0), pin(sch, comp, 1)) {
                 let d = b - a;
                 let len = d.length();
                 let u = d / len;
@@ -608,7 +612,7 @@ fn draw_builtin(ctx: &PainterCtx, sch: &Schematic, comp: &Component, pn: u32) {
         }
         // Bulb
         18 => {
-            if let (Some(a), Some(b)) = (pin(comp, 0), pin(comp, 1)) {
+            if let (Some(a), Some(b)) = (pin(sch, comp, 0), pin(sch, comp, 1)) {
                 let d = b - a;
                 let len = d.length();
                 let u = d / len;
@@ -627,7 +631,7 @@ fn draw_builtin(ctx: &PainterCtx, sch: &Schematic, comp: &Component, pn: u32) {
         }
         // Fuse
         19 => {
-            if let (Some(a), Some(b)) = (pin(comp, 0), pin(comp, 1)) {
+            if let (Some(a), Some(b)) = (pin(sch, comp, 0), pin(sch, comp, 1)) {
                 let mid = (a + b) / 2.0;
                 let d = b - a;
                 let u = d.normalized();
@@ -692,18 +696,13 @@ fn draw_box_with_pins(ctx: &PainterCtx, comp: &Component, label: &str) {
     let pos = Vec2::new(comp.position.x as f32, comp.position.y as f32);
     let min = pos - Vec2::new(34.0, 26.0);
     let max = pos + Vec2::new(44.0, 26.0);
-    if let Some(pn) = comp.part_num() {
-        if let Some(pins) = catalog::pin_offsets(pn, comp.rotation) {
-            for &(_, dx, dy) in pins {
-                let p = pos + Vec2::new(dx as f32, dy as f32);
-                // leader to box edge if outside
-                let q = Vec2::new(
-                    p.x.clamp(min.x, max.x),
-                    p.y.clamp(min.y, max.y),
-                );
-                if (q - p).length() > 0.5 {
-                    ctx.line(p, q, ctx.stroke(1.25));
-                }
+    if comp.part_num().is_some() {
+        for (_, dx, dy) in comp.effective_pins() {
+            let p = pos + Vec2::new(dx as f32, dy as f32);
+            // leader to box edge if outside
+            let q = Vec2::new(p.x.clamp(min.x, max.x), p.y.clamp(min.y, max.y));
+            if (q - p).length() > 0.5 {
+                ctx.line(p, q, ctx.stroke(1.25));
             }
         }
     }

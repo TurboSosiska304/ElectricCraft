@@ -39,6 +39,10 @@ pub struct Component {
     pub position: Point,
     /// Rotation / mirror code (0..7).
     pub rotation: u8,
+    /// Explicit pin offsets `(pin, dx, dy)` for components placed or rotated
+    /// in the editor. Imported components keep `None` and use the catalog.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pins: Option<Vec<(u32, i32, i32)>>,
     pub values: Vec<f64>,
     pub model_units: Vec<i64>,
     pub model_name: String,
@@ -68,6 +72,10 @@ impl Component {
 
     /// Absolute pin position when pin geometry is known for built-in parts.
     pub fn pin_position(&self, pin: u32) -> Option<Point> {
+        if let Some(pins) = &self.pins {
+            let (_, dx, dy) = pins.iter().find(|(p, _, _)| *p == pin)?;
+            return Some(self.position.offset(*dx, *dy));
+        }
         let partnum = self.part_num()?;
         let pins = catalog::pin_offsets(partnum, self.rotation)?;
         let (_, dx, dy) = pins.iter().find(|(p, _, _)| *p == pin)?;
@@ -242,6 +250,21 @@ pub fn step(d: u8, n: i32, p: Point) -> Point {
 
 pub fn opposite_dir(d: u8) -> u8 {
     ((d & 0x3) << 2) | ((d & 0xC) >> 2)
+}
+
+/// Simple orthogonal (Manhattan) route between two points: one segment when
+/// aligned, otherwise horizontal first and then vertical.
+pub fn auto_route(a: Point, b: Point) -> Vec<(u8, i32)> {
+    let dx = b.x - a.x;
+    let dy = b.y - a.y;
+    let mut segs = Vec::new();
+    if dx != 0 {
+        segs.push((if dx > 0 { 1u8 } else { 4u8 }, dx.abs()));
+    }
+    if dy != 0 {
+        segs.push((if dy > 0 { 2u8 } else { 8u8 }, dy.abs()));
+    }
+    segs
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -438,12 +461,20 @@ impl Schematic {
         for c in &self.components {
             grow(c.position, &mut seen);
             if let ElementKind::Builtin(n) = c.kind {
-                if let Some(pins) = catalog::pin_offsets(n, c.rotation) {
-                    for &(_, dx, dy) in pins {
-                        grow(c.position.offset(dx, dy), &mut seen);
-                    }
+                let pins: Vec<(u32, i32, i32)> = if let Some(p) = &c.pins {
+                    p.clone()
+                } else {
+                    catalog::pin_offsets(n, c.rotation)
+                        .map(|p| p.to_vec())
+                        .unwrap_or_default()
+                };
+                for (_, dx, dy) in pins {
+                    grow(c.position.offset(dx, dy), &mut seen);
                 }
             }
+        }
+        for p in self.derived_pins.values() {
+            grow(*p, &mut seen);
         }
         for w in &self.wires {
             for p in self.wire_points(w) {

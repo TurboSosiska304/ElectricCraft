@@ -120,6 +120,7 @@ fn parse_element(block: &Block, id: usize) -> Result<Component, EwbError> {
         ref_id: parse_ref_id(block),
         position: parse_position(block),
         rotation: parse_rotation(block),
+        pins: None,
         values: block.field_floats("Value").unwrap_or_default(),
         model_units: block.field_ints("ModelUnits").unwrap_or_default(),
         model_name: block.field_str("ModelName").unwrap_or_default(),
