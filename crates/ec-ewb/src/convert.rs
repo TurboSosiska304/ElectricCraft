@@ -151,6 +151,7 @@ fn parse_wire(block: &Block) -> Option<Wire> {
         },
         segments,
         color: block.field_i64("colour").unwrap_or(0) as u32,
+        custom_color: None,
         wire_id: block.field_i64("wire_id").unwrap_or(0) as i32,
         node: block.field_str("node_p").unwrap_or_default(),
         x_factor: block.field_f64("x_factor").unwrap_or(1.0),

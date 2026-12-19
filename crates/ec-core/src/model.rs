@@ -223,6 +223,9 @@ pub struct Wire {
     /// Stored route segments `(direction_code, length)` relative to `from`.
     pub segments: Option<Vec<(u8, i32)>>,
     pub color: u32,
+    /// Arbitrary custom color as `0xRRGGBB` (the 11th, custom palette entry).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_color: Option<u32>,
     pub wire_id: i32,
     pub node: String,
     pub x_factor: f64,

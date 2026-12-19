@@ -80,6 +80,13 @@ enum SaveFormat {
     Ewb,
 }
 
+struct WireColorPopup {
+    wire: usize,
+    screen_pos: Pos2,
+    custom_open: bool,
+    custom_rgb: [u8; 3],
+}
+
 struct SaveDialog {
     dir: PathBuf,
     entries: Vec<PickerEntry>,
@@ -210,6 +217,7 @@ struct App {
     redo_stack: Vec<Schematic>,
     drag: Option<DragState>,
     save_dialog: Option<SaveDialog>,
+    wire_color_popup: Option<WireColorPopup>,
 }
 
 fn default_start_dir() -> PathBuf {
@@ -321,6 +329,7 @@ impl App {
             redo_stack: Vec::new(),
             drag: None,
             save_dialog: None,
+            wire_color_popup: None,
         };
         if let Some(path) = initial {
             app.load_path(&path);
@@ -390,6 +399,7 @@ impl App {
                 self.tool = Tool::Select;
                 self.wire_start = None;
                 self.drag = None;
+                self.wire_color_popup = None;
                 self.undo_stack.clear();
                 self.redo_stack.clear();
                 self.error = None;
@@ -441,6 +451,7 @@ impl App {
         self.selection = None;
         self.drag = None;
         self.wire_start = None;
+        self.wire_color_popup = None;
         self.status = "Undo".to_string();
     }
 
@@ -455,6 +466,7 @@ impl App {
         self.selection = None;
         self.drag = None;
         self.wire_start = None;
+        self.wire_color_popup = None;
         self.status = "Redo".to_string();
     }
 
@@ -492,6 +504,7 @@ impl App {
         }
         self.selection = None;
         self.wire_start = None;
+        self.wire_color_popup = None;
         self.mark_changed();
         self.status = msg;
     }
@@ -731,6 +744,8 @@ impl App {
         if esc {
             if self.picker.open {
                 self.picker.open = false;
+            } else if self.wire_color_popup.is_some() {
+                self.wire_color_popup = None;
             } else if self.save_dialog.is_some() {
                 self.save_dialog = None;
             } else if self.tool != Tool::Select {
@@ -1476,6 +1491,7 @@ impl App {
                 canvas_rect,
                 show_grid,
                 status,
+                wire_color_popup,
                 ..
             } = self;
             let mut status_override: Option<String> = None;
@@ -1723,6 +1739,39 @@ impl App {
                         }
                     }
 
+                    // Double click on a wire (Select tool) opens the color palette.
+                    if response.double_clicked_by(egui::PointerButton::Primary)
+                        && *tool == Tool::Select
+                    {
+                        if let Some(i) = hovered_wire {
+                            if let Some(w) = sch.wires.get(i) {
+                                *selection = Some(Selection::Wire(i));
+                                let pos = response
+                                    .interact_pointer_pos()
+                                    .unwrap_or_else(|| rect.center());
+                                let rgb = match w.custom_color {
+                                    Some(c) => [
+                                        ((c >> 16) & 255) as u8,
+                                        ((c >> 8) & 255) as u8,
+                                        (c & 255) as u8,
+                                    ],
+                                    None => {
+                                        let c = symbols::wire_color(w.color);
+                                        [c.r(), c.g(), c.b()]
+                                    }
+                                };
+                                *wire_color_popup = Some(WireColorPopup {
+                                    wire: i,
+                                    screen_pos: pos,
+                                    custom_open: w.custom_color.is_some(),
+                                    custom_rgb: rgb,
+                                });
+                                status_override =
+                                    Some("Wire color palette — pick a basic color or Custom".into());
+                            }
+                        }
+                    }
+
                     // ---- drawing ----
                     if *show_grid {
                         draw_grid(&painter, rect, &xf);
@@ -1746,7 +1795,7 @@ impl App {
                         }
                         let selected = *selection == Some(Selection::Wire(i));
                         let hovered = hovered_wire == Some(i);
-                        let base = symbols::wire_color(wire.color);
+                        let base = symbols::wire_display_color(wire);
                         let w_base = (xf.zoom * 1.45).clamp(1.4, 3.4);
                         if selected || hovered {
                             let glow = if selected { symbols::SELECT } else { symbols::HOVER };
@@ -1905,6 +1954,9 @@ impl App {
         // ── save dialog ──
         self.show_save_dialog(ctx);
 
+        // ── wire color palette ──
+        self.show_wire_color_popup(ctx);
+
         // ── error window ──
         if let Some(err) = self.error.clone() {
             egui::Window::new("Notice")
@@ -2060,6 +2112,155 @@ impl App {
             self.picker.open = false;
         }
         chosen
+    }
+
+    fn show_wire_color_popup(&mut self, ctx: &egui::Context) {
+        let Some(mut popup) = self.wire_color_popup.take() else { return };
+        let Some(doc) = self.doc.as_mut() else { return };
+        if popup.wire >= doc.schematic.wires.len() {
+            return;
+        }
+        let mut keep_open = true;
+        let mut changed = false;
+        let screen = ctx.input(|i| i.screen_rect());
+        let pos = Pos2::new(
+            popup.screen_pos.x.clamp(8.0, (screen.right() - 300.0).max(8.0)),
+            popup.screen_pos.y.clamp(8.0, (screen.bottom() - 250.0).max(8.0)),
+        );
+        let wire = &mut doc.schematic.wires[popup.wire];
+        let mut close_after = false;
+        egui::Window::new("wire_color_popup")
+            .id(egui::Id::new("wire_color_popup"))
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .fixed_pos(pos)
+            .frame(
+                Frame::default()
+                    .fill(PANEL_HI)
+                    .stroke(Stroke::new(1.2_f32, ACCENT))
+                    .corner_radius(10)
+                    .inner_margin(Margin::symmetric(12, 10)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!("Wire #{} · color", popup.wire + 1))
+                            .size(12.0)
+                            .strong()
+                            .color(TEXT),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .add(
+                                egui::Button::new(RichText::new("×").size(14.0).color(MUTED))
+                                    .fill(Color32::TRANSPARENT)
+                                    .stroke(Stroke::NONE)
+                                    .corner_radius(4),
+                            )
+                            .on_hover_text("Close (Esc)")
+                            .clicked()
+                        {
+                            keep_open = false;
+                        }
+                    });
+                });
+                ui.add_space(2.0);
+                ui.horizontal(|ui| {
+                    for (idx, (name, rgb)) in symbols::BASIC_WIRE_COLORS.iter().enumerate() {
+                        let color = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
+                        let selected = wire.custom_color.is_none() && wire.color as usize == idx;
+                        if color_swatch(ui, color, selected, name).clicked() {
+                            wire.color = idx as u32;
+                            wire.custom_color = None;
+                            changed = true;
+                            close_after = true;
+                        }
+                    }
+                });
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    let custom_color = Color32::from_rgb(
+                        popup.custom_rgb[0],
+                        popup.custom_rgb[1],
+                        popup.custom_rgb[2],
+                    );
+                    let selected = wire.custom_color.is_some();
+                    if color_swatch(
+                        ui,
+                        custom_color,
+                        selected,
+                        "Custom color (11th) — open full palette",
+                    )
+                    .clicked()
+                    {
+                        popup.custom_open = !popup.custom_open;
+                    }
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new("Custom color (11th)…").size(12.0).color(TEXT),
+                            )
+                            .fill(if popup.custom_open { ACCENT_DIM } else { PANEL })
+                            .stroke(Stroke::new(
+                                1.0_f32,
+                                if popup.custom_open { ACCENT } else { BORDER },
+                            ))
+                            .corner_radius(6),
+                        )
+                        .on_hover_text("Open the color picker and choose any color")
+                        .clicked()
+                    {
+                        popup.custom_open = !popup.custom_open;
+                    }
+                });
+                if popup.custom_open {
+                    ui.add_space(4.0);
+                    ui.separator();
+                    let mut color = Color32::from_rgb(
+                        popup.custom_rgb[0],
+                        popup.custom_rgb[1],
+                        popup.custom_rgb[2],
+                    );
+                    let resp = egui::color_picker::color_picker_color32(
+                        ui,
+                        &mut color,
+                        egui::color_picker::Alpha::Opaque,
+                    );
+                    if resp {
+                        popup.custom_rgb = [color.r(), color.g(), color.b()];
+                        wire.custom_color = Some(symbols::color_to_custom_rgb(color));
+                        wire.color = 10;
+                        changed = true;
+                    }
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(format!(
+                                "Custom {:#08x}",
+                                symbols::color_to_custom_rgb(color)
+                            ))
+                            .monospace()
+                            .size(11.0)
+                            .color(MUTED),
+                        );
+                        if ui.button("Apply custom").clicked() {
+                            wire.custom_color = Some(symbols::color_to_custom_rgb(color));
+                            wire.color = 10;
+                            changed = true;
+                            close_after = true;
+                        }
+                    });
+                }
+            });
+        if changed {
+            doc.modified = true;
+        }
+        if close_after {
+            keep_open = false;
+        }
+        if keep_open {
+            self.wire_color_popup = Some(popup);
+        }
     }
 
     fn show_save_dialog(&mut self, ctx: &egui::Context) {
@@ -2397,6 +2598,29 @@ fn screen_bbox_hits(pts: &[Pos2], clip: Rect) -> bool {
         max.y = max.y.max(p.y);
     }
     clip.intersects(Rect::from_min_max(min, max))
+}
+
+fn color_swatch(ui: &mut Ui, color: Color32, selected: bool, tooltip: &str) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::click());
+    let radius = CornerRadius::same(6);
+    ui.painter().rect_filled(rect, radius, color);
+    let border = if selected {
+        ACCENT
+    } else if resp.hovered() {
+        Color32::WHITE
+    } else {
+        BORDER
+    };
+    ui.painter().rect_stroke(
+        rect,
+        radius,
+        Stroke::new(if selected { 2.2_f32 } else { 1.0_f32 }, border),
+        StrokeKind::Inside,
+    );
+    if selected {
+        ui.painter().circle_filled(rect.center(), 3.2, Color32::WHITE);
+    }
+    resp.on_hover_text(tooltip)
 }
 
 fn badge(ui: &mut Ui, text: &str, color: Color32) {
@@ -2786,5 +3010,98 @@ mod tests {
         // New resistor placed by the editor is present after export/import.
         assert!(doc.schematic.components.iter().any(|c| c.ref_id == "R3"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wire_palette_colors_and_custom_persistence() {
+        use ec_core::{project, Point, Schematic};
+        // 10 distinct basic colors.
+        assert_eq!(symbols::BASIC_WIRE_COLORS.len(), 10);
+        let mut seen = std::collections::HashSet::new();
+        for (i, _) in symbols::BASIC_WIRE_COLORS.iter().enumerate() {
+            let c = symbols::wire_color(i as u32);
+            assert!(seen.insert((c.r(), c.g(), c.b())), "basic color {i} duplicates another");
+        }
+        // Legacy imported palette indices stay renderable.
+        let _ = symbols::wire_color(11);
+        let _ = symbols::wire_color(14);
+
+        // Custom color overrides the palette index and survives .ecsch JSON.
+        let mut sch = Schematic::default();
+        let a = sch.add_builtin(1, Point::new(100, 100), 0);
+        let b = sch.add_builtin(1, Point::new(200, 100), 0);
+        let pa = sch.component_pins(a);
+        let pb = sch.component_pins(b);
+        let wi = sch.add_wire(
+            Endpoint { element: a, pin: pa[0].0 },
+            Endpoint { element: b, pin: pb[1].0 },
+        );
+        sch.wires[wi].color = 3; // basic Blue
+        let c_blue = symbols::wire_display_color(&sch.wires[wi]);
+        assert_eq!((c_blue.r(), c_blue.g(), c_blue.b()), (37, 99, 235));
+
+        let custom = 0x12AB34u32;
+        sch.wires[wi].custom_color = Some(custom);
+        let c_custom = symbols::wire_display_color(&sch.wires[wi]);
+        assert_eq!((c_custom.r(), c_custom.g(), c_custom.b()), (0x12, 0xAB, 0x34));
+        assert_eq!(
+            symbols::color_to_custom_rgb(symbols::custom_rgb_to_color(custom)),
+            custom
+        );
+
+        let json = project::to_json(&sch, "wire color").unwrap();
+        assert!(json.contains("custom_color"));
+        let (sch2, _) = project::from_json(&json).unwrap();
+        assert_eq!(sch2.wires[wi].custom_color, Some(custom));
+        assert_eq!(
+            symbols::wire_display_color(&sch2.wires[wi]),
+            symbols::custom_rgb_to_color(custom)
+        );
+
+        // Clearing the custom color falls back to the basic palette index.
+        sch.wires[wi].custom_color = None;
+        sch.wires[wi].color = 1;
+        let c_red = symbols::wire_display_color(&sch.wires[wi]);
+        assert_eq!((c_red.r(), c_red.g(), c_red.b()), (220, 38, 38));
+    }
+
+    #[test]
+    fn ui_wire_double_click_opens_color_palette() {
+        let path = sample_file();
+        if !path.is_file() {
+            return;
+        }
+        let ctx = test_ctx();
+        let mut app = loaded_app(&ctx);
+        let (pts, ) = {
+            let sch = &app.doc.as_ref().unwrap().schematic;
+            (sch.wire_points(&sch.wires[0]),)
+        };
+        assert!(pts.len() >= 2);
+        let a = pts[0];
+        let b = pts[1];
+        let mid = Point::new((a.x + b.x) / 2, (a.y + b.y) / 2);
+        let xf = xf_of(&app);
+        let pos = xf.p(mid);
+
+        // Move, press, release, press, release with tiny time increments.
+        frame(&ctx, &mut app, vec![Event::PointerMoved(pos)], egui::Modifiers::NONE);
+        frame(&ctx, &mut app, vec![pointer_btn(pos, true)], egui::Modifiers::NONE);
+        frame(&ctx, &mut app, vec![pointer_btn(pos, false)], egui::Modifiers::NONE);
+        frame(&ctx, &mut app, vec![pointer_btn(pos, true)], egui::Modifiers::NONE);
+        frame(&ctx, &mut app, vec![pointer_btn(pos, false)], egui::Modifiers::NONE);
+        frame_plain(&ctx, &mut app);
+
+        assert_eq!(app.selection, Some(Selection::Wire(0)));
+        let popup = app
+            .wire_color_popup
+            .as_ref()
+            .expect("double click on wire should open the color palette");
+        assert_eq!(popup.wire, 0);
+        assert_eq!(popup.screen_pos, pos);
+
+        // Esc closes the palette.
+        frame(&ctx, &mut app, vec![key_ev(egui::Key::Escape, egui::Modifiers::NONE)], egui::Modifiers::NONE);
+        assert!(app.wire_color_popup.is_none());
     }
 }

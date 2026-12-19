@@ -339,6 +339,7 @@ impl Schematic {
             to,
             segments,
             color: 0,
+            custom_color: None,
             wire_id: 0,
             node: "0".to_string(),
             x_factor: 1.0,

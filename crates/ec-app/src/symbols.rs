@@ -11,7 +11,6 @@ pub const INK: Color32 = Color32::from_rgb(22, 48, 82);
 pub const INK_SOFT: Color32 = Color32::from_rgb(64, 92, 128);
 pub const REF_BLUE: Color32 = Color32::from_rgb(29, 78, 216);
 pub const VALUE_RED: Color32 = Color32::from_rgb(153, 52, 18);
-pub const WIRE_DEFAULT: Color32 = Color32::from_rgb(30, 41, 59);
 pub const SELECT: Color32 = Color32::from_rgb(14, 165, 233);
 pub const HOVER: Color32 = Color32::from_rgb(245, 158, 11);
 pub const EXT_ANALOG: Color32 = Color32::from_rgb(180, 83, 9);
@@ -42,27 +41,53 @@ impl Xf {
     }
 }
 
-pub fn wire_color(code: u32) -> Color32 {
-    match code {
-        0 => WIRE_DEFAULT,
-        11 => Color32::from_rgb(37, 99, 235),
-        1 => Color32::from_rgb(220, 38, 38),
-        2 => Color32::from_rgb(22, 163, 74),
-        3 => Color32::from_rgb(147, 51, 234),
-        4 => Color32::from_rgb(234, 88, 12),
-        5 => Color32::from_rgb(13, 148, 136),
-        n => {
-            let palette = [
-                Color32::from_rgb(37, 99, 235),
-                Color32::from_rgb(220, 38, 38),
-                Color32::from_rgb(22, 163, 74),
-                Color32::from_rgb(147, 51, 234),
-                Color32::from_rgb(234, 88, 12),
-                Color32::from_rgb(13, 148, 136),
-            ];
-            palette[(n as usize) % palette.len()]
-        }
+/// Ten basic wire colors (0..9) plus the custom slot (stored in `Wire::custom_color`).
+pub const BASIC_WIRE_COLORS: [(&str, [u8; 3]); 10] = [
+    ("Graphite", [30, 41, 59]),
+    ("Red", [220, 38, 38]),
+    ("Green", [22, 163, 74]),
+    ("Blue", [37, 99, 235]),
+    ("Orange", [234, 88, 12]),
+    ("Teal", [13, 148, 136]),
+    ("Purple", [147, 51, 234]),
+    ("Pink", [219, 39, 119]),
+    ("Amber", [217, 119, 6]),
+    ("Slate", [100, 116, 139]),
+];
+
+pub fn custom_rgb_to_color(rgb: u32) -> Color32 {
+    Color32::from_rgb(
+        ((rgb >> 16) & 0xFF) as u8,
+        ((rgb >> 8) & 0xFF) as u8,
+        (rgb & 0xFF) as u8,
+    )
+}
+
+pub fn color_to_custom_rgb(c: Color32) -> u32 {
+    ((c.r() as u32) << 16) | ((c.g() as u32) << 8) | (c.b() as u32)
+}
+
+/// Resolve the color used to draw a wire: custom color overrides the palette index.
+pub fn wire_display_color(wire: &ec_core::Wire) -> Color32 {
+    if let Some(rgb) = wire.custom_color {
+        return custom_rgb_to_color(rgb);
     }
+    wire_color(wire.color)
+}
+
+pub fn wire_color(code: u32) -> Color32 {
+    if let Some((_, c)) = BASIC_WIRE_COLORS.get(code as usize) {
+        return Color32::from_rgb(c[0], c[1], c[2]);
+    }
+    // Legacy EWB palette indices found in imported files.
+    let legacy = [
+        Color32::from_rgb(37, 99, 235), // 11 blue
+        Color32::from_rgb(8, 145, 178), // 12 cyan
+        Color32::from_rgb(147, 51, 234),// 13 violet
+        Color32::from_rgb(22, 163, 74), // 14 green
+    ];
+    let n = code as usize;
+    legacy[(n - 11) % legacy.len()]
 }
 
 pub fn external_box(sch: &Schematic, comp: &Component) -> (Vec2, Vec2) {
