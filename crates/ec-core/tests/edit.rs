@@ -1,4 +1,6 @@
-use ec_core::edit::{make_component, rotate_offsets, snap_delta, snap_point};
+use ec_core::edit::{
+    make_component, move_polyline_segment, rotate_offsets, snap_delta, snap_point,
+};
 use ec_core::{project, Endpoint, Point, Schematic};
 
 #[test]
@@ -174,4 +176,46 @@ fn imported_format_instrument_pins_are_resolved() {
     };
     assert_eq!(la.pin_position(0), Some(Point::new(1328, 1029)));
     assert_eq!(la.pin_position(3), Some(Point::new(1328, 999)));
+}
+
+
+#[test]
+fn wire_segments_can_be_moved_apart() {
+    let mut sch = Schematic::default();
+    let r1 = sch.add_builtin(1, Point::new(100, 100), 0);
+    let r2 = sch.add_builtin(1, Point::new(200, 100), 0);
+    let p1 = sch.component_pins(r1)[1].1; // right pin (140, 90)
+    let p2 = sch.component_pins(r2)[0].1; // left pin (180, 90)
+    let w = sch.add_wire(Endpoint { element: r1, pin: 1 }, Endpoint { element: r2, pin: 0 });
+    let pts = sch.wire_points(&sch.wires[w]);
+    assert_eq!(pts, vec![p1, p2]);
+    // Drag the straight horizontal wire down by 20 world units: it detours
+    // around the moved segment while both pin endpoints stay fixed.
+    assert!(sch.shift_wire_segment(w, 0, -20));
+    let pts2 = sch.wire_points(&sch.wires[w]);
+    assert_eq!(pts2.first(), Some(&p1));
+    assert_eq!(pts2.last(), Some(&p2));
+    assert!(pts2.iter().any(|p| p.y == p1.y - 20), "segment moved down: {pts2:?}");
+    assert!(pts2.len() >= 4);
+
+    // A multi-segment route can shift an interior segment perpendicularly.
+    let moved = move_polyline_segment(
+        &[
+            Point::new(0, 0),
+            Point::new(40, 0),
+            Point::new(40, 30),
+            Point::new(80, 30),
+        ],
+        1,
+        10,
+    );
+    assert_eq!(moved.first(), Some(&Point::new(0, 0)));
+    assert_eq!(moved.last(), Some(&Point::new(80, 30)));
+    assert!(moved.iter().any(|p| p.x == 50), "vertical segment shifted to x=50: {moved:?}");
+
+    // The custom route is saved/restored and guarantees orthogonal segments.
+    let json = project::to_json(&sch, "routed").unwrap();
+    let (sch2, _) = project::from_json(&json).unwrap();
+    assert_eq!(sch2.wire_points(&sch2.wires[w]).first(), Some(&p1));
+    assert_eq!(sch2.wire_points(&sch2.wires[w]).last(), Some(&p2));
 }

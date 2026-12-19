@@ -302,6 +302,38 @@ pub fn auto_route(a: Point, b: Point) -> Vec<(u8, i32)> {
     segs
 }
 
+/// Word Generator configuration recovered from EWB `InstSettings`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct WordGenSettings {
+    /// Pattern words starting at address 0 (`V` fields in EWB files).
+    #[serde(default)]
+    pub words: Vec<u16>,
+    #[serde(default)]
+    pub initial: u16,
+    #[serde(default)]
+    pub final_word: u16,
+}
+
+/// Logic Analyzer configuration recovered from EWB `InstSettings`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct LogicAnalyzerSettings {
+    #[serde(default)]
+    pub clocks_per_div: i32,
+    #[serde(default)]
+    pub clock_mode: i32,
+    #[serde(default)]
+    pub values: Vec<i64>,
+}
+
+/// Instrument settings stored in the project (not part of the circuit graph).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct InstrumentSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wordgen: Option<WordGenSettings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logic_analyzer: Option<LogicAnalyzerSettings>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Schematic {
     pub name: String,
@@ -311,6 +343,9 @@ pub struct Schematic {
     /// Pin positions for external components / instruments derived from wire routes.
     #[serde(skip)]
     pub derived_pins: HashMap<(usize, u32), Point>,
+    /// Settings of virtual instruments (Word Generator pattern, Logic Analyzer scale, ...).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instrument_settings: Option<InstrumentSettings>,
 }
 
 impl Schematic {

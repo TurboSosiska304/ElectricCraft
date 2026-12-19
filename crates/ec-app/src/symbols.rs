@@ -349,6 +349,8 @@ pub struct PainterCtx<'a> {
     pub zoom: f32,
     /// Color of symbol outlines (black normally, red for selected).
     pub ink: Color32,
+    /// Current digital probe values keyed by `(element, pin)`.
+    pub signals: &'a std::collections::HashMap<(usize, u32), bool>,
 }
 
 impl<'a> PainterCtx<'a> {
@@ -432,6 +434,7 @@ pub fn draw_component(
         xf: ctx.xf,
         zoom: ctx.zoom,
         ink: if selected { SELECT } else { INK },
+        signals: ctx.signals,
     };
     let _ = hovered;
 
@@ -1102,12 +1105,14 @@ fn draw_digital_cell(ctx: &PainterCtx, sch: &Schematic, comp: &Component, name: 
         let max = pos + Vec2::new(8.0, 10.0);
         ctx.rect(min, max, Color32::WHITE, ctx.stroke(1.2));
         ctx.line(max, pin_pos, ctx.stroke(1.2));
-        let led = if up == "PROBEB" {
-            Color32::from_rgb(0, 80, 255)
+        let on = ctx.signals.get(&(comp.id, 0)).copied().unwrap_or(false);
+        let off = Color32::from_rgb(235, 235, 235);
+        let lit = if up == "PROBEB" {
+            Color32::from_rgb(40, 120, 255)
         } else {
-            Color32::from_rgb(255, 0, 0)
+            Color32::from_rgb(255, 30, 30)
         };
-        ctx.circle((min + max) / 2.0, 5.0, led, ctx.stroke(1.0));
+        ctx.circle((min + max) / 2.0, 5.0, if on { lit } else { off }, ctx.stroke(1.0));
         return;
     }
     if up == "VOLT" {
@@ -1444,7 +1449,7 @@ fn draw_instrument(ctx: &PainterCtx, sch: &Schematic, comp: &Component, pn: u32)
                 let px = pos.x + 150.0 - pin_i as f32 * 10.0;
                 let pp = Vec2::new(px, pos.y - 15.0);
                 ctx.line(Vec2::new(px, pos.y - 9.0), pp + Vec2::new(0.0, 2.3), ctx.stroke(1.0));
-                ctx.circle(pp, 2.3, EWB_SILVER, ctx.stroke(1.0));
+                ctx.circle(pp, 2.3, Color32::WHITE, ctx.stroke(1.0));
             }
         }
         7 => {
@@ -1454,7 +1459,7 @@ fn draw_instrument(ctx: &PainterCtx, sch: &Schematic, comp: &Component, pn: u32)
             ctx.rect(box_min, box_max, EWB_SILVER, st);
             for pin_i in 0..16u32 {
                 let y = pos.y + 145.0 - pin_i as f32 * 10.0;
-                ctx.circle(Vec2::new(pos.x - 10.0, y), 2.4, EWB_SILVER, ctx.stroke(1.0));
+                ctx.circle(Vec2::new(pos.x - 10.0, y), 2.4, Color32::WHITE, ctx.stroke(1.0));
             }
             let mut y = pos.y - 12.0;
             while y < pos.y + 148.0 {

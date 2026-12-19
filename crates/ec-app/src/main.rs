@@ -289,6 +289,7 @@ struct WordGenUi {
     open: bool,
     element: Option<usize>,
     pos: Pos2,
+    auto_pos: bool,
     address_edit: u16,
     current_addr: u16,
     initial: u16,
@@ -296,14 +297,22 @@ struct WordGenUi {
     edit_text: String,
     initial_text: String,
     final_text: String,
-    /// Custom pattern data by address; by default word at address `a` is `a`.
+    ascii_text: String,
+    /// Custom pattern data by address; unspecified addresses read as 0
+    /// (matches EWB's word buffer before a word is written).
     data: HashMap<u16, u16>,
-    freq: String,
+    freq_text: String,
+    freq_hz: f64,
     cycle: bool,
     burst: bool,
     external_trigger: bool,
+    trigger_rising: bool,
+    trigger_enabled: bool,
+    data_ready: bool,
+    breakpoint: Option<u16>,
+    pattern_open: bool,
+    pattern_pos: Pos2,
     cycle_last: f64,
-    auto_pos: bool,
 }
 
 impl Default for WordGenUi {
@@ -312,6 +321,7 @@ impl Default for WordGenUi {
             open: false,
             element: None,
             pos: Pos2::new(-1.0, -1.0),
+            auto_pos: true,
             address_edit: 0,
             current_addr: 0,
             initial: 0,
@@ -319,20 +329,57 @@ impl Default for WordGenUi {
             edit_text: "0000".into(),
             initial_text: "0000".into(),
             final_text: "0003".into(),
+            ascii_text: "00".into(),
             data: HashMap::new(),
-            freq: "1".into(),
+            freq_text: "1".into(),
+            freq_hz: 1.0,
             cycle: false,
             burst: false,
             external_trigger: false,
+            trigger_rising: true,
+            trigger_enabled: true,
+            data_ready: false,
+            breakpoint: None,
+            pattern_open: false,
+            pattern_pos: Pos2::new(-1.0, -1.0),
             cycle_last: 0.0,
-            auto_pos: true,
         }
     }
 }
 
 impl WordGenUi {
     fn word_at(&self, addr: u16) -> u16 {
-        self.data.get(&addr).copied().unwrap_or(addr)
+        self.data.get(&addr).copied().unwrap_or(0)
+    }
+
+    fn set_word(&mut self, addr: u16, word: u16) {
+        if word == 0 {
+            self.data.remove(&addr);
+        } else {
+            self.data.insert(addr, word);
+        }
+    }
+
+    fn sync_texts(&mut self) {
+        self.edit_text = format!("{:04X}", self.address_edit);
+        self.initial_text = format!("{:04X}", self.initial);
+        self.final_text = format!("{:04X}", self.final_word);
+    }
+
+    fn apply_settings(&mut self, ws: &ec_core::WordGenSettings) {
+        self.initial = ws.initial;
+        self.final_word = ws.final_word.max(ws.initial);
+        self.data.clear();
+        // EWB stores the word buffer sequentially starting at address 0.
+        for (i, &w) in ws.words.iter().enumerate() {
+            let addr = i as u16;
+            if w != 0 {
+                self.set_word(addr, w);
+            }
+        }
+        self.address_edit = self.initial;
+        self.current_addr = self.initial;
+        self.sync_texts();
     }
 }
 
@@ -341,8 +388,34 @@ struct LogicAnalyzerUi {
     open: bool,
     element: Option<usize>,
     pos: Pos2,
-    history: Vec<[Option<bool>; 16]>,
     auto_pos: bool,
+    /// Captured digital snapshots (one per Word Generator step).
+    history: Vec<[Option<bool>; 16]>,
+    /// Horizontal scale: number of samples ("clocks") per division.
+    /// 0 behaves like 1; editable with typing or the spinner arrows.
+    clocks_per_div: i32,
+    cpd_text: String,
+    clock_external: bool,
+    clock_qualifier: bool,
+    clock_period_ms: f64,
+    clock_period_text: String,
+    clock_channel: u8,
+    clock_channel_text: String,
+    qualifier_channel: u8,
+    qualifier_channel_text: String,
+    trigger_qualifier: bool,
+    trigger_rising: bool,
+    trigger_pattern: String,
+    trigger_channel: u8,
+    trigger_channel_text: String,
+    trigger_pos: Option<usize>,
+    t1: f32,
+    t2: f32,
+    drag_cursor: Option<u8>,
+    last_clock: bool,
+    show_clock_set: bool,
+    show_trigger_set: bool,
+    scroll_samples: f32,
 }
 
 impl Default for LogicAnalyzerUi {
@@ -351,10 +424,108 @@ impl Default for LogicAnalyzerUi {
             open: false,
             element: None,
             pos: Pos2::new(-1.0, -1.0),
-            history: Vec::new(),
             auto_pos: true,
+            history: Vec::new(),
+            clocks_per_div: 0,
+            cpd_text: "0".into(),
+            clock_external: false,
+            clock_qualifier: false,
+            clock_period_ms: 1000.0,
+            clock_period_text: "1000".into(),
+            clock_channel: 0,
+            clock_channel_text: "0".into(),
+            qualifier_channel: 0,
+            qualifier_channel_text: "0".into(),
+            trigger_qualifier: false,
+            trigger_rising: true,
+            trigger_pattern: "xxxxxxxxxxxxxxxx".into(),
+            trigger_channel: 0,
+            trigger_channel_text: "0".into(),
+            trigger_pos: None,
+            t1: 0.0,
+            t2: 0.0,
+            drag_cursor: None,
+            last_clock: false,
+            show_clock_set: false,
+            show_trigger_set: false,
+            scroll_samples: 0.0,
         }
     }
+}
+
+impl LogicAnalyzerUi {
+    fn apply_settings(&mut self, ls: &ec_core::LogicAnalyzerSettings) {
+        self.clocks_per_div = ls.clocks_per_div.max(0);
+        self.cpd_text = self.clocks_per_div.to_string();
+        if ls.clock_mode == 1 {
+            self.clock_external = true;
+        }
+    }
+
+    /// Replace history and reset cursors/trigger marker.
+    fn clear_capture(&mut self) {
+        self.history.clear();
+        self.t1 = 0.0;
+        self.t2 = 0.0;
+        self.trigger_pos = None;
+        self.scroll_samples = 0.0;
+        self.last_clock = false;
+    }
+
+    /// Match the Trigger pattern (`0`, `1`, `x`) against a captured sample.
+    fn sample_matches_trigger(&self, snap: &[Option<bool>; 16]) -> bool {
+        for (k, ch) in self.trigger_pattern.chars().take(16).enumerate() {
+            let want = match ch {
+                '1' => Some(true),
+                '0' => Some(false),
+                _ => None,
+            };
+            if let Some(w) = want {
+                if snap[k] != Some(w) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    fn find_trigger_pos(&mut self) {
+        let ch = (self.trigger_channel & 15) as usize;
+        let mut prev: Option<[Option<bool>; 16]> = None;
+        let mut pos = None;
+        for (i, snap) in self.history.iter().enumerate() {
+            let pat = self.sample_matches_trigger(snap);
+            let edge = match prev {
+                None => false,
+                Some(p) => {
+                    let a = p[ch].unwrap_or(false);
+                    let b = snap[ch].unwrap_or(false);
+                    if self.trigger_rising {
+                        !a && b
+                    } else {
+                        a && !b
+                    }
+                }
+            };
+            if pat && edge {
+                pos = Some(i);
+                break;
+            }
+            prev = Some(*snap);
+        }
+        self.trigger_pos = pos;
+    }
+}
+
+#[derive(Clone)]
+struct WireDrag {
+    wire: usize,
+    seg: usize,
+    horizontal: bool,
+    start_points: Vec<Point>,
+    start_cursor: Vec2,
+    applied: i32,
+    pushed: bool,
 }
 
 struct App {
@@ -379,6 +550,7 @@ struct App {
     undo_stack: Vec<Schematic>,
     redo_stack: Vec<Schematic>,
     drag: Option<DragState>,
+    wire_drag: Option<WireDrag>,
     save_dialog: Option<SaveDialog>,
     wire_color_popup: Option<WireColorPopup>,
     component_props: Option<ComponentProps>,
@@ -505,6 +677,7 @@ impl App {
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
             drag: None,
+            wire_drag: None,
             save_dialog: None,
             wire_color_popup: None,
             component_props: None,
@@ -582,6 +755,7 @@ impl App {
                 self.tool = Tool::Select;
                 self.wire_start = None;
                 self.drag = None;
+                self.wire_drag = None;
                 self.wire_color_popup = None;
                 self.component_props = None;
                 self.undo_stack.clear();
@@ -593,6 +767,15 @@ impl App {
                 self.refresh_sim_targets();
                 self.wordgen = WordGenUi::default();
                 self.logic_analyzer = LogicAnalyzerUi::default();
+                if let Some(settings) = self
+                    .doc
+                    .as_ref()
+                    .and_then(|d| d.schematic.instrument_settings.clone())
+                {
+                    if let Some(ls) = &settings.logic_analyzer {
+                        self.logic_analyzer.apply_settings(ls);
+                    }
+                }
                 let wg = self.doc.as_ref().and_then(|d| {
                     d.schematic
                         .components
@@ -631,16 +814,23 @@ impl App {
             } else {
                 Pos2::new(300.0, 600.0)
             };
-            self.wordgen = WordGenUi::default();
-            self.wordgen.pos = pos;
+            let mut wg = WordGenUi::default();
+            wg.pos = pos;
+            if let Some(ws) = self
+                .doc
+                .as_ref()
+                .and_then(|d| d.schematic.instrument_settings.as_ref())
+                .and_then(|s| s.wordgen.as_ref())
+            {
+                wg.apply_settings(ws);
+            }
+            self.wordgen = wg;
         }
         self.wordgen.open = true;
         self.wordgen.element = Some(id);
         // Keep existing pattern if the same instrument was opened before.
         self.wordgen.current_addr = self.wordgen.initial;
-        self.wordgen.edit_text = format!("{:04X}", self.wordgen.address_edit);
-        self.wordgen.initial_text = format!("{:04X}", self.wordgen.initial);
-        self.wordgen.final_text = format!("{:04X}", self.wordgen.final_word);
+        self.wordgen.sync_texts();
         self.sync_wordgen_inputs();
         self.run_digital_silent();
     }
@@ -668,17 +858,51 @@ impl App {
         let Some(id) = self.logic_analyzer.element else {
             return;
         };
+        let mut snap: [Option<bool>; 16] = [None; 16];
         if let Some(SimOutput::Digital(d)) = &self.sim.result {
-            let mut snap: [Option<bool>; 16] = [None; 16];
-            for k in 0..16u32 {
-                if let Some(p) = d.probes.iter().find(|p| p.element == id && p.pin == k) {
-                    snap[k as usize] = Some(p.value);
+            for p in &d.probes {
+                if p.element == id && p.pin < 16 {
+                    snap[p.pin as usize] = Some(p.value);
                 }
             }
-            self.logic_analyzer.history.push(snap);
-            if self.logic_analyzer.history.len() > 256 {
-                self.logic_analyzer.history.remove(0);
+        } else {
+            return;
+        }
+        // External clock mode records only on rising edges of the selected channel.
+        if self.logic_analyzer.clock_external {
+            let ch = (self.logic_analyzer.clock_channel & 15) as usize;
+            let now = snap[ch].unwrap_or(false);
+            let rising = now && !self.logic_analyzer.last_clock;
+            self.logic_analyzer.last_clock = now;
+            if !rising {
+                return;
             }
+        }
+        if self.logic_analyzer.clock_qualifier {
+            let ch = (self.logic_analyzer.qualifier_channel & 15) as usize;
+            if !snap[ch].unwrap_or(false) {
+                return;
+            }
+        }
+        if self.logic_analyzer.trigger_qualifier
+            && !self.logic_analyzer.sample_matches_trigger(&snap)
+        {
+            return;
+        }
+        let la = &mut self.logic_analyzer;
+        la.history.push(snap);
+        if la.history.len() > 4096 {
+            la.history.remove(0);
+        }
+        let idx = la.history.len() - 1;
+        if idx == 0 {
+            la.t1 = 0.0;
+            la.t2 = 0.0;
+        } else if la.drag_cursor.is_none() {
+            la.t2 = idx as f32;
+        }
+        if la.trigger_pos.is_none() && la.sample_matches_trigger(&snap) {
+            la.trigger_pos = Some(idx);
         }
     }
 
@@ -707,21 +931,23 @@ impl App {
         let initial = self.wordgen.initial;
         let final_word = self.wordgen.final_word.max(initial);
         self.wordgen.burst = false;
+        let Some(sch) = self.doc.as_ref().map(|d| d.schematic.clone()) else {
+            return;
+        };
         let mut a = initial;
+        let mut steps = 0usize;
         loop {
             self.wordgen.current_addr = a;
-            self.run_digital_step();
-            if a >= final_word || a == u16::MAX {
+            self.sync_wordgen_inputs();
+            self.sim.mode = SimMode::Digital;
+            run_simulation(&mut self.sim, Some(&sch));
+            self.capture_la_snapshot();
+            steps += 1;
+            if a >= final_word || a == u16::MAX || steps >= 4096 {
                 break;
             }
             a += 1;
         }
-    }
-
-    fn wordgen_pattern_reset(&mut self) {
-        self.wordgen.data.clear();
-        self.wordgen.address_edit = self.wordgen.initial;
-        self.wordgen.edit_text = format!("{:04X}", self.wordgen.address_edit);
     }
 
     fn refresh_sim_targets(&mut self) {
@@ -769,6 +995,7 @@ impl App {
         self.tool = Tool::Select;
         self.wire_start = None;
         self.drag = None;
+        self.wire_drag = None;
         self.wire_color_popup = None;
         self.component_props = None;
         self.undo_stack.clear();
@@ -825,6 +1052,7 @@ impl App {
         }
         self.selection = None;
         self.drag = None;
+        self.wire_drag = None;
         self.wire_start = None;
         self.wire_color_popup = None;
         self.component_props = None;
@@ -841,6 +1069,7 @@ impl App {
         }
         self.selection = None;
         self.drag = None;
+        self.wire_drag = None;
         self.wire_start = None;
         self.wire_color_popup = None;
         self.component_props = None;
@@ -1151,6 +1380,7 @@ impl App {
                 self.tool = Tool::Select;
                 self.wire_start = None;
                 self.drag = None;
+                self.wire_drag = None;
             } else if self.error.is_some() {
                 self.error = None;
             } else {
@@ -1391,7 +1621,7 @@ fn fmt_bytes(n: usize) -> String {
 
 fn tool_hint(tool: Tool) -> String {
     match tool {
-        Tool::Select => "Select: click to pick, drag a component to move ({GRID}-unit grid), R rotate, Del delete, W wire, Ctrl+Z undo".to_string(),
+        Tool::Select => "Select: click to pick, drag a component to move it or drag a wire segment to route it ({GRID}-unit grid), R rotate, Del delete, W wire, Ctrl+Z undo".to_string(),
         Tool::Place(item) => format!(
             "Placing {} — click on the sheet to place, R rotate, Esc / right-click cancel",
             palette_item_label(item)
@@ -1419,6 +1649,26 @@ fn hit_component_at(sch: &Schematic, w: Vec2) -> Option<usize> {
                 best_area = area;
                 best = Some(c.id);
             }
+        }
+    }
+    best
+}
+
+fn nearest_wire_segment(points: &[Point], w: Vec2) -> Option<(usize, f32)> {
+    let mut best: Option<(usize, f32)> = None;
+    for i in 0..points.len().saturating_sub(1) {
+        let a = Vec2::new(points[i].x as f32, points[i].y as f32);
+        let b = Vec2::new(points[i + 1].x as f32, points[i + 1].y as f32);
+        let ab = b - a;
+        let len2 = ab.length_sq();
+        if len2 < 1e-6 {
+            continue;
+        }
+        let t = ((w - a).dot(ab) / len2).clamp(0.0, 1.0);
+        let p = a + ab * t;
+        let d = (w - p).length();
+        if best.map_or(true, |(_, bd)| d < bd) {
+            best = Some((i, d));
         }
     }
     best
@@ -1945,6 +2195,7 @@ impl App {
                 undo_stack,
                 redo_stack,
                 drag,
+                wire_drag,
                 cursor_world,
                 auto_fit,
                 last_canvas,
@@ -1953,8 +2204,15 @@ impl App {
                 status,
                 wire_color_popup,
                 component_props,
+                sim: sim_panel,
                 ..
             } = self;
+            let mut probe_states: HashMap<(usize, u32), bool> = HashMap::new();
+            if let Some(SimOutput::Digital(d)) = &sim_panel.result {
+                for p in d.inputs.iter().chain(d.probes.iter()) {
+                    probe_states.insert((p.element, p.pin), p.value);
+                }
+            }
             let mut status_override: Option<String> = None;
 
             egui::CentralPanel::default()
@@ -2051,7 +2309,61 @@ impl App {
                                         pushed: false,
                                     });
                                 }
+                            } else if let Some(wi) = hit_wire_at(sch, w, 8.0 / xf.zoom) {
+                                let pts = sch.wire_points(&sch.wires[wi]);
+                                if let Some((seg, _)) = nearest_wire_segment(&pts, w) {
+                                    let horizontal = pts[seg].y == pts[seg + 1].y;
+                                    let vertical = pts[seg].x == pts[seg + 1].x;
+                                    if horizontal || vertical {
+                                        *selection = Some(Selection::Wire(wi));
+                                        *wire_drag = Some(WireDrag {
+                                            wire: wi,
+                                            seg,
+                                            horizontal,
+                                            start_points: pts,
+                                            start_cursor: w,
+                                            applied: 0,
+                                            pushed: false,
+                                        });
+                                    }
+                                }
                             }
+                        }
+                    }
+
+                    if let Some(d) = wire_drag.as_mut() {
+                        if let Some(p) = response.interact_pointer_pos().or(pointer) {
+                            let w = xf.world(p);
+                            let raw_dx = (w.x - d.start_cursor.x).round() as i32;
+                            let raw_dy = (w.y - d.start_cursor.y).round() as i32;
+                            let (sdx, sdy) = snap_delta(raw_dx, raw_dy);
+                            let total = if d.horizontal { sdy } else { sdx };
+                            if total != d.applied && d.wire < sch.wires.len() {
+                                if !d.pushed {
+                                    undo_stack.push(sch.clone());
+                                    redo_stack.clear();
+                                    doc.modified = true;
+                                    d.pushed = true;
+                                }
+                                let moved = ec_core::edit::move_polyline_segment(
+                                    &d.start_points,
+                                    d.seg,
+                                    total,
+                                );
+                                if sch.set_wire_points(d.wire, &moved) {
+                                    d.applied = total;
+                                    *auto_fit = false;
+                                }
+                            }
+                        }
+                        if response.drag_stopped()
+                            || !response.dragged_by(egui::PointerButton::Primary)
+                        {
+                            if d.pushed {
+                                doc.nets = sch.nets();
+                                status_override = Some("Wire routed".into());
+                            }
+                            *wire_drag = None;
                         }
                     }
 
@@ -2096,6 +2408,7 @@ impl App {
                     if response.dragged_by(egui::PointerButton::Middle)
                         || (response.dragged_by(egui::PointerButton::Primary)
                             && drag.is_none()
+                            && wire_drag.is_none()
                             && *tool == Tool::Select)
                     {
                         *auto_fit = false;
@@ -2270,7 +2583,23 @@ impl App {
                         xf,
                         zoom: xf.zoom,
                         ink: symbols::INK,
+                        signals: &probe_states,
                     };
+
+                    // Components (EWB hides node markers by default).
+                    for c in &sch.components {
+                        if c.is_node_marker() {
+                            continue;
+                        }
+                        let (min, max) = symbols::component_bounds(sch, c);
+                        let r = xf.rect(min - Vec2::splat(30.0), max + Vec2::splat(30.0));
+                        if !clip.intersects(r) {
+                            continue;
+                        }
+                        let selected = *selection == Some(Selection::Component(c.id));
+                        let hovered = hovered_comp == Some(c.id) && *tool == Tool::Select;
+                        symbols::draw_component(&pctx, sch, c, selected, hovered);
+                    }
 
                     // Wires.
                     for (i, wire) in sch.wires.iter().enumerate() {
@@ -2305,21 +2634,6 @@ impl App {
                             screen.clone(),
                             Stroke::new(w_base, if selected { symbols::SELECT } else { base }),
                         ));
-                    }
-
-                    // Components (EWB hides node markers by default).
-                    for c in &sch.components {
-                        if c.is_node_marker() {
-                            continue;
-                        }
-                        let (min, max) = symbols::component_bounds(sch, c);
-                        let r = xf.rect(min - Vec2::splat(30.0), max + Vec2::splat(30.0));
-                        if !clip.intersects(r) {
-                            continue;
-                        }
-                        let selected = *selection == Some(Selection::Component(c.id));
-                        let hovered = hovered_comp == Some(c.id) && *tool == Tool::Select;
-                        symbols::draw_component(&pctx, sch, c, selected, hovered);
                     }
 
                     // Ghost preview for placement.
@@ -2391,6 +2705,21 @@ impl App {
             self.open_wordgen(id);
         }
         if let Some(id) = open_la_req {
+            if self.logic_analyzer.element != Some(id) {
+                let pos = self.logic_analyzer.pos;
+                let auto_pos = self.logic_analyzer.auto_pos;
+                self.logic_analyzer = LogicAnalyzerUi::default();
+                self.logic_analyzer.pos = pos;
+                self.logic_analyzer.auto_pos = auto_pos;
+                if let Some(ls) = self
+                    .doc
+                    .as_ref()
+                    .and_then(|d| d.schematic.instrument_settings.as_ref())
+                    .and_then(|s| s.logic_analyzer.as_ref())
+                {
+                    self.logic_analyzer.apply_settings(ls);
+                }
+            }
             self.logic_analyzer.open = true;
             self.logic_analyzer.element = Some(id);
         }
@@ -3051,6 +3380,7 @@ impl App {
         }
         let mut open = self.wordgen.open;
         let mut pos = self.wordgen.pos;
+        let mut auto_pos = self.wordgen.auto_pos;
         let mut address_edit = self.wordgen.address_edit;
         let mut current_addr = self.wordgen.current_addr;
         let mut initial = self.wordgen.initial;
@@ -3058,28 +3388,36 @@ impl App {
         let mut edit_text = self.wordgen.edit_text.clone();
         let mut initial_text = self.wordgen.initial_text.clone();
         let mut final_text = self.wordgen.final_text.clone();
+        let mut ascii_text = self.wordgen.ascii_text.clone();
         let mut data = self.wordgen.data.clone();
-        let mut freq = self.wordgen.freq.clone();
+        let mut freq_text = self.wordgen.freq_text.clone();
+        let mut freq_hz = self.wordgen.freq_hz;
         let mut cycle = self.wordgen.cycle;
         let mut burst = self.wordgen.burst;
         let mut external_trigger = self.wordgen.external_trigger;
-        let mut auto_pos = self.wordgen.auto_pos;
-        let mut action: Option<u8> = None; // 1 step, 2 burst, 3 pattern reset
+        let mut trigger_rising = self.wordgen.trigger_rising;
+        let mut trigger_enabled = self.wordgen.trigger_enabled;
+        let mut data_ready = self.wordgen.data_ready;
+        let mut breakpoint = self.wordgen.breakpoint;
+        let mut pattern_open = self.wordgen.pattern_open;
+        let mut pattern_pos = self.wordgen.pattern_pos;
+        let mut action: Option<u8> = None; // 1 step, 2 burst, 4 cycle on, 5 cycle off
+        let mut word_edited = false;
+        let mut data_changed = false;
+        let mut freq_changed = false;
 
         if auto_pos {
             let screen = ctx.input(|i| i.screen_rect());
             pos = Pos2::new(
                 (screen.width() * 0.15)
                     .max(8.0)
-                    .min((screen.width() - 380.0).max(8.0)),
+                    .min((screen.width() - 415.0).max(8.0)),
                 (screen.height() - 460.0)
                     .max(56.0)
                     .min((screen.height() - 430.0).max(56.0)),
             );
         }
-        let word_at = |a: u16, data: &HashMap<u16, u16>| -> u16 {
-            data.get(&a).copied().unwrap_or(a)
-        };
+        let word_of = |a: u16, d: &HashMap<u16, u16>| -> u16 { d.get(&a).copied().unwrap_or(0) };
 
         egui::Window::new("ewb_wordgen")
             .title_bar(false)
@@ -3102,11 +3440,11 @@ impl App {
                         .fill(EWB_SILVER)
                         .inner_margin(Margin::symmetric(6, 5))
                         .show(ui, |ui| {
-                            ui.set_width(372.0);
+                            ui.set_width(402.0);
                             ui.horizontal_top(|ui| {
                                 // Left pattern list (addresses Initial..Final), like EWB's list box.
                                 let (rect, _) =
-                                    ui.allocate_exact_size(vec2(62.0, 236.0), Sense::hover());
+                                    ui.allocate_exact_size(vec2(88.0, 238.0), Sense::hover());
                                 let p = ui.painter_at(rect);
                                 p.rect_filled(rect, 0.0, Color32::WHITE);
                                 p.rect_stroke(
@@ -3143,19 +3481,36 @@ impl App {
                                         Stroke::new(1.1_f32, Color32::BLACK),
                                     );
                                 }
-                                let top_addr = initial;
                                 let max_rows = 14usize;
+                                let range_len = (final_word as i32 - initial as i32 + 1).max(1)
+                                    as usize;
+                                let top_addr = if current_addr < initial {
+                                    initial
+                                } else if (current_addr - initial) as usize >= max_rows {
+                                    current_addr.saturating_sub((max_rows - 1) as u16)
+                                } else if range_len <= max_rows {
+                                    initial
+                                } else {
+                                    initial
+                                };
                                 for i in 0..max_rows {
                                     let a = top_addr.saturating_add(i as u16);
-                                    if a > final_word && i > 0 {
+                                    if a > final_word && a != initial {
                                         break;
                                     }
                                     let row = Rect::from_min_size(
                                         pos2(rect.left() + 2.0, rect.top() + 4.0 + i as f32 * 15.0),
-                                        vec2(46.0, 14.0),
+                                        vec2(70.0, 14.0),
                                     );
                                     if a == current_addr {
                                         p.rect_filled(row, 0.0, Color32::BLACK);
+                                    } else if a == address_edit {
+                                        p.rect_stroke(
+                                            row,
+                                            0.0,
+                                            Stroke::new(1.0_f32, Color32::from_rgb(0, 0, 180)),
+                                            StrokeKind::Inside,
+                                        );
                                     }
                                     let col = if a == current_addr {
                                         Color32::WHITE
@@ -3163,10 +3518,10 @@ impl App {
                                         Color32::BLACK
                                     };
                                     p.text(
-                                        pos2(row.left() + 3.0, row.top()),
+                                        pos2(row.left() + 2.0, row.top()),
                                         Align2::LEFT_TOP,
-                                        format!("{a:04X}"),
-                                        FontId::monospace(10.5),
+                                        format!("{a:04X} {:04X}", word_of(a, &data)),
+                                        FontId::monospace(9.5),
                                         col,
                                     );
                                     let resp = ui.interact(
@@ -3182,33 +3537,36 @@ impl App {
 
                                 ui.add_space(2.0);
                                 ui.vertical(|ui| {
-                                    ui.set_width(290.0);
-                                    ewb_group(ui, "Address", 284.0, |ui| {
+                                    ui.set_width(292.0);
+                                    ewb_group(ui, "Address", 286.0, |ui| {
                                         ui.horizontal_top(|ui| {
                                             ui.vertical(|ui| {
                                                 ui.spacing_mut().item_spacing = vec2(3.0, 3.0);
                                                 // Edit
                                                 ui.horizontal(|ui| {
-                                                    ui.add_sized([40.0, 18.0], egui::Label::new(RichText::new("Edit").size(11.0).color(Color32::BLACK)));
-                                                    if ewb_edit_field(ui, &mut edit_text, 48.0).changed() {
+                                                    ui.add_sized([44.0, 18.0], egui::Label::new(RichText::new("Edit").size(11.0).color(Color32::BLACK)));
+                                                    if ewb_edit_field(ui, &mut edit_text, 46.0).changed() {
                                                         edit_text = edit_text.chars().filter(|c| c.is_ascii_hexdigit()).take(4).collect::<String>().to_ascii_uppercase();
                                                         if let Ok(v) = u16::from_str_radix(&edit_text, 16) { address_edit = v; }
                                                     }
                                                 });
                                                 ui.horizontal(|ui| {
-                                                    ui.add_sized([40.0, 18.0], egui::Label::new(RichText::new("Current").size(11.0).color(Color32::BLACK)));
-                                                    ewb_static_field(ui, &format!("{current_addr:04X}"), 48.0);
+                                                    ui.add_sized([44.0, 18.0], egui::Label::new(RichText::new("Current").size(11.0).color(Color32::BLACK)));
+                                                    if ewb_static_field(ui, &format!("{current_addr:04X}"), 46.0).clicked() {
+                                                        address_edit = current_addr;
+                                                        edit_text = format!("{address_edit:04X}");
+                                                    }
                                                 });
                                                 ui.horizontal(|ui| {
-                                                    ui.add_sized([40.0, 18.0], egui::Label::new(RichText::new("Initial").size(11.0).color(Color32::BLACK)));
-                                                    if ewb_edit_field(ui, &mut initial_text, 48.0).changed() {
+                                                    ui.add_sized([44.0, 18.0], egui::Label::new(RichText::new("Initial").size(11.0).color(Color32::BLACK)));
+                                                    if ewb_edit_field(ui, &mut initial_text, 46.0).changed() {
                                                         initial_text = initial_text.chars().filter(|c| c.is_ascii_hexdigit()).take(4).collect::<String>().to_ascii_uppercase();
                                                         if let Ok(v) = u16::from_str_radix(&initial_text, 16) { initial = v; }
                                                     }
                                                 });
                                                 ui.horizontal(|ui| {
-                                                    ui.add_sized([40.0, 18.0], egui::Label::new(RichText::new("Final").size(11.0).color(Color32::BLACK)));
-                                                    if ewb_edit_field(ui, &mut final_text, 48.0).changed() {
+                                                    ui.add_sized([44.0, 18.0], egui::Label::new(RichText::new("Final").size(11.0).color(Color32::BLACK)));
+                                                    if ewb_edit_field(ui, &mut final_text, 46.0).changed() {
                                                         final_text = final_text.chars().filter(|c| c.is_ascii_hexdigit()).take(4).collect::<String>().to_ascii_uppercase();
                                                         if let Ok(v) = u16::from_str_radix(&final_text, 16) { final_word = v; }
                                                     }
@@ -3217,87 +3575,260 @@ impl App {
                                             ui.add_space(4.0);
                                             ui.vertical(|ui| {
                                                 ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
-                                                if ewb_button(ui, "Cycle", cycle, 72.0).clicked() {
+                                                if ewb_button(ui, "Cycle", cycle, 74.0).clicked() {
                                                     cycle = !cycle;
                                                     burst = false;
                                                     if cycle {
                                                         current_addr = initial;
                                                         action = Some(4);
+                                                    } else {
+                                                        action = Some(5);
                                                     }
                                                 }
-                                                if ewb_button(ui, "Burst", burst, 72.0).clicked() {
+                                                if ewb_button(ui, "Burst", burst, 74.0).clicked() {
                                                     burst = true;
                                                     cycle = false;
                                                     action = Some(2);
                                                 }
-                                                if ewb_button(ui, "Step", false, 72.0).clicked() {
+                                                if ewb_button(ui, "Step", false, 74.0).clicked() {
                                                     action = Some(1);
                                                 }
-                                                if ewb_button(ui, "Breakpoint", false, 72.0).clicked() {}
-                                                if ewb_button(ui, "Pattern...", false, 72.0).clicked() {
-                                                    action = Some(3);
+                                                if ewb_button(ui, "Breakpoint", breakpoint.is_some(), 74.0).clicked() {
+                                                    breakpoint = if breakpoint.is_some() { None } else { Some(current_addr) };
+                                                }
+                                                if ewb_button(ui, "Pattern...", pattern_open, 74.0).clicked() {
+                                                    pattern_open = !pattern_open;
+                                                    if pattern_pos.x < 0.0 {
+                                                        pattern_pos = pos + vec2(30.0, 30.0);
+                                                    }
                                                 }
                                             });
                                         });
                                     });
                                     ui.add_space(2.0);
-                                    ewb_group(ui, "Trigger", 284.0, |ui| {
+                                    ewb_group(ui, "Trigger", 286.0, |ui| {
                                         ui.horizontal(|ui| {
-                                            if ewb_button(ui, "Internal", !external_trigger, 60.0).clicked() { external_trigger = false; }
-                                            if ewb_button(ui, "External", external_trigger, 60.0).clicked() { external_trigger = true; }
-                                            ewb_wave_button(ui, true);
-                                            ewb_wave_button(ui, false);
-                                            ewb_radio(ui, false);
-                                        });
-                                    });
-                                    ui.add_space(2.0);
-                                    ewb_group(ui, "Frequency", 284.0, |ui| {
-                                        ui.horizontal(|ui| {
-                                            if ewb_edit_field(ui, &mut freq, 56.0).changed() {
-                                                freq = freq.chars().filter(|c| c.is_ascii_digit() || *c == '.').take(6).collect();
+                                            if ewb_button(ui, "Internal", !external_trigger, 58.0).clicked() { external_trigger = false; }
+                                            if ewb_button(ui, "External", external_trigger, 58.0).clicked() { external_trigger = true; }
+                                            if ewb_wave_button(ui, true, trigger_enabled && trigger_rising).clicked() {
+                                                trigger_enabled = true;
+                                                trigger_rising = true;
                                             }
-                                            ui.add_space(30.0);
-                                            ui.label(RichText::new("Data ready").size(11.0).color(Color32::BLACK));
-                                            ewb_radio(ui, false);
+                                            if ewb_wave_button(ui, false, trigger_enabled && !trigger_rising).clicked() {
+                                                trigger_enabled = true;
+                                                trigger_rising = false;
+                                            }
+                                            if ewb_radio(ui, trigger_enabled).clicked() {
+                                                trigger_enabled = !trigger_enabled;
+                                            }
                                         });
                                     });
                                     ui.add_space(2.0);
-                                    let edit_word = word_at(address_edit, &data);
+                                    ewb_group(ui, "Frequency", 286.0, |ui| {
+                                        ui.horizontal(|ui| {
+                                            if ewb_edit_field(ui, &mut freq_text, 56.0).changed() {
+                                                freq_text = freq_text.chars().filter(|c| c.is_ascii_digit() || *c == '.').take(8).collect();
+                                                if let Ok(v) = freq_text.parse::<f64>() {
+                                                    if v > 0.0 && (v - freq_hz).abs() > 1e-12 {
+                                                        freq_hz = v;
+                                                        freq_changed = true;
+                                                    }
+                                                }
+                                            }
+                                            ui.label(RichText::new("Hz").size(10.5).color(Color32::BLACK));
+                                            ui.add_space(6.0);
+                                            ui.label(RichText::new("Data ready").size(11.0).color(Color32::BLACK));
+                                            if ewb_radio(ui, data_ready).clicked() {
+                                                data_ready = !data_ready;
+                                            }
+                                        });
+                                    });
+                                    ui.add_space(2.0);
+                                    let edit_word = word_of(address_edit, &data);
                                     ui.horizontal(|ui| {
                                         ui.label(RichText::new("ASCII").size(11.0).color(Color32::BLACK));
-                                        ewb_static_field(ui, &format!("{:02X}", edit_word & 0xFF), 34.0);
-                                        ui.add_space(18.0);
+                                        let ascii_resp = ewb_edit_field(ui, &mut ascii_text, 30.0);
+                                        if ascii_resp.changed() {
+                                            ascii_text = ascii_text.chars().filter(|c| c.is_ascii_hexdigit()).take(2).collect::<String>().to_ascii_uppercase();
+                                            if let Ok(v) = u8::from_str_radix(&ascii_text, 16) {
+                                                let nw = (edit_word & 0xFF00) | v as u16;
+                                                if nw == 0 { data.remove(&address_edit); } else { data.insert(address_edit, nw); }
+                                                word_edited = true;
+                                            }
+                                        }
+                                        let canonical = format!("{:02X}", word_of(address_edit, &data) & 0xFF);
+                                        if !ascii_resp.has_focus() && ascii_text != canonical {
+                                            ascii_text = canonical;
+                                        }
+                                        ui.add_space(10.0);
                                         ui.label(RichText::new("Binary").size(11.0).color(Color32::BLACK));
-                                        let bstr = format!(
-                                            "{:04b} {:04b} {:04b} {:04b}",
-                                            (edit_word >> 12) & 0xF,
-                                            (edit_word >> 8) & 0xF,
-                                            (edit_word >> 4) & 0xF,
-                                            edit_word & 0xF
-                                        );
-                                        ewb_static_field(ui, &bstr, 138.0);
+                                        if let Some(nw) = ewb_binary_field(ui, edit_word, 132.0) {
+                                            if nw == 0 { data.remove(&address_edit); } else { data.insert(address_edit, nw); }
+                                            word_edited = true;
+                                        }
                                     });
                                 });
                             });
-                            ui.add_space(6.0);
+                            ui.add_space(5.0);
                             ui.horizontal(|ui| {
                                 ui.add_space(2.0);
-                                let mut led_word = word_at(address_edit, &data);
-                                for k in 0..16u16 {
-                                    let on = (led_word >> k) & 1 == 1;
+                                let edit_word = word_of(address_edit, &data);
+                                let mut led_click: Option<u16> = None;
+                                for bit in (0..16u16).rev() {
+                                    let on = (edit_word >> bit) & 1 == 1;
                                     if ewb_led(ui, on).clicked() {
-                                        led_word ^= 1 << k;
-                                        data.insert(address_edit, led_word);
+                                        led_click = Some(bit);
                                     }
                                     ui.add_space(1.0);
                                 }
+                                if let Some(bit) = led_click {
+                                    let nw = edit_word ^ (1 << bit);
+                                    if nw == 0 { data.remove(&address_edit); } else { data.insert(address_edit, nw); }
+                                    word_edited = true;
+                                }
                             });
+                            ui.add_space(2.0);
+                            ui.label(
+                                RichText::new("Click LEDs/bits or edit ASCII to set the word at Edit address; Step/Burst/Cycle run Initial..Final.")
+                                    .size(9.5)
+                                    .color(Color32::from_rgb(70, 70, 70)),
+                            );
                         });
                 });
             });
 
+        // Pattern editor dialog (editable words for every address in Initial..Final).
+        if pattern_open {
+            let mut still_open = true;
+            if pattern_pos.x < 0.0 {
+                pattern_pos = pos + vec2(30.0, 30.0);
+            }
+            let mut preset: Option<u8> = None; // 1 clear, 2 up, 3 down, 4 shift right, 5 shift left
+            let max_display = 512usize;
+            let last = final_word.max(initial);
+            egui::Window::new("ewb_wordgen_pattern")
+                .title_bar(false)
+                .collapsible(false)
+                .resizable(false)
+                .fixed_pos(pattern_pos)
+                .frame(
+                    Frame::default()
+                        .fill(EWB_SILVER)
+                        .stroke(Stroke::new(1.5_f32, EWB_DARK))
+                        .corner_radius(0)
+                        .inner_margin(Margin::same(0)),
+                )
+                .show(ctx, |ui| {
+                    classic_scope(ui, |ui| {
+                        ewb_titlebar(ui, "Pattern — Word Generator", &mut pattern_pos, &mut still_open);
+                        Frame::default()
+                            .fill(EWB_SILVER)
+                            .inner_margin(Margin::symmetric(8, 6))
+                            .show(ui, |ui| {
+                                ui.set_width(310.0);
+                                ui.horizontal(|ui| {
+                                    if ewb_button(ui, "Clear", false, 56.0).clicked() { preset = Some(1); }
+                                    if ewb_button(ui, "Up count", false, 64.0).clicked() { preset = Some(2); }
+                                    if ewb_button(ui, "Down", false, 52.0).clicked() { preset = Some(3); }
+                                    if ewb_button(ui, "Shift >", false, 56.0).clicked() { preset = Some(4); }
+                                    if ewb_button(ui, "Shift <", false, 56.0).clicked() { preset = Some(5); }
+                                });
+                                ui.add_space(4.0);
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new("Addr").size(10.5).color(Color32::BLACK));
+                                    ui.add_space(22.0);
+                                    ui.label(RichText::new("Word (hex)").size(10.5).color(Color32::BLACK));
+                                });
+                                ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                                    let mut shown = 0usize;
+                                    let mut a = initial;
+                                    loop {
+                                        if shown >= max_display { break; }
+                                        let val = word_of(a, &data);
+                                        let (row_rect, row_resp) = ui.allocate_exact_size(vec2(220.0, 16.0), Sense::click());
+                                        let rp = ui.painter_at(row_rect);
+                                        if a == current_addr {
+                                            rp.rect_filled(row_rect, 0.0, Color32::BLACK);
+                                        } else if row_resp.hovered() {
+                                            rp.rect_filled(row_rect, 0.0, Color32::from_rgb(215, 222, 232));
+                                        }
+                                        let col = if a == current_addr { Color32::WHITE } else { Color32::BLACK };
+                                        rp.text(
+                                            pos2(row_rect.left() + 3.0, row_rect.top() + 1.0),
+                                            Align2::LEFT_TOP,
+                                            format!("{a:04X}  {val:04X}"),
+                                            FontId::monospace(11.0),
+                                            col,
+                                        );
+                                        if row_resp.clicked() {
+                                            address_edit = a;
+                                            edit_text = format!("{a:04X}");
+                                        }
+                                        shown += 1;
+                                        if a >= last || a == u16::MAX { break; }
+                                        a += 1;
+                                    }
+                                });
+                                ui.add_space(3.0);
+                                ui.label(RichText::new("Click a row to select its address (0000 = word); edit with LEDs / Binary / ASCII in the main window.").size(9.5).color(Color32::from_rgb(70, 70, 70)));
+                            });
+                    });
+                });
+            if let Some(p) = preset {
+                match p {
+                    1 => data.clear(),
+                    2 => {
+                        data.clear();
+                        let mut a = initial;
+                        loop {
+                            let v = a.wrapping_sub(initial);
+                            if v != 0 { data.insert(a, v); }
+                            if a >= last || a == u16::MAX { break; }
+                            a += 1;
+                        }
+                    }
+                    3 => {
+                        data.clear();
+                        let mut a = initial;
+                        loop {
+                            let v = last.wrapping_sub(a);
+                            if v != 0 { data.insert(a, v); }
+                            if a >= last || a == u16::MAX { break; }
+                            a += 1;
+                        }
+                    }
+                    4 => {
+                        let mut a = initial;
+                        loop {
+                            let v = word_of(a, &data) >> 1;
+                            if v == 0 { data.remove(&a); } else { data.insert(a, v); }
+                            if a >= last || a == u16::MAX { break; }
+                            a += 1;
+                        }
+                    }
+                    5 => {
+                        let mut a = initial;
+                        loop {
+                            let v = word_of(a, &data) << 1;
+                            if v == 0 { data.remove(&a); } else { data.insert(a, v); }
+                            if a >= last || a == u16::MAX { break; }
+                            a += 1;
+                        }
+                    }
+                    _ => {}
+                }
+                data_changed = true;
+            }
+            pattern_open = still_open;
+        }
+
+        // Write UI state back.
+        if initial > final_word {
+            final_word = initial;
+        }
         self.wordgen.open = open;
         self.wordgen.pos = pos;
+        self.wordgen.auto_pos = auto_pos;
         self.wordgen.address_edit = address_edit;
         self.wordgen.current_addr = current_addr;
         self.wordgen.initial = initial;
@@ -3305,41 +3836,72 @@ impl App {
         self.wordgen.edit_text = edit_text;
         self.wordgen.initial_text = initial_text;
         self.wordgen.final_text = final_text;
+        self.wordgen.ascii_text = ascii_text;
         self.wordgen.data = data;
-        self.wordgen.freq = freq;
+        self.wordgen.freq_text = freq_text;
+        self.wordgen.freq_hz = freq_hz;
         self.wordgen.cycle = cycle;
         self.wordgen.burst = burst;
         self.wordgen.external_trigger = external_trigger;
-        self.wordgen.auto_pos = auto_pos;
+        self.wordgen.trigger_rising = trigger_rising;
+        self.wordgen.trigger_enabled = trigger_enabled;
+        self.wordgen.data_ready = data_ready;
+        self.wordgen.breakpoint = breakpoint;
+        self.wordgen.pattern_open = pattern_open;
+        self.wordgen.pattern_pos = pattern_pos;
 
+        if freq_changed {
+            let period_ms = 1000.0 / self.wordgen.freq_hz.max(0.001);
+            self.logic_analyzer.clock_period_ms = period_ms;
+            self.logic_analyzer.clock_period_text = format!("{:.6}", period_ms)
+                .trim_end_matches('0')
+                .trim_end_matches('.')
+                .to_string();
+        }
+        if word_edited || data_changed {
+            self.sync_wordgen_inputs();
+            self.run_digital_silent();
+        }
         match action {
             Some(1) => {
                 self.wordgen_step();
                 self.status = format!("Word Generator: step to {:04X}", self.wordgen.current_addr);
             }
             Some(2) => {
-                self.logic_analyzer.history.clear();
+                self.logic_analyzer.clear_capture();
                 self.wordgen_burst();
-                self.status = format!("Word Generator: burst {:04X}..{:04X}", self.wordgen.initial, self.wordgen.final_word);
-            }
-            Some(3) => {
-                self.wordgen_pattern_reset();
+                self.status = format!(
+                    "Word Generator: burst {:04X}..{:04X}",
+                    self.wordgen.initial, self.wordgen.final_word
+                );
             }
             Some(4) => {
+                self.logic_analyzer.clear_capture();
                 self.wordgen.cycle = true;
-                self.wordgen.cycle_last = 0.0;
-                self.logic_analyzer.history.clear();
-                self.run_digital_silent();
+                self.wordgen.burst = false;
+                self.wordgen.current_addr = self.wordgen.initial;
+                self.run_digital_step();
+                self.wordgen.cycle_last = ctx.input(|i| i.time);
+                self.status = "Word Generator: cycle running".into();
+            }
+            Some(5) => {
+                self.wordgen.cycle = false;
+                self.status = "Word Generator: cycle stopped".into();
             }
             _ => {}
         }
         if self.wordgen.cycle {
+            let period = (1.0 / self.wordgen.freq_hz.max(0.01)).max(0.05);
             let now = ctx.input(|i| i.time);
-            if now - self.wordgen.cycle_last >= 0.20 {
+            if now - self.wordgen.cycle_last >= period {
                 self.wordgen.cycle_last = now;
                 self.wordgen_step();
+                if self.wordgen.breakpoint == Some(self.wordgen.current_addr) {
+                    self.wordgen.cycle = false;
+                    self.status = format!("Word Generator: breakpoint at {:04X}", self.wordgen.current_addr);
+                }
             }
-            ctx.request_repaint_after(std::time::Duration::from_millis(60));
+            ctx.request_repaint_after(std::time::Duration::from_millis(25));
         }
     }
 
@@ -3349,18 +3911,33 @@ impl App {
         }
         let mut open = self.logic_analyzer.open;
         let mut pos = self.logic_analyzer.pos;
-        let history = self.logic_analyzer.history.clone();
         let mut auto_pos = self.logic_analyzer.auto_pos;
+        let history = self.logic_analyzer.history.clone();
+        let n = history.len();
         let mut action: Option<u8> = None; // 1 stop, 2 reset, 3 run
+        let mut clocks_per_div = self.logic_analyzer.clocks_per_div;
+        let mut cpd_text = self.logic_analyzer.cpd_text.clone();
+        let mut clock_external = self.logic_analyzer.clock_external;
+        let mut clock_qualifier = self.logic_analyzer.clock_qualifier;
+        let clock_period_ms = self.logic_analyzer.clock_period_ms;
+        let mut trigger_qualifier = self.logic_analyzer.trigger_qualifier;
+        let trigger_pos = self.logic_analyzer.trigger_pos;
+        let mut t1 = self.logic_analyzer.t1;
+        let mut t2 = self.logic_analyzer.t2;
+        let mut drag_cursor = self.logic_analyzer.drag_cursor;
+        let mut show_clock_set = self.logic_analyzer.show_clock_set;
+        let mut show_trigger_set = self.logic_analyzer.show_trigger_set;
+        let mut scroll = self.logic_analyzer.scroll_samples;
+
         if auto_pos {
             let screen = ctx.input(|i| i.screen_rect());
             pos = Pos2::new(
                 (screen.width() - 560.0)
                     .max(8.0)
                     .min((screen.width() - 550.0).max(8.0)),
-                (screen.height() - 500.0)
+                (screen.height() - 520.0)
                     .max(56.0)
-                    .min((screen.height() - 470.0).max(56.0)),
+                    .min((screen.height() - 500.0).max(56.0)),
             );
         }
 
@@ -3386,7 +3963,7 @@ impl App {
                         .inner_margin(Margin::symmetric(7, 6))
                         .show(ui, |ui| {
                             ui.set_width(520.0);
-                            let (rect, _) = ui.allocate_exact_size(vec2(520.0, 286.0), Sense::hover());
+                            let (rect, response) = ui.allocate_exact_size(vec2(520.0, 286.0), Sense::click_and_drag());
                             let p = ui.painter_at(rect);
                             p.rect_filled(rect, 0.0, EWB_SILVER);
                             p.rect_stroke(rect, 0.0, Stroke::new(1.0_f32, EWB_DARK), StrokeKind::Inside);
@@ -3397,6 +3974,19 @@ impl App {
                             p.rect_filled(grid, 0.0, Color32::WHITE);
                             p.rect_stroke(grid, 0.0, Stroke::new(1.0_f32, Color32::BLACK), StrokeKind::Inside);
                             let row_h = grid.height() / 16.0;
+                            let div_w = grid.width() / 10.0;
+                            // Faint vertical division lines make the time scale visible.
+                            for d in 1..10 {
+                                let x = grid.left() + d as f32 * div_w;
+                                let mut y = grid.top() + 4.0;
+                                while y < grid.bottom() - 2.0 {
+                                    p.line_segment(
+                                        [pos2(x, y), pos2(x, (y + 1.5).min(grid.bottom() - 2.0))],
+                                        Stroke::new(0.8_f32, Color32::from_rgb(215, 215, 215)),
+                                    );
+                                    y += 5.0;
+                                }
+                            }
                             for k in 0..16usize {
                                 let y = grid.top() + (k as f32 + 0.5) * row_h;
                                 let mut x = grid.left() + 8.0;
@@ -3410,143 +4000,432 @@ impl App {
                                 let c = pos2(rect.left() + 14.0, y);
                                 p.circle(c, 6.0, Color32::WHITE, Stroke::new(1.0_f32, Color32::BLACK));
                             }
-                            // Draw captured digital waveforms.
-                            if !history.is_empty() {
-                                let n = history.len();
-                                let x0 = grid.left() + 8.0;
-                                let usable = grid.width() - 16.0;
-                                let sw = (usable / n as f32).clamp(1.0, 22.0);
+                            // Horizontal scale: clocks (samples) per division.
+                            let samples_per_div = clocks_per_div.max(1) as f32;
+                            let px_per_sample = (div_w / samples_per_div).max(0.5);
+                            let inner_w = grid.width() - 16.0;
+                            let visible = (inner_w / px_per_sample).max(1.0);
+                            let max_scroll = (n as f32 - visible).max(0.0);
+                            if n > 0 {
+                                scroll = scroll.clamp(0.0, max_scroll);
+                            } else {
+                                scroll = 0.0;
+                            }
+                            let x_of = |s: f32| grid.left() + 8.0 + (s - scroll) * px_per_sample;
+                            let clipped = p.with_clip_rect(grid.shrink(1.0));
+                            if n > 0 {
                                 let trace_col = Color32::BLACK;
                                 for k in 0..16usize {
                                     let row_y = grid.top() + (k as f32 + 0.5) * row_h;
-                                    let hi = row_y - row_h * 0.30;
-                                    let lo = row_y + row_h * 0.30;
+                                    let hi = row_y - row_h * 0.32;
+                                    let lo = row_y + row_h * 0.32;
                                     let mut prev: Option<bool> = None;
                                     for i in 0..n {
                                         let Some(val) = history[i][k] else {
                                             prev = None;
                                             continue;
                                         };
-                                        let xa = x0 + i as f32 * sw;
-                                        let xb = xa + sw;
-                                        let y = if val { hi } else { lo };
-                                        p.line_segment([pos2(xa, y), pos2(xb, y)], Stroke::new(1.3_f32, trace_col));
-                                        if let Some(pv) = prev {
-                                            if pv != val {
-                                                p.line_segment(
+                                        let xa = x_of(i as f32);
+                                        let xb = x_of(i as f32 + 1.0);
+                                        if xb >= grid.left() + 1.0 && xa <= grid.right() - 1.0 {
+                                            let y = if val { hi } else { lo };
+                                            clipped.line_segment(
+                                                [pos2(xa.max(grid.left() + 1.0), y), pos2(xb.min(grid.right() - 1.0), y)],
+                                                Stroke::new(1.35_f32, trace_col),
+                                            );
+                                            if prev != Some(val) {
+                                                clipped.line_segment(
                                                     [pos2(xa, hi), pos2(xa, lo)],
-                                                    Stroke::new(1.3_f32, trace_col),
+                                                    Stroke::new(1.35_f32, trace_col),
                                                 );
                                             }
-                                        } else {
-                                            p.line_segment(
-                                                [pos2(xa, hi), pos2(xa, lo)],
-                                                Stroke::new(1.3_f32, trace_col),
-                                            );
                                         }
                                         prev = Some(val);
                                     }
                                 }
                             }
-                            // red / blue vertical cursors with triangle markers
-                            let xr = grid.left() + 3.0;
-                            let xb = grid.right() - 3.0;
-                            p.line_segment([pos2(xr, grid.top()), pos2(xr, grid.bottom())], Stroke::new(1.4_f32, Color32::from_rgb(255, 0, 0)));
-                            p.line_segment([pos2(xb, grid.top()), pos2(xb, grid.bottom())], Stroke::new(1.4_f32, Color32::from_rgb(0, 0, 255)));
-                            for (x, col) in [(xr, Color32::from_rgb(255, 0, 0)), (xb, Color32::from_rgb(0, 0, 255))] {
-                                p.add(Shape::convex_polygon(
-                                    vec![pos2(x - 4.0, grid.top() - 8.0), pos2(x + 4.0, grid.top() - 8.0), pos2(x, grid.top() - 1.0)],
-                                    col,
-                                    Stroke::NONE,
-                                ));
+                            // Trigger marker (green) at the sample matching the trigger pattern.
+                            if let Some(tp) = trigger_pos {
+                                if tp < n {
+                                    let xt = x_of(tp as f32);
+                                    if xt >= grid.left() && xt <= grid.right() {
+                                        p.line_segment(
+                                            [pos2(xt, grid.top() + 1.0), pos2(xt, grid.bottom() - 1.0)],
+                                            Stroke::new(1.1_f32, Color32::from_rgb(0, 150, 0)),
+                                        );
+                                    }
+                                }
                             }
-                            let sb = Rect::from_min_size(pos2(rect.left() + 4.0, rect.bottom() - 6.0), vec2(rect.width() - 8.0, 10.0));
+                            // Cursors T1 (red) and T2 (blue), draggable.
+                            let max_idx = n.saturating_sub(1) as f32;
+                            if n > 0 {
+                                t1 = t1.clamp(0.0, max_idx);
+                                t2 = t2.clamp(0.0, max_idx);
+                                if drag_cursor.is_some() {
+                                    if let Some(pp) = response.interact_pointer_pos() {
+                                        if response.dragged_by(egui::PointerButton::Primary) {
+                                            let s = scroll + (pp.x - (grid.left() + 8.0)) / px_per_sample;
+                                            let s = s.clamp(0.0, max_idx);
+                                            match drag_cursor {
+                                                Some(1) => t1 = s,
+                                                Some(2) => t2 = s,
+                                                _ => {}
+                                            }
+                                        }
+                                    }
+                                    if response.drag_stopped() || !response.dragged_by(egui::PointerButton::Primary) {
+                                        drag_cursor = None;
+                                    }
+                                }
+                                let x1 = x_of(t1).clamp(grid.left() + 1.0, grid.right() - 1.0);
+                                let x2 = x_of(t2).clamp(grid.left() + 1.0, grid.right() - 1.0);
+                                if response.drag_started_by(egui::PointerButton::Primary) {
+                                    if let Some(pp) = response.interact_pointer_pos() {
+                                        if pp.x >= grid.left() && pp.x <= grid.right() && pp.y >= grid.top() && pp.y <= grid.bottom() {
+                                            let d1 = (pp.x - x1).abs();
+                                            let d2 = (pp.x - x2).abs();
+                                            if d1.min(d2) <= 8.0 {
+                                                drag_cursor = Some(if d1 <= d2 { 1 } else { 2 });
+                                            }
+                                        }
+                                    }
+                                }
+                                let x1 = x_of(t1).clamp(grid.left() + 1.0, grid.right() - 1.0);
+                                let x2 = x_of(t2).clamp(grid.left() + 1.0, grid.right() - 1.0);
+                                let red = Color32::from_rgb(255, 0, 0);
+                                let blue = Color32::from_rgb(0, 0, 255);
+                                p.line_segment([pos2(x1, grid.top()), pos2(x1, grid.bottom())], Stroke::new(1.4_f32, red));
+                                p.line_segment([pos2(x2, grid.top()), pos2(x2, grid.bottom())], Stroke::new(1.4_f32, blue));
+                                for (x, col) in [(x1, red), (x2, blue)] {
+                                    p.add(Shape::convex_polygon(
+                                        vec![
+                                            pos2(x - 4.0, grid.top() - 8.0),
+                                            pos2(x + 4.0, grid.top() - 8.0),
+                                            pos2(x, grid.top() - 1.0),
+                                        ],
+                                        col,
+                                        Stroke::NONE,
+                                    ));
+                                }
+                            }
+                            let sb = Rect::from_min_size(
+                                pos2(grid.left(), grid.bottom() + 2.0),
+                                vec2(grid.width(), 6.0),
+                            );
                             p.rect_filled(sb, 0.0, Color32::WHITE);
-                            p.rect_stroke(sb, 0.0, Stroke::new(1.0_f32, Color32::from_rgb(100, 100, 100)), StrokeKind::Inside);
+                            p.rect_stroke(
+                                sb,
+                                0.0,
+                                Stroke::new(1.0_f32, Color32::from_rgb(100, 100, 100)),
+                                StrokeKind::Inside,
+                            );
+                            if n > 0 && max_scroll > 0.0 {
+                                let frac = (scroll / max_scroll).clamp(0.0, 1.0);
+                                let thumb_w = (sb.width() * (visible / n as f32)).clamp(18.0, sb.width());
+                                let tx = sb.left() + frac * (sb.width() - thumb_w);
+                                let tr = Rect::from_min_size(pos2(tx, sb.top() + 1.0), vec2(thumb_w, sb.height() - 2.0));
+                                p.rect_filled(tr, 0.0, Color32::from_rgb(140, 140, 140));
+                            }
+                            // Cursor drag started over the grid: handled above; scroll wheel scrolls.
+                            if response.hovered() {
+                                let (scroll_y, scroll_x) = ui.input(|i| (i.smooth_scroll_delta.y, i.smooth_scroll_delta.x));
+                                if scroll_y.abs() > 0.0 && !ui.input(|i| i.modifiers.shift) && response.hovered() {
+                                    // Allow mouse wheel to scroll captured samples horizontally when zoomed.
+                                    if max_scroll > 0.0 {
+                                        scroll = (scroll - scroll_y * 0.12 / px_per_sample).clamp(0.0, max_scroll);
+                                    }
+                                }
+                                if scroll_x.abs() > 0.0 && max_scroll > 0.0 {
+                                    scroll = (scroll - scroll_x * 0.12 / px_per_sample).clamp(0.0, max_scroll);
+                                }
+                            }
                             ui.add_space(8.0);
-                            ui.horizontal(|ui| {
+                            let idx1 = if n > 0 { (t1.round() as usize).min(n - 1) } else { 0 };
+                            let idx2 = if n > 0 { (t2.round() as usize).min(n - 1) } else { 0 };
+                            let word_at_idx = |idx: usize| -> u16 {
+                                if n == 0 { return 0; }
+                                let mut w = 0u16;
+                                if let Some(snap) = history.get(idx) {
+                                    for k in 0..16usize {
+                                        if snap[k] == Some(true) { w |= 1 << k; }
+                                    }
+                                }
+                                w
+                            };
+                            let period_s = clock_period_ms / 1000.0;
+                            let t1_s = t1 as f64 * period_s;
+                            let t2_s = t2 as f64 * period_s;
+                            let dt_s = (t2 - t1) as f64 * period_s;
+                            ui.horizontal_top(|ui| {
                                 ui.vertical(|ui| {
-                                    if ewb_button(ui, "Stop", false, 48.0).clicked() { action = Some(1); }
-                                    if ewb_button(ui, "Reset", false, 48.0).clicked() { action = Some(2); }
-                                    if ewb_button(ui, "Run", false, 48.0).clicked() { action = Some(3); }
+                                    if ewb_button(ui, "Stop", false, 40.0).clicked() { action = Some(1); }
+                                    if ewb_button(ui, "Reset", false, 40.0).clicked() { action = Some(2); }
+                                    if ewb_button(ui, "Run", false, 40.0).clicked() { action = Some(3); }
                                 });
-                                ui.add_space(6.0);
+                                ui.add_space(2.0);
                                 ui.vertical(|ui| {
-                                    ui.spacing_mut().item_spacing = vec2(4.0, 1.0);
+                                    ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
                                     ui.horizontal(|ui| {
-                                        ui.add_sized([28.0, 16.0], egui::Label::new(RichText::new("T1").size(11.0).color(Color32::BLACK)));
-                                        ewb_static_field(ui, "0.0000 s", 78.0);
-                                        ewb_static_field(ui, "0000", 46.0);
+                                        ui.add_sized([22.0, 16.0], egui::Label::new(RichText::new("T1").size(10.0).color(Color32::BLACK)));
+                                        ewb_static_field(ui, &format!("{t1_s:.4} s"), 56.0);
+                                        ewb_static_field(ui, &format!("{:04X}", word_at_idx(idx1)), 32.0);
                                     });
                                     ui.horizontal(|ui| {
-                                        ui.add_sized([28.0, 15.0], egui::Label::new(RichText::new("T2").size(10.5).color(Color32::BLACK)));
+                                        ui.add_sized([22.0, 16.0], egui::Label::new(RichText::new("T2").size(10.0).color(Color32::BLACK)));
+                                        ewb_static_field(ui, &format!("{t2_s:.4} s"), 56.0);
+                                        ewb_static_field(ui, &format!("{:04X}", word_at_idx(idx2)), 32.0);
                                     });
                                     ui.horizontal(|ui| {
-                                        ui.add_sized([28.0, 15.0], egui::Label::new(RichText::new("T2-T1").size(10.0).color(Color32::BLACK)));
-                                    });
-                                });
-                                ui.add_space(6.0);
-                                ewb_group(ui, "Clocks per division", 112.0, |ui| {
-                                    ui.horizontal(|ui| {
-                                        let mut v = "0".to_string();
-                                        ewb_edit_field(ui, &mut v, 62.0);
-                                        ui.label(RichText::new("↕").size(11.0).color(Color32::BLACK));
+                                        ui.add_sized([22.0, 16.0], egui::Label::new(RichText::new("T2-T1").size(9.0).color(Color32::BLACK)));
+                                        ewb_static_field(ui, &format!("{dt_s:.4} s"), 56.0);
                                     });
                                 });
-                                ui.add_space(4.0);
-                                ewb_group(ui, "Clock", 124.0, |ui| {
+                                ui.add_space(1.0);
+                                ewb_group(ui, "Clocks per division", 72.0, |ui| {
                                     ui.horizontal(|ui| {
-                                        if ewb_button(ui, "Set...", false, 48.0).clicked() {}
-                                    });
-                                    ui.horizontal(|ui| {
-                                        ui.label(RichText::new("External").size(10.5).color(Color32::BLACK));
-                                        ewb_radio(ui, false);
-                                        ui.label(RichText::new("Qualifier").size(10.5).color(Color32::BLACK));
-                                        ewb_radio(ui, false);
+                                        if ewb_edit_field(ui, &mut cpd_text, 26.0).changed() {
+                                            cpd_text = cpd_text.chars().filter(|c| c.is_ascii_digit()).take(5).collect();
+                                            if let Ok(v) = cpd_text.parse::<i32>() {
+                                                clocks_per_div = v.clamp(0, 99999);
+                                            }
+                                        }
+                                        if let Some(d) = ewb_spin(ui) {
+                                            clocks_per_div = (clocks_per_div + d).clamp(0, 99999);
+                                            cpd_text = clocks_per_div.to_string();
+                                        }
                                     });
                                 });
-                                ui.add_space(4.0);
-                                ewb_group(ui, "Trigger", 88.0, |ui| {
-                                    if ewb_button(ui, "Set...", false, 48.0).clicked() {}
+                                ui.add_space(1.0);
+                                ewb_group(ui, "Clock", 88.0, |ui| {
                                     ui.horizontal(|ui| {
-                                        ui.label(RichText::new("Qualifier").size(10.5).color(Color32::BLACK));
-                                        ewb_radio(ui, false);
+                                        if ewb_button(ui, "Set...", false, 34.0).clicked() { show_clock_set = true; }
+                                        ui.label(RichText::new("External").size(9.5).color(Color32::BLACK));
+                                        if ewb_radio(ui, clock_external).clicked() { clock_external = !clock_external; }
+                                    });
+                                    ui.horizontal(|ui| {
+                                        ui.label(RichText::new("Qualifier").size(9.5).color(Color32::BLACK));
+                                        if ewb_radio(ui, clock_qualifier).clicked() { clock_qualifier = !clock_qualifier; }
+                                    });
+                                });
+                                ui.add_space(1.0);
+                                ewb_group(ui, "Trigger", 72.0, |ui| {
+                                    if ewb_button(ui, "Set...", false, 34.0).clicked() { show_trigger_set = true; }
+                                    ui.horizontal(|ui| {
+                                        ui.label(RichText::new("Qualifier").size(9.5).color(Color32::BLACK));
+                                        if ewb_radio(ui, trigger_qualifier).clicked() { trigger_qualifier = !trigger_qualifier; }
                                     });
                                 });
                             });
-                            ui.add_space(5.0);
+                            ui.add_space(4.0);
                         });
                 });
             });
         self.logic_analyzer.open = open;
         self.logic_analyzer.pos = pos;
         self.logic_analyzer.auto_pos = auto_pos;
+        self.logic_analyzer.clocks_per_div = clocks_per_div;
+        self.logic_analyzer.cpd_text = cpd_text;
+        self.logic_analyzer.clock_external = clock_external;
+        self.logic_analyzer.clock_qualifier = clock_qualifier;
+        self.logic_analyzer.clock_period_ms = clock_period_ms;
+        self.logic_analyzer.trigger_qualifier = trigger_qualifier;
+        self.logic_analyzer.trigger_pos = trigger_pos;
+        self.logic_analyzer.t1 = t1;
+        self.logic_analyzer.t2 = t2;
+        self.logic_analyzer.drag_cursor = drag_cursor;
+        self.logic_analyzer.show_clock_set = show_clock_set;
+        self.logic_analyzer.show_trigger_set = show_trigger_set;
+        self.logic_analyzer.scroll_samples = scroll;
         match action {
             Some(1) => {
                 self.wordgen.cycle = false;
+                self.status = "Logic Analyzer: stopped".into();
             }
             Some(2) => {
-                self.logic_analyzer.history.clear();
-                self.wordgen.current_addr = self.wordgen.initial;
-                self.run_digital_silent();
+                self.logic_analyzer.clear_capture();
+                if let Some(id) = self.wordgen.element {
+                    self.wordgen.current_addr = self.wordgen.initial;
+                    self.wordgen.cycle = false;
+                    self.sync_wordgen_inputs();
+                    if let Some(sch) = self.doc.as_ref().map(|d| d.schematic.clone()) {
+                        self.sim.mode = SimMode::Digital;
+                        run_simulation(&mut self.sim, Some(&sch));
+                    }
+                    let _ = id;
+                }
+                self.status = "Logic Analyzer: reset".into();
             }
             Some(3) => {
-                self.logic_analyzer.history.clear();
+                self.logic_analyzer.clear_capture();
                 self.wordgen.cycle = false;
                 if self.wordgen.element.is_some() {
                     self.wordgen_burst();
                 } else {
-                    // No Word Generator: capture a single snapshot.
                     self.sim.mode = SimMode::Digital;
                     if let Some(sch) = self.doc.as_ref().map(|d| d.schematic.clone()) {
                         run_simulation(&mut self.sim, Some(&sch));
                         self.capture_la_snapshot();
                     }
                 }
+                self.logic_analyzer.find_trigger_pos();
                 self.status = "Logic Analyzer: captured digital waveforms".into();
             }
             _ => {}
         }
+        if self.logic_analyzer.show_clock_set {
+            self.show_la_clock_set(ctx);
+        }
+        if self.logic_analyzer.show_trigger_set {
+            self.show_la_trigger_set(ctx);
+        }
+    }
+
+    fn show_la_clock_set(&mut self, ctx: &egui::Context) {
+        let mut open = true;
+        let mut period_text = self.logic_analyzer.clock_period_text.clone();
+        let mut clock_ch_text = self.logic_analyzer.clock_channel_text.clone();
+        let mut qual_ch_text = self.logic_analyzer.qualifier_channel_text.clone();
+        egui::Window::new("ewb_la_clock_set")
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .default_pos(self.logic_analyzer.pos + vec2(40.0, 30.0))
+            .frame(
+                Frame::default()
+                    .fill(EWB_SILVER)
+                    .stroke(Stroke::new(1.5_f32, EWB_DARK))
+                    .corner_radius(0)
+                    .inner_margin(Margin::same(0)),
+            )
+            .show(ctx, |ui| {
+                classic_scope(ui, |ui| {
+                    let mut pos = self.logic_analyzer.pos + vec2(40.0, 30.0);
+                    ewb_titlebar(ui, "Clock — Logic Analyzer", &mut pos, &mut open);
+                    Frame::default()
+                        .fill(EWB_SILVER)
+                        .inner_margin(Margin::symmetric(8, 6))
+                        .show(ui, |ui| {
+                            ui.set_width(250.0);
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("Clock period (ms)").size(11.0).color(Color32::BLACK));
+                                if ewb_edit_field(ui, &mut period_text, 70.0).changed() {
+                                    period_text = period_text.chars().filter(|c| c.is_ascii_digit() || *c == '.').take(10).collect();
+                                    if let Ok(v) = period_text.parse::<f64>() {
+                                        if v > 0.0 {
+                                            self.logic_analyzer.clock_period_ms = v;
+                                        }
+                                    }
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("External clock channel").size(11.0).color(Color32::BLACK));
+                                if ewb_edit_field(ui, &mut clock_ch_text, 34.0).changed() {
+                                    clock_ch_text = clock_ch_text.chars().filter(|c| c.is_ascii_digit()).take(2).collect();
+                                    if let Ok(v) = clock_ch_text.parse::<u8>() {
+                                        self.logic_analyzer.clock_channel = v.min(15);
+                                    }
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("Qualifier channel").size(11.0).color(Color32::BLACK));
+                                if ewb_edit_field(ui, &mut qual_ch_text, 34.0).changed() {
+                                    qual_ch_text = qual_ch_text.chars().filter(|c| c.is_ascii_digit()).take(2).collect();
+                                    if let Ok(v) = qual_ch_text.parse::<u8>() {
+                                        self.logic_analyzer.qualifier_channel = v.min(15);
+                                    }
+                                }
+                            });
+                            ui.add_space(4.0);
+                            ui.label(RichText::new("External mode captures on a rising edge of the chosen channel; Qualifier records samples only while that channel is high.").size(9.5).color(Color32::from_rgb(70, 70, 70)));
+                            ui.add_space(4.0);
+                            if ewb_button(ui, "Close", false, 60.0).clicked() {
+                                open = false;
+                            }
+                        });
+                });
+            });
+        self.logic_analyzer.clock_period_text = period_text;
+        self.logic_analyzer.clock_channel_text = clock_ch_text;
+        self.logic_analyzer.qualifier_channel_text = qual_ch_text;
+        self.logic_analyzer.show_clock_set = open;
+    }
+
+    fn show_la_trigger_set(&mut self, ctx: &egui::Context) {
+        let mut open = true;
+        let mut pattern = self.logic_analyzer.trigger_pattern.clone();
+        let mut rising = self.logic_analyzer.trigger_rising;
+        let mut trig_ch_text = self.logic_analyzer.trigger_channel_text.clone();
+        egui::Window::new("ewb_la_trigger_set")
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .default_pos(self.logic_analyzer.pos + vec2(40.0, 30.0))
+            .frame(
+                Frame::default()
+                    .fill(EWB_SILVER)
+                    .stroke(Stroke::new(1.5_f32, EWB_DARK))
+                    .corner_radius(0)
+                    .inner_margin(Margin::same(0)),
+            )
+            .show(ctx, |ui| {
+                classic_scope(ui, |ui| {
+                    let mut pos = self.logic_analyzer.pos + vec2(40.0, 30.0);
+                    ewb_titlebar(ui, "Trigger — Logic Analyzer", &mut pos, &mut open);
+                    Frame::default()
+                        .fill(EWB_SILVER)
+                        .inner_margin(Margin::symmetric(8, 6))
+                        .show(ui, |ui| {
+                            ui.set_width(290.0);
+                            ui.label(RichText::new("Pattern (16 channels, MSB left; 0 / 1 / x):").size(10.5).color(Color32::BLACK));
+                            if ewb_edit_field(ui, &mut pattern, 220.0).changed() {
+                                pattern = pattern
+                                    .chars()
+                                    .filter(|c| matches!(c, '0' | '1' | 'x' | 'X'))
+                                    .take(16)
+                                    .collect::<String>()
+                                    .to_ascii_lowercase();
+                            }
+                            ui.horizontal(|ui| {
+                                if ewb_button(ui, "All 0", false, 44.0).clicked() { pattern = "0".repeat(16); }
+                                if ewb_button(ui, "All 1", false, 44.0).clicked() { pattern = "1".repeat(16); }
+                                if ewb_button(ui, "All x", false, 44.0).clicked() { pattern = "x".repeat(16); }
+                                if ewb_button(ui, "Rising", rising, 48.0).clicked() { rising = true; }
+                                if ewb_button(ui, "Falling", !rising, 48.0).clicked() { rising = false; }
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("Edge channel (0-15)").size(10.5).color(Color32::BLACK));
+                                if ewb_edit_field(ui, &mut trig_ch_text, 30.0).changed() {
+                                    trig_ch_text = trig_ch_text.chars().filter(|c| c.is_ascii_digit()).take(2).collect();
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                if ewb_button(ui, "Apply", false, 54.0).clicked() {
+                                    if pattern.len() < 16 { pattern.push_str(&"x".repeat(16 - pattern.len())); }
+                                    self.logic_analyzer.trigger_pattern = pattern.clone();
+                                    self.logic_analyzer.trigger_rising = rising;
+                                    self.logic_analyzer.trigger_channel_text = trig_ch_text.clone();
+                                    self.logic_analyzer.trigger_channel =
+                                        trig_ch_text.parse::<u8>().unwrap_or(0).min(15);
+                                    self.logic_analyzer.find_trigger_pos();
+                                    if let Some(tp) = self.logic_analyzer.trigger_pos {
+                                        self.logic_analyzer.t1 = tp as f32;
+                                    }
+                                }
+                                if ewb_button(ui, "Clear trigger", false, 72.0).clicked() {
+                                    self.logic_analyzer.trigger_pos = None;
+                                }
+                                if ewb_button(ui, "Close", false, 48.0).clicked() {
+                                    open = false;
+                                }
+                            });
+                            ui.label(RichText::new("Triggers on the selected edge of Edge channel while the pattern matches. With Trigger Qualifier enabled only matching samples are recorded.").size(9.5).color(Color32::from_rgb(70, 70, 70)));
+                        });
+                });
+            });
+        self.logic_analyzer.trigger_pattern = pattern;
+        self.logic_analyzer.trigger_rising = rising;
+        self.logic_analyzer.trigger_channel_text = trig_ch_text;
+        self.logic_analyzer.show_trigger_set = open;
     }
 
     fn show_component_props(&mut self, ctx: &egui::Context) {
@@ -3753,12 +4632,14 @@ impl App {
                     ui.label(RichText::new("Редактор").size(15.0).strong().color(TEXT));
                     for line in [
                         "• Палитра сверху: выбери группу, затем компонент -> клик по листу ставит его (R — поворот призрака, Esc/ПКМ — выход).",
-                        "• Select: клик — выбор, перетаскивание компонента — перемещение по сетке 10, стрелки — сдвиг на 10, R — поворот 90°, Del — удалить.",
+                        "• Select: клик — выбор; перетаскивание компонента — перемещение по сетке 10; перетаскивание сегмента провода — развести/обойти провода (шаг 10); стрелки — сдвиг на 10, R — поворот 90°, Del — удалить.",
                         "• Wire (W): клик по выводу первого компонента, затем по выводу второго.",
                         "• Двойной клик по компоненту в Select — свойства (Reference, номинал, единицы, Model).",
-                        "• Двойной клик по Word Generator или Logic Analyzer открывает их приборные окна в стиле EWB: Initial..Final задают диапазон слов, Step/Burst/Cycle прогоняют последовательность, а Logic Analyzer (кнопка Run/Reset или шаги Word Generator) рисует временные диаграммы каналов; LED-биты и HEX правят слово по адресу Edit.",
-                        "• Выделенный компонент подсвечивается красным контуром (без заливки), как в EWB; на листе скрыты служебные NODE-маркеры.",
-                        "• Двойной клик по проводу — палитра цветов: 10 базовых + Custom (любой цвет).",
+                        "• Двойной клик по Word Generator или Logic Analyzer открывает их приборные окна в стиле EWB. Word Generator: паттерн из .ewb загружается в список слов, поля Edit/Initial/Final/Frequency редактируются, LED-биты и биты в Binary/ASCII меняют слово по адресу Edit, Pattern... показывает слова диапазона и пресеты (Clear/Up/Down/Shift); Step/Burst/Cycle/Breakpoint реально прогоняют последовательность.",
+                        "• Logic Analyzer: масштаб Clocks per division редактируется (поле и стрелки) и сжимает/растягивает диаграммы; курсоры T1/T2 перетаскиваются мышью и показывают время и слово канала; Clock Set задаёт период/канал, External/Qualifier реально управляют захватом; Trigger Set задаёт шаблон и фронт, Run/Reset/Stop работают.",
+                        "• Выделенный компонент подсвечивается красным контуром (без заливки), как в EWB; на листе скрыты служебные NODE-маркеры. Провода рисуются поверх корпусов и входят прямо в кружки-выводы приборов.",
+                        "• Индикаторы ProbeR/ProbeB загораются только когда на входе логическая 1 (в выключенном состоянии — светлый кружок).",
+                        "• Двойной клик по проводу — палитра цветов: 10 базовых + Custom (любой цвет); перетаскивание сегмента провода — изменение трассы.",
                         "• Ctrl+Z / Ctrl+Y — undo/redo; Ctrl+S — сохранить (.ecsch); Ctrl+E / Export .ewb — экспорт в формат EWB 5.12.",
                         "• Open (O) — диалог файлов; можно перетаскивать .ewb/.ecsch прямо в окно.",
                     ] { ui.label(RichText::new(line).size(12.5).color(MUTED)); }
@@ -3767,7 +4648,7 @@ impl App {
                     for line in [
                         "• Кнопка Simulate: режимы DC operating point, Transient, Digital logic.",
                         "• Transient: задай dt и tstop, при необходимости UIC (нулевые начальные условия); трассы включаются галочками над графиком.",
-                        "• Переключатели Switches замыкаются галочками; входы Word Generator в цифровом режиме задаются галочками.",
+                        "• Переключатели Switches замыкаются галочками; входы Word Generator в цифровом режиме задаются паттерном Word Generator (или галочками в панели Simulate, если прибор не открыт).",
                         "• Поддерживаются: R, L, C, батареи/DC и синусоидальные источники, диоды/LED/стабилитроны, NPN/PNP, идеальные ОУ, лампы, предохранители, вольтметр/амперметр; цифровые NOT/NAND/AND/OR/NOR/XOR/XNOR, ProbeR/ProbeB/Volt, Logic Analyzer.",
                         "• Пока не моделируются: макроблоки ANALOG:* (555, макромодели ОУ), MOSFET/JFET, управляемые источники, последовательностные DIGITAL-ячейки (триггеры, сумматоры) — они дают предупреждение.",
                     ] { ui.label(RichText::new(line).size(12.5).color(MUTED)); }
@@ -4358,7 +5239,7 @@ fn ewb_group<R>(ui: &mut Ui, title: &str, min_width: f32, add: impl FnOnce(&mut 
     let r = resp.response.rect;
     let galley = ui
         .painter()
-        .layout_no_wrap(title.to_string(), FontId::proportional(11.0), Color32::BLACK);
+        .layout_no_wrap(title.to_string(), FontId::proportional(10.0), Color32::BLACK);
     let size = galley.size();
     let tr = Rect::from_min_size(pos2(r.left() + 7.0, r.top() - 7.0), size + vec2(4.0, 0.0));
     ui.painter().rect_filled(tr, 0.0, EWB_SILVER);
@@ -4420,10 +5301,12 @@ fn ewb_edit_field(ui: &mut Ui, text: &mut String, width: f32) -> egui::Response 
         .inner
 }
 
-fn ewb_wave_button(ui: &mut Ui, sine: bool) -> egui::Response {
+fn ewb_wave_button(ui: &mut Ui, sine: bool, active: bool) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(26.0, 19.0), Sense::click());
     let p = ui.painter_at(rect);
-    p.rect_filled(rect, 0.0, EWB_SILVER);
+    let fill = if active { Color32::from_rgb(40, 40, 40) } else { EWB_SILVER };
+    let ink = if active { Color32::WHITE } else { Color32::BLACK };
+    p.rect_filled(rect, 0.0, fill);
     p.rect_stroke(
         rect,
         0.0,
@@ -4444,8 +5327,87 @@ fn ewb_wave_button(ui: &mut Ui, sine: bool) -> egui::Response {
         };
         pts.push(pos2(x, y));
     }
-    p.add(Shape::line(pts, Stroke::new(1.0_f32, Color32::BLACK)));
+    p.add(Shape::line(pts, Stroke::new(1.0_f32, ink)));
     resp
+}
+
+/// Clickable 16-bit binary word field: clicking a digit toggles that bit.
+/// Returns `Some(new_word)` when the user toggled a bit.
+fn ewb_binary_field(ui: &mut Ui, word: u16, width: f32) -> Option<u16> {
+    let (rect, _) = ui.allocate_exact_size(vec2(width + 12.0, 20.0), Sense::hover());
+    let p = ui.painter_at(rect);
+    p.rect_filled(rect, 0.0, Color32::WHITE);
+    p.rect_stroke(
+        rect,
+        0.0,
+        Stroke::new(1.0_f32, Color32::from_rgb(90, 90, 90)),
+        StrokeKind::Inside,
+    );
+    let cell_w = 7.5_f32;
+    let start_x = rect.left() + 5.0;
+    let mut changed: Option<u16> = None;
+    for i in 0..16usize {
+        let x = start_x + i as f32 * cell_w + (i / 4) as f32 * 3.0;
+        let bit = (15 - i) as u16;
+        let on = (word >> bit) & 1 == 1;
+        let dr = Rect::from_min_size(pos2(x, rect.top() + 2.0), vec2(cell_w, rect.height() - 4.0));
+        let resp = ui.interact(dr, ui.id().with(("binbit", i)), Sense::click());
+        if resp.hovered() {
+            p.rect_filled(dr, 0.0, Color32::from_rgb(225, 236, 255));
+        }
+        p.text(
+            dr.center(),
+            Align2::CENTER_CENTER,
+            if on { "1" } else { "0" },
+            FontId::monospace(11.5),
+            Color32::BLACK,
+        );
+        if resp.clicked() {
+            changed = Some(word ^ (1 << bit));
+        }
+    }
+    changed
+}
+
+/// Small vertical up/down spinner; returns +1 or -1 when a triangle is clicked.
+fn ewb_spin(ui: &mut Ui) -> Option<i32> {
+    let (rect, _) = ui.allocate_exact_size(vec2(14.0, 19.0), Sense::hover());
+    let p = ui.painter_at(rect);
+    p.rect_filled(rect, 0.0, EWB_SILVER);
+    p.rect_stroke(
+        rect,
+        0.0,
+        Stroke::new(1.0_f32, Color32::from_rgb(70, 70, 70)),
+        StrokeKind::Inside,
+    );
+    let mid = rect.center().y;
+    p.line_segment(
+        [pos2(rect.left() + 1.0, mid), pos2(rect.right() - 1.0, mid)],
+        Stroke::new(1.0_f32, Color32::from_rgb(110, 110, 110)),
+    );
+    let up = Rect::from_min_size(rect.min, vec2(rect.width(), rect.height() * 0.5));
+    let dn = Rect::from_min_size(pos2(rect.left(), mid), vec2(rect.width(), rect.height() * 0.5));
+    let ru = ui.interact(up, ui.id().with("ewb_spin_up"), Sense::click());
+    let rd = ui.interact(dn, ui.id().with("ewb_spin_down"), Sense::click());
+    let c = ru.rect.center();
+    p.add(Shape::convex_polygon(
+        vec![pos2(c.x - 3.0, c.y + 2.0), pos2(c.x + 3.0, c.y + 2.0), pos2(c.x, c.y - 2.5)],
+        Color32::BLACK,
+        Stroke::NONE,
+    ));
+    let c = rd.rect.center();
+    p.add(Shape::convex_polygon(
+        vec![pos2(c.x - 3.0, c.y - 2.0), pos2(c.x + 3.0, c.y - 2.0), pos2(c.x, c.y + 2.5)],
+        Color32::BLACK,
+        Stroke::NONE,
+    ));
+    if ru.clicked() {
+        Some(1)
+    } else if rd.clicked() {
+        Some(-1)
+    } else {
+        None
+    }
 }
 
 fn ewb_led(ui: &mut Ui, on: bool) -> egui::Response {
@@ -4464,8 +5426,6 @@ fn ewb_radio(ui: &mut Ui, on: bool) -> egui::Response {
     p.circle(c, 5.8, Color32::WHITE, Stroke::new(1.0_f32, Color32::BLACK));
     if on {
         p.circle(c, 2.8, Color32::BLACK, Stroke::NONE);
-    } else {
-        p.circle(c, 2.8, Color32::from_rgb(128, 128, 128), Stroke::NONE);
     }
     resp
 }
@@ -4950,6 +5910,71 @@ mod tests {
     }
 
     #[test]
+    fn ui_drag_wire_segment_moves_it_apart() {
+        let path = sample_file();
+        if !path.is_file() {
+            return;
+        }
+        let ctx = test_ctx();
+        let mut app = loaded_app(&ctx);
+        // Find a straight wire segment that isn't covered by a component.
+        let mut chosen: Option<(usize, Pos2, bool)> = None;
+        {
+            let sch = &app.doc.as_ref().unwrap().schematic;
+            let xf = xf_of(&app);
+            for (i, wire) in sch.wires.iter().enumerate() {
+                let pts = sch.wire_points(wire);
+                if pts.len() != 2 {
+                    continue;
+                }
+                let a = Vec2::new(pts[0].x as f32, pts[0].y as f32);
+                let b = Vec2::new(pts[1].x as f32, pts[1].y as f32);
+                let horizontal = (a.y - b.y).abs() < 1.0;
+                let vertical = (a.x - b.x).abs() < 1.0;
+                if !(horizontal || vertical) || (a - b).length() < 45.0 {
+                    continue;
+                }
+                for t in [0.5f32, 0.35, 0.65, 0.25, 0.75] {
+                    let cand = a + (b - a) * t;
+                    if hit_component_at(sch, cand).is_none() {
+                        chosen = Some((i, xf.w(cand), horizontal));
+                        break;
+                    }
+                }
+                if chosen.is_some() {
+                    break;
+                }
+            }
+        }
+        let Some((wi, mid_screen, horizontal)) = chosen else {
+            return;
+        };
+        let before = {
+            let sch = &app.doc.as_ref().unwrap().schematic;
+            sch.wire_points(&sch.wires[wi])
+        };
+        let undo_before = app.undo_stack.len();
+        // press & drag perpendicular to the segment by ~20 screen pixels
+        let off = if horizontal { Vec2::new(0.0, 22.0) } else { Vec2::new(22.0, 0.0) };
+        let end = mid_screen + off;
+        frame(&ctx, &mut app, vec![Event::PointerMoved(mid_screen)], egui::Modifiers::NONE);
+        frame(&ctx, &mut app, vec![pointer_btn(mid_screen, true)], egui::Modifiers::NONE);
+        frame(&ctx, &mut app, vec![Event::PointerMoved(mid_screen + off * 0.5)], egui::Modifiers::NONE);
+        frame(&ctx, &mut app, vec![Event::PointerMoved(end)], egui::Modifiers::NONE);
+        frame(&ctx, &mut app, vec![pointer_btn(end, false)], egui::Modifiers::NONE);
+        frame_plain(&ctx, &mut app);
+        let after = {
+            let sch = &app.doc.as_ref().unwrap().schematic;
+            sch.wire_points(&sch.wires[wi])
+        };
+        assert_ne!(before, after, "dragging a wire segment should reroute the wire");
+        assert_eq!(before.first(), after.first(), "from pin stays attached");
+        assert_eq!(before.last(), after.last(), "to pin stays attached");
+        assert!(after.len() > before.len(), "wire detours around the dragged segment");
+        assert_eq!(app.undo_stack.len(), undo_before + 1, "wire drag is undoable");
+    }
+
+    #[test]
     fn ui_select_move_rotate_delete() {
         let path = sample_file();
         if !path.is_file() {
@@ -5416,6 +6441,20 @@ mod tests {
         assert!(app.logic_analyzer.open, "Logic Analyzer window auto-opens");
         assert!(matches!(app.sim.result, Some(SimOutput::Digital(_))));
         assert!(app.logic_analyzer.history.is_empty(), "LA captures only on Step/Burst/Run");
+        // EWB InstSettings are imported: Pattern V 2,0,1, Initial 0000, Final 0003,
+        // and Logic Analyzer ClksPerDiv = 3.
+        assert_eq!(app.wordgen.initial, 0);
+        assert_eq!(app.wordgen.final_word, 3);
+        assert_eq!(app.wordgen.word_at(0), 2);
+        assert_eq!(app.wordgen.word_at(1), 0);
+        assert_eq!(app.wordgen.word_at(2), 1);
+        assert_eq!(app.wordgen.word_at(3), 0, "unset pattern words read as 0 like EWB");
+        assert_eq!(app.logic_analyzer.clocks_per_div, 3);
+        assert_eq!(app.logic_analyzer.cpd_text, "3");
+        // The loaded word at address 0000 drives WordGen pins 0 and 1 (2 = 0b10).
+        let el = app.wordgen.element.unwrap();
+        assert_eq!(app.sim.digital_inputs.get(&(el, 0)), Some(&false));
+        assert_eq!(app.sim.digital_inputs.get(&(el, 1)), Some(&true));
         for _ in 0..3 {
             frame_plain(&ctx, &mut app);
         }
@@ -5424,30 +6463,102 @@ mod tests {
         app.wordgen_step();
         assert_eq!(app.wordgen.current_addr, start + 1);
         assert_eq!(app.logic_analyzer.history.len(), 1);
-        // Burst walks the whole Initial..Final range.
-        app.logic_analyzer.history.clear();
+        // Burst walks the whole Initial..Final range and records time-domain snapshots.
+        app.logic_analyzer.clear_capture();
         app.wordgen_burst();
         assert_eq!(app.wordgen.current_addr, app.wordgen.final_word);
         assert_eq!(app.logic_analyzer.history.len(), 4);
-        // Last burst word (Initial..Final = 3 here) drives WordGen pins 0 and 1.
-        let el = app.wordgen.element.unwrap();
+        let h = &app.logic_analyzer.history;
+        // LA channels 0/1 are wired (via connectors) to WordGen pins 0/1.
+        // Words 0..3 = 2,0,1,0 -> pin0 = 0,0,1,0 and pin1 = 1,0,0,0.
+        let ch0: Vec<bool> = h.iter().map(|s| s[0].unwrap_or(false)).collect();
+        let ch1: Vec<bool> = h.iter().map(|s| s[1].unwrap_or(false)).collect();
+        assert_eq!(ch0, vec![false, false, true, false]);
+        assert_eq!(ch1, vec![true, false, false, false]);
+        // T2 cursor time is derived from the clock period and sample index.
+        assert_eq!(app.logic_analyzer.t2, 3.0);
+        assert_eq!(app.logic_analyzer.clock_period_ms, 1000.0);
+        // Last burst word (address 3 = 0) leaves WordGen pins low.
         app.wordgen.current_addr = 3;
         app.sync_wordgen_inputs();
-        assert_eq!(app.sim.digital_inputs.get(&(el, 0)), Some(&true));
-        assert_eq!(app.sim.digital_inputs.get(&(el, 1)), Some(&true));
-        assert_eq!(app.sim.digital_inputs.get(&(el, 2)), Some(&false));
-        // Toggle a custom pattern word at address 2 and verify it is used.
+        assert_eq!(app.sim.digital_inputs.get(&(el, 0)), Some(&false));
+        assert_eq!(app.sim.digital_inputs.get(&(el, 1)), Some(&false));
+        // Editing the word for address 2 (as LED / binary bit clicks do) is used.
         app.wordgen.address_edit = 2;
-        app.wordgen.data.insert(2, 0x0022);
+        app.wordgen.set_word(2, 0x0022);
         app.wordgen.current_addr = 2;
         app.sync_wordgen_inputs();
         assert_eq!(app.sim.digital_inputs.get(&(el, 1)), Some(&true));
         assert_eq!(app.sim.digital_inputs.get(&(el, 5)), Some(&true));
+        assert_eq!(app.wordgen.word_at(2), 0x0022);
+        // Pattern presets / editing survives a frame of the UI.
         frame_plain(&ctx, &mut app);
+        assert_eq!(app.wordgen.word_at(2), 0x0022);
+        // Trigger search finds a rising edge on the selected channel.
+        app.logic_analyzer.trigger_pattern = "xxxxxxxxxxxxxxxx".into();
+        app.logic_analyzer.trigger_channel = 0;
+        app.logic_analyzer.trigger_rising = true;
+        app.logic_analyzer.find_trigger_pos();
+        assert_eq!(app.logic_analyzer.trigger_pos, Some(2));
+        app.logic_analyzer.trigger_rising = false;
+        app.logic_analyzer.find_trigger_pos();
+        assert_eq!(app.logic_analyzer.trigger_pos, Some(3));
+        // Scale is editable state, not a per-frame constant.
+        app.logic_analyzer.clocks_per_div = 5;
+        app.logic_analyzer.cpd_text = "5".into();
+        frame_plain(&ctx, &mut app);
+        assert_eq!(app.logic_analyzer.clocks_per_div, 5);
+        assert_eq!(app.logic_analyzer.cpd_text, "5");
         // Esc closes the instrument windows one by one.
         frame(&ctx, &mut app, vec![key_ev(egui::Key::Escape, egui::Modifiers::NONE)], egui::Modifiers::NONE);
         assert!(!app.wordgen.open);
         frame(&ctx, &mut app, vec![key_ev(egui::Key::Escape, egui::Modifiers::NONE)], egui::Modifiers::NONE);
         assert!(!app.logic_analyzer.open);
     }
+    #[test]
+    fn ui_wordgen_and_la_controls_edit_real_state() {
+        let ctx = test_ctx();
+        let lab = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../labs_for_tests/lr4/kn/lr_4_async_rs_i_ne.ewb");
+        if !lab.is_file() {
+            return;
+        }
+        let mut app = App::fresh(None);
+        app.load_path(&lab);
+        for _ in 0..3 {
+            frame_plain(&ctx, &mut app);
+        }
+        let mut ctrl = egui::Modifiers::NONE;
+        ctrl.ctrl = true;
+        ctrl.command = true;
+        let replace_text = |ctx: &egui::Context, app: &mut App, pos: Pos2, text: &str, ctrl: egui::Modifiers| {
+            click(ctx, app, pos);
+            frame(ctx, app, vec![key_ev(egui::Key::A, ctrl)], ctrl);
+            frame(ctx, app, vec![Event::Text(text.into())], ctrl);
+            frame_plain(ctx, app);
+        };
+        // Word Generator window auto-pos in a 1200x800 test viewport is (180, 340).
+        let wg = Pos2::new(180.0, 340.0);
+        // Type a new Edit address: 0002 selects address 2 (word 0001 in the lab).
+        replace_text(&ctx, &mut app, wg + vec2(180.0, 46.0), "0002", ctrl);
+        assert_eq!(app.wordgen.address_edit, 2);
+        assert_eq!(app.wordgen.edit_text, "0002");
+        assert_eq!(app.wordgen.word_at(2), 0x0001);
+        // Click the leftmost LED (bit 15): the word at address 2 must change.
+        let led_pos = wg + vec2(16.0, 286.0);
+        click(&ctx, &mut app, led_pos);
+        assert_eq!(app.wordgen.word_at(2), 0x8001, "LED click toggles its bit");
+        // Edit the ASCII byte for the same address (low byte 01 -> 0A).
+        replace_text(&ctx, &mut app, wg + vec2(153.0, 248.0), "0A", ctrl);
+        assert_eq!(app.wordgen.word_at(2), 0x800A, "ASCII field edits the word low byte");
+        // Logic Analyzer auto-pos in 1200x800 is (640, 280).
+        let la = Pos2::new(640.0, 280.0);
+        // Clocks per division field: type 1 instead of the imported 3.
+        replace_text(&ctx, &mut app, la + vec2(205.0, 351.0), "1", ctrl);
+        assert_eq!(app.logic_analyzer.clocks_per_div, 1);
+        assert_eq!(app.logic_analyzer.cpd_text, "1");
+        frame_plain(&ctx, &mut app);
+        assert_eq!(app.logic_analyzer.clocks_per_div, 1, "scale is persisted across frames");
+    }
+
 }

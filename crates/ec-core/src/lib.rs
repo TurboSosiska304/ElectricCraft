@@ -6,7 +6,10 @@ pub mod model;
 pub mod project;
 
 pub use catalog::{PartGroup, PartInfo};
-pub use model::{Component, ElementKind, Endpoint, Net, Point, Schematic, Wire};
+pub use model::{
+    Component, ElementKind, Endpoint, InstrumentSettings, LogicAnalyzerSettings, Net, Point,
+    Schematic, Wire, WordGenSettings,
+};
 
 /// Crate version exposed for the CLI and UI about dialogs.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

@@ -459,6 +459,69 @@ impl Schematic {
         self.reroute_wires_touching(&[id]);
     }
 
+    /// Replace the route of wire `index` with an orthogonal polyline.
+    pub fn set_wire_points(&mut self, index: usize, points: &[Point]) -> bool {
+        let Some(wire) = self.wires.get(index) else {
+            return false;
+        };
+        let Some(start) = self.pin_position(wire.from.element, wire.from.pin) else {
+            return false;
+        };
+        let mut pts: Vec<Point> = points.to_vec();
+        if pts.first() != Some(&start) {
+            if pts.is_empty() || pts[0] != start {
+                pts.insert(0, start);
+            }
+        }
+        let pts = simplify_wire_points(&pts);
+        if pts.len() < 2 {
+            return false;
+        }
+        let mut segs: Vec<(u8, i32)> = Vec::new();
+        for pair in pts.windows(2) {
+            let dx = pair[1].x - pair[0].x;
+            let dy = pair[1].y - pair[0].y;
+            if dx != 0 && dy != 0 {
+                return false;
+            }
+            let d = if dx > 0 {
+                1u8
+            } else if dx < 0 {
+                4u8
+            } else if dy > 0 {
+                2u8
+            } else {
+                8u8
+            };
+            let n = dx.abs() + dy.abs();
+            if n > 0 {
+                segs.push((d, n));
+            }
+        }
+        if segs.is_empty() {
+            return false;
+        }
+        let w = &mut self.wires[index];
+        w.segments = Some(segs);
+        true
+    }
+
+    /// Shift one straight segment of a wire route perpendicular to itself.
+    /// `points` is the full polyline (endpoints included); `seg` is the segment
+    /// index; `delta` is the signed world offset (positive = +x for vertical
+    /// segments, +y for horizontal segments).
+    pub fn shift_wire_segment(&mut self, index: usize, seg: usize, delta: i32) -> bool {
+        let Some(w) = self.wires.get(index) else {
+            return false;
+        };
+        let pts = self.wire_points(w);
+        let moved = move_polyline_segment(&pts, seg, delta);
+        if moved == pts {
+            return false;
+        }
+        self.set_wire_points(index, &moved)
+    }
+
     /// Create a wire between two pins, auto-routing it if both pins are known.
     pub fn add_wire(&mut self, from: Endpoint, to: Endpoint) -> usize {
         let pa = self.pin_position(from.element, from.pin);
@@ -481,4 +544,100 @@ impl Schematic {
         });
         index
     }
+}
+
+/// Remove duplicate / collinear interior points from an orthogonal polyline.
+pub fn simplify_wire_points(points: &[Point]) -> Vec<Point> {
+    let mut pts: Vec<Point> = Vec::new();
+    for &p in points {
+        if pts.last() == Some(&p) {
+            continue;
+        }
+        if pts.len() >= 2 {
+            let a = pts[pts.len() - 2];
+            let b = pts[pts.len() - 1];
+            let collinear = (a.x == b.x && b.x == p.x) || (a.y == b.y && b.y == p.y);
+            if collinear {
+                // Remove the middle point but make sure the path still goes
+                // through it (monotonic) — if it doubles back keep the corner.
+                let monotonic = if a.x == b.x {
+                    (b.y - a.y) * (p.y - b.y) >= 0
+                } else {
+                    (b.x - a.x) * (p.x - b.x) >= 0
+                };
+                if monotonic {
+                    pts.pop();
+                }
+            }
+        }
+        pts.push(p);
+    }
+    // A back-and-forth collinear pair can remain; drop zero-length segments.
+    pts.dedup();
+    pts
+}
+
+/// Move segment `seg` (between `points[seg]` and `points[seg+1]`)
+/// perpendicular to its orientation while keeping both wire endpoints fixed.
+pub fn move_polyline_segment(points: &[Point], seg: usize, delta: i32) -> Vec<Point> {
+    if points.len() < 2 || seg + 1 >= points.len() || delta == 0 {
+        return points.to_vec();
+    }
+    let n = points.len();
+    let a = points[seg];
+    let b = points[seg + 1];
+    let horizontal = a.y == b.y;
+    let vertical = a.x == b.x;
+    if !horizontal && !vertical {
+        return points.to_vec();
+    }
+    let mut out: Vec<Point> = Vec::new();
+    if horizontal && !vertical {
+        let y = a.y + delta;
+        if seg == 0 {
+            out.push(a); // start pin stays put
+            out.push(Point::new(a.x, y));
+            out.push(Point::new(b.x, y));
+            if seg + 1 == n - 1 {
+                out.push(b); // end pin stays put
+            } else {
+                out.extend_from_slice(&points[seg + 2..]);
+            }
+        } else {
+            out.extend_from_slice(&points[..seg]);
+            out.push(Point::new(a.x, y));
+            if seg + 1 == n - 1 {
+                out.push(Point::new(b.x, y));
+                out.push(b); // end pin stays put
+            } else {
+                out.push(Point::new(b.x, y));
+                out.extend_from_slice(&points[seg + 2..]);
+            }
+        }
+    } else if vertical && !horizontal {
+        let x = a.x + delta;
+        if seg == 0 {
+            out.push(a);
+            out.push(Point::new(x, a.y));
+            out.push(Point::new(x, b.y));
+            if seg + 1 == n - 1 {
+                out.push(b);
+            } else {
+                out.extend_from_slice(&points[seg + 2..]);
+            }
+        } else {
+            out.extend_from_slice(&points[..seg]);
+            out.push(Point::new(x, a.y));
+            if seg + 1 == n - 1 {
+                out.push(Point::new(x, b.y));
+                out.push(b);
+            } else {
+                out.push(Point::new(x, b.y));
+                out.extend_from_slice(&points[seg + 2..]);
+            }
+        }
+    } else {
+        return points.to_vec();
+    }
+    simplify_wire_points(&out)
 }
