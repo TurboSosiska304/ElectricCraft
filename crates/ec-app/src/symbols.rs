@@ -11,8 +11,6 @@ pub const BLUE: Color32 = Color32::from_rgb(0, 0, 235);
 pub const SELECT: Color32 = Color32::from_rgb(255, 0, 0);
 pub const HOVER: Color32 = Color32::from_rgb(255, 140, 0);
 pub const EWB_SILVER: Color32 = Color32::from_rgb(192, 192, 192);
-pub const EWB_GRAY: Color32 = Color32::from_rgb(128, 128, 128);
-pub const EWB_DARK: Color32 = Color32::from_rgb(64, 64, 64);
 
 #[derive(Clone, Copy)]
 pub struct Xf {

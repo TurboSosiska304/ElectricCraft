@@ -15,7 +15,7 @@ use eframe::egui::{
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use symbols::{PainterCtx, Xf, EWB_DARK, EWB_GRAY, EWB_SILVER};
+use symbols::{PainterCtx, Xf};
 
 // ───────────────────────────── theme ─────────────────────────────
 
@@ -313,6 +313,7 @@ struct WordGenUi {
     pattern_open: bool,
     pattern_pos: Pos2,
     list_scroll: u16,
+    list_rows: usize,
     cycle_last: f64,
 }
 
@@ -344,6 +345,7 @@ impl Default for WordGenUi {
             pattern_open: false,
             pattern_pos: Pos2::new(-1.0, -1.0),
             list_scroll: 0,
+            list_rows: 15,
             cycle_last: 0.0,
         }
     }
@@ -898,7 +900,7 @@ impl App {
         self.wordgen.element = Some(id);
         // Keep existing pattern if the same instrument was opened before.
         self.wordgen.current_addr = self.wordgen.initial;
-        self.wordgen.list_scroll = ensure_row_visible(self.wordgen.list_scroll, self.wordgen.current_addr, 15);
+        self.wordgen.list_scroll = ensure_row_visible(self.wordgen.list_scroll, self.wordgen.current_addr, self.wordgen.list_rows.max(1));
         self.wordgen.sync_texts();
         self.sync_wordgen_inputs();
         self.run_digital_silent();
@@ -994,7 +996,7 @@ impl App {
         };
         self.wordgen.current_addr = next;
         self.wordgen.list_scroll =
-            ensure_row_visible(self.wordgen.list_scroll, self.wordgen.current_addr, 15);
+            ensure_row_visible(self.wordgen.list_scroll, self.wordgen.current_addr, self.wordgen.list_rows.max(1));
         self.run_digital_step();
     }
 
@@ -1020,7 +1022,7 @@ impl App {
             a += 1;
         }
         self.wordgen.list_scroll =
-            ensure_row_visible(self.wordgen.list_scroll, self.wordgen.current_addr, 15);
+            ensure_row_visible(self.wordgen.list_scroll, self.wordgen.current_addr, self.wordgen.list_rows.max(1));
     }
 
     fn refresh_sim_targets(&mut self) {
@@ -3475,6 +3477,7 @@ impl App {
         let mut pattern_open = self.wordgen.pattern_open;
         let mut pattern_pos = self.wordgen.pattern_pos;
         let mut list_scroll = self.wordgen.list_scroll;
+        let mut list_rows = self.wordgen.list_rows.max(1);
         let mut action: Option<u8> = None; // 1 step, 2 burst, 4 cycle on, 5 cycle off
         let mut word_edited = false;
         let mut data_changed = false;
@@ -3482,13 +3485,15 @@ impl App {
 
         if auto_pos {
             let screen = ctx.input(|i| i.screen_rect());
+            let dw = WG_DEFAULT_SIZE[0];
+            let dh = WG_DEFAULT_SIZE[1];
             pos = Pos2::new(
-                (screen.width() * 0.15)
-                    .max(8.0)
-                    .min((screen.width() - 415.0).max(8.0)),
-                (screen.height() - 460.0)
+                (screen.width() * 0.12)
+                    .max(16.0)
+                    .min((screen.width() - dw - 16.0).max(16.0)),
+                (screen.height() - dh - 24.0)
                     .max(56.0)
-                    .min((screen.height() - 430.0).max(56.0)),
+                    .min((screen.height() - dh - 4.0).max(56.0)),
             );
         }
         let word_of = |a: u16, d: &HashMap<u16, u16>| -> u16 { d.get(&a).copied().unwrap_or(0) };
@@ -3496,397 +3501,721 @@ impl App {
         egui::Window::new("ewb_wordgen")
             .title_bar(false)
             .collapsible(false)
-            .resizable(false)
+            .resizable(true)
+            .default_size([WG_DEFAULT_SIZE[0], WG_DEFAULT_SIZE[1]])
+            .min_size([WG_MIN_SIZE[0], WG_MIN_SIZE[1]])
             .fixed_pos(pos)
-            .frame(
-                Frame::default()
-                    .fill(EWB_SILVER)
-                    .stroke(Stroke::new(1.5_f32, EWB_DARK))
-                    .corner_radius(0)
-                    .inner_margin(Margin::same(0)),
-            )
+            .frame(modern_window_frame())
             .show(ctx, |ui| {
-                classic_scope(ui, |ui| {
-                    if ewb_titlebar(ui, "Word Generator", &mut pos, &mut open) {
+                modern_scope(ui, |ui| {
+                    if modern_titlebar(
+                        ui,
+                        "Word Generator",
+                        "PATTERN SOURCE",
+                        &mut pos,
+                        &mut open,
+                    ) {
                         auto_pos = false;
                     }
-                    Frame::default()
-                        .fill(EWB_SILVER)
-                        .inner_margin(Margin::symmetric(6, 5))
-                        .show(ui, |ui| {
-                            ui.set_width(402.0);
-                            ui.horizontal_top(|ui| {
-                                // Left pattern list (addresses Initial..Final), like EWB's list box.
-                                let (rect, _) =
-                                    ui.allocate_exact_size(vec2(88.0, 238.0), Sense::hover());
-                                let p = ui.painter_at(rect);
-                                p.rect_filled(rect, 0.0, Color32::WHITE);
-                                p.rect_stroke(
-                                    rect,
-                                    0.0,
-                                    Stroke::new(1.0_f32, Color32::BLACK),
-                                    StrokeKind::Inside,
-                                );
-                                let sb = Rect::from_min_max(
-                                    pos2(rect.right() - 13.0, rect.top() + 1.0),
-                                    pos2(rect.right() - 1.0, rect.bottom() - 1.0),
-                                );
-                                p.rect_filled(sb, 0.0, EWB_SILVER);
-                                p.rect_stroke(
-                                    sb,
-                                    0.0,
-                                    Stroke::new(1.0_f32, Color32::from_rgb(128, 128, 128)),
-                                    StrokeKind::Inside,
-                                );
-                                let up = Rect::from_min_size(sb.min, vec2(12.0, 12.0));
-                                let down = Rect::from_min_size(
-                                    pos2(sb.left(), sb.bottom() - 12.0),
-                                    vec2(12.0, 12.0),
-                                );
-                                p.rect_filled(up, 0.0, EWB_SILVER);
-                                p.rect_filled(down, 0.0, EWB_SILVER);
-                                for (c, dir) in [(up.center(), -1.0f32), (down.center(), 1.0f32)] {
-                                    p.line_segment(
-                                        [c + vec2(-3.0, -2.0 * dir), c + vec2(0.0, 2.0 * dir)],
-                                        Stroke::new(1.1_f32, Color32::BLACK),
+                    modern_window_body(ui, |ui| {
+                        let avail_w = ui.available_width();
+                        let avail_h = ui.available_height();
+                        let bottom_reserved = 112.0;
+                        let left_w = (avail_w * 0.25).clamp(110.0, 170.0);
+                        let card_h = (avail_h - bottom_reserved).max(190.0);
+                        let list_box_h = (card_h - 46.0).max(120.0);
+                        let rows = ((((list_box_h - 6.0) / 18.0).floor()) as usize).max(4);
+                        list_rows = rows;
+                        let max_scroll = 65536usize.saturating_sub(rows) as u16;
+
+                        ui.horizontal_top(|ui| {
+                            // ── left: word buffer card ──
+                            Frame::default()
+                                .fill(CARD_BG)
+                                .stroke(Stroke::new(1.0_f32, BORDER))
+                                .corner_radius(10)
+                                .inner_margin(Margin::same(10))
+                                .show(ui, |ui| {
+                                    ui.vertical(|ui| {
+                                    ui.set_width(left_w - 22.0);
+                                    ui.set_min_height(card_h - 20.0);
+                                    ui.label(
+                                        RichText::new("WORDS")
+                                            .size(9.5)
+                                            .strong()
+                                            .color(MUTED),
                                     );
-                                    p.line_segment(
-                                        [c + vec2(3.0, -2.0 * dir), c + vec2(0.0, 2.0 * dir)],
-                                        Stroke::new(1.1_f32, Color32::BLACK),
+                                    ui.add_space(2.0);
+                                    let list_w = ui.available_width();
+                                    let (box_rect, _) = ui.allocate_exact_size(
+                                        vec2(list_w, list_box_h),
+                                        Sense::hover(),
                                     );
-                                }
-                                let visible_rows = 15usize;
-                                let max_scroll = (65536usize - visible_rows) as u16;
-                                list_scroll = list_scroll.min(max_scroll);
-                                // Scroll wheel over the list box.
-                                if let Some(hp) = ui.input(|i| i.pointer.hover_pos()) {
-                                    if rect.contains(hp) {
-                                        let dy = ui.input(|i| i.smooth_scroll_delta.y);
-                                        if dy.abs() > 4.0 {
-                                            let step = (((dy.abs() / 40.0).ceil()) as usize).max(1) * 3;
-                                            if dy < 0.0 {
-                                                list_scroll = (list_scroll as usize + step).min(max_scroll as usize) as u16;
-                                            } else {
-                                                list_scroll = (list_scroll as usize).saturating_sub(step) as u16;
+                                    let p = ui.painter_at(box_rect);
+                                    p.rect(
+                                        box_rect,
+                                        8.0,
+                                        FIELD_BG,
+                                        Stroke::new(1.0_f32, FIELD_BORDER),
+                                        StrokeKind::Inside,
+                                    );
+                                    let sb_w = 16.0;
+                                    let content_right = box_rect.right() - sb_w - 2.0;
+                                    list_scroll = list_scroll.min(max_scroll);
+                                    // Mouse wheel scroll.
+                                    if let Some(hp) = ui.input(|i| i.pointer.hover_pos()) {
+                                        if box_rect.contains(hp) {
+                                            let dy = ui.input(|i| i.smooth_scroll_delta.y);
+                                            if dy.abs() > 4.0 {
+                                                let step = (((dy.abs() / 40.0).ceil()) as usize)
+                                                    .max(1)
+                                                    * 3;
+                                                if dy < 0.0 {
+                                                    list_scroll = (list_scroll as usize + step)
+                                                        .min(max_scroll as usize)
+                                                        as u16;
+                                                } else {
+                                                    list_scroll =
+                                                        (list_scroll as usize).saturating_sub(step)
+                                                            as u16;
+                                                }
                                             }
                                         }
                                     }
-                                }
-                                // Scrollbar arrows / track (functional).
-                                let up_resp = ui.interact(up, ui.id().with("wg_list_up"), Sense::click());
-                                let down_resp = ui.interact(down, ui.id().with("wg_list_down"), Sense::click());
-                                if up_resp.clicked() {
-                                    list_scroll = (list_scroll as usize).saturating_sub(visible_rows) as u16;
-                                }
-                                if down_resp.clicked() {
-                                    list_scroll = (list_scroll as usize + visible_rows).min(max_scroll as usize) as u16;
-                                }
-                                let track = Rect::from_min_max(
-                                    pos2(sb.left(), up.bottom() + 1.0),
-                                    pos2(sb.right(), down.top() - 1.0),
-                                );
-                                let track_resp = ui.interact(track, ui.id().with("wg_list_track"), Sense::click_and_drag());
-                                if (track_resp.clicked() || track_resp.dragged())
-                                    && track.height() > 1.0
-                                {
-                                    if let Some(pp) = track_resp.interact_pointer_pos() {
-                                        let frac = ((pp.y - track.top()) / track.height()).clamp(0.0, 1.0);
-                                        list_scroll = (frac * max_scroll as f32).round() as u16;
-                                    }
-                                }
-                                // Scrollbar thumb.
-                                let thumb_h = (track.height() * (visible_rows as f32 / 65536.0)).clamp(18.0, track.height());
-                                let thumb_y = track.top()
-                                    + (list_scroll as f32 / max_scroll.max(1) as f32) * (track.height() - thumb_h);
-                                let thumb = Rect::from_min_size(pos2(sb.left() + 2.0, thumb_y), vec2(sb.width() - 4.0, thumb_h));
-                                p.rect_filled(thumb, 0.0, Color32::from_rgb(170, 170, 170));
-                                p.rect_stroke(thumb, 0.0, Stroke::new(1.0_f32, Color32::from_rgb(110, 110, 110)), StrokeKind::Inside);
-                                // Word buffer rows: every address exists; unfilled words are 0000.
-                                // The list displays the word values (like EWB's pattern buffer);
-                                // click a row to select that address for editing.
-                                for i in 0..visible_rows {
-                                    let a = (list_scroll as usize + i) as u16;
-                                    let row = Rect::from_min_size(
-                                        pos2(rect.left() + 2.0, rect.top() + 4.0 + i as f32 * 15.0),
-                                        vec2(70.0, 14.0),
+                                    let sb = Rect::from_min_max(
+                                        pos2(box_rect.right() - sb_w + 2.0, box_rect.top() + 3.0),
+                                        pos2(box_rect.right() - 3.0, box_rect.bottom() - 3.0),
                                     );
-                                    if a == current_addr {
-                                        p.rect_filled(row, 0.0, Color32::BLACK);
-                                    } else if a == address_edit {
-                                        p.rect_stroke(
-                                            row,
-                                            0.0,
-                                            Stroke::new(1.0_f32, Color32::from_rgb(0, 0, 180)),
-                                            StrokeKind::Inside,
+                                    let up = Rect::from_min_size(sb.min, vec2(sb.width(), 15.0));
+                                    let down = Rect::from_min_size(
+                                        pos2(sb.left(), sb.bottom() - 15.0),
+                                        vec2(sb.width(), 15.0),
+                                    );
+                                    let track = Rect::from_min_max(
+                                        pos2(sb.left(), up.bottom() + 2.0),
+                                        pos2(sb.right(), down.top() - 2.0),
+                                    );
+                                    let up_resp =
+                                        ui.interact(up, ui.id().with("wg_list_up"), Sense::click());
+                                    let down_resp = ui.interact(
+                                        down,
+                                        ui.id().with("wg_list_down"),
+                                        Sense::click(),
+                                    );
+                                    if up_resp.clicked() {
+                                        list_scroll = (list_scroll as usize)
+                                            .saturating_sub(rows)
+                                            as u16;
+                                    }
+                                    if down_resp.clicked() {
+                                        list_scroll = (list_scroll as usize + rows)
+                                            .min(max_scroll as usize)
+                                            as u16;
+                                    }
+                                    let track_resp = ui.interact(
+                                        track,
+                                        ui.id().with("wg_list_track"),
+                                        Sense::click_and_drag(),
+                                    );
+                                    if (track_resp.clicked() || track_resp.dragged())
+                                        && track.height() > 1.0
+                                    {
+                                        if let Some(pp) = track_resp.interact_pointer_pos() {
+                                            let frac = ((pp.y - track.top()) / track.height())
+                                                .clamp(0.0, 1.0);
+                                            list_scroll =
+                                                (frac * max_scroll as f32).round() as u16;
+                                        }
+                                    }
+                                    // Scrollbar arrows + slim track/thumb.
+                                    let chevron = |c: Pos2, dir: f32, col: Color32| {
+                                        p.line_segment(
+                                            [
+                                                c + vec2(-3.2, -1.6 * dir),
+                                                c + vec2(0.0, 1.8 * dir),
+                                            ],
+                                            Stroke::new(1.5_f32, col),
                                         );
-                                    }
-                                    let col = if a == current_addr {
-                                        Color32::WHITE
-                                    } else {
-                                        Color32::BLACK
+                                        p.line_segment(
+                                            [
+                                                c + vec2(3.2, -1.6 * dir),
+                                                c + vec2(0.0, 1.8 * dir),
+                                            ],
+                                            Stroke::new(1.5_f32, col),
+                                        );
                                     };
-                                    p.text(
-                                        pos2(row.left() + 14.0, row.top() + 1.0),
-                                        Align2::LEFT_TOP,
-                                        format!("{:04X}", word_of(a, &data)),
-                                        FontId::monospace(10.5),
-                                        col,
+                                    chevron(
+                                        up.center(),
+                                        -1.0,
+                                        if up_resp.hovered() { ACCENT } else { MUTED },
                                     );
-                                    let resp = ui
-                                        .interact(row, ui.id().with(("wg_row", i)), Sense::click())
-                                        .on_hover_text(format!("Address {a:04X} — click to edit this word"));
-                                    if resp.clicked() {
-                                        address_edit = a;
-                                        edit_text = format!("{a:04X}");
+                                    chevron(
+                                        down.center(),
+                                        1.0,
+                                        if down_resp.hovered() { ACCENT } else { MUTED },
+                                    );
+                                    p.rect_filled(track, 4.0, Color32::from_rgb(20, 25, 34));
+                                    let thumb_h = (track.height() * (rows as f32 / 65536.0))
+                                        .clamp(22.0, track.height());
+                                    let thumb_y = track.top()
+                                        + (list_scroll as f32 / max_scroll.max(1) as f32)
+                                            * (track.height() - thumb_h);
+                                    let thumb = Rect::from_min_size(
+                                        pos2(track.left() + 1.0, thumb_y),
+                                        vec2(track.width() - 2.0, thumb_h),
+                                    );
+                                    p.rect_filled(
+                                        thumb,
+                                        4.0,
+                                        if track_resp.hovered() || track_resp.dragged() {
+                                            ACCENT
+                                        } else {
+                                            Color32::from_rgb(78, 92, 112)
+                                        },
+                                    );
+                                    // Buffer rows: word values, unfilled are 0000.
+                                    for i in 0..rows {
+                                        let a = (list_scroll as usize + i) as u16;
+                                        let row = Rect::from_min_size(
+                                            pos2(
+                                                box_rect.left() + 4.0,
+                                                box_rect.top() + 3.0 + i as f32 * 18.0,
+                                            ),
+                                            vec2(
+                                                (content_right - box_rect.left() - 4.0).max(40.0),
+                                                17.0,
+                                            ),
+                                        );
+                                        let resp = ui
+                                            .interact(
+                                                row,
+                                                ui.id().with(("wg_row", i)),
+                                                Sense::click(),
+                                            )
+                                            .on_hover_text(format!(
+                                                "Address {a:04X} — click to edit this word"
+                                            ));
+                                        if a == current_addr {
+                                            p.rect_filled(row, 5.0, ACCENT_DIM);
+                                            p.rect_filled(
+                                                Rect::from_min_size(
+                                                    pos2(row.left(), row.top() + 3.0),
+                                                    vec2(2.5, row.height() - 6.0),
+                                                ),
+                                                1.5,
+                                                ACCENT,
+                                            );
+                                        } else if a == address_edit {
+                                            p.rect_stroke(
+                                                row,
+                                                5.0,
+                                                Stroke::new(1.0_f32, ACCENT),
+                                                StrokeKind::Inside,
+                                            );
+                                        }
+                                        if resp.hovered() && a != current_addr {
+                                            if a != address_edit {
+                                                p.rect_filled(row, 5.0, BTN_HOVER);
+                                            }
+                                        }
+                                        p.text(
+                                            pos2(row.left() + 10.0, row.center().y),
+                                            Align2::LEFT_CENTER,
+                                            format!("{:04X}", word_of(a, &data)),
+                                            FontId::monospace(13.0),
+                                            if a == current_addr { ACCENT } else { TEXT },
+                                        );
+                                        if resp.clicked() {
+                                            address_edit = a;
+                                            edit_text = format!("{a:04X}");
+                                        }
                                     }
-                                }
+                                    });
+                                });
 
-                                ui.add_space(2.0);
-                                ui.vertical(|ui| {
-                                    ui.set_width(292.0);
-                                    ewb_group(ui, "Address", 286.0, |ui| {
-                                        ui.horizontal_top(|ui| {
-                                            ui.vertical(|ui| {
-                                                ui.spacing_mut().item_spacing = vec2(3.0, 3.0);
-                                                // Edit
-                                                ui.horizontal(|ui| {
-                                                    ui.add_sized([44.0, 18.0], egui::Label::new(RichText::new("Edit").size(11.0).color(Color32::BLACK)));
-                                                    if ewb_edit_field(ui, &mut edit_text, 46.0).changed() {
-                                                        edit_text = edit_text.chars().filter(|c| c.is_ascii_hexdigit()).take(4).collect::<String>().to_ascii_uppercase();
-                                                        if let Ok(v) = u16::from_str_radix(&edit_text, 16) {
-                                                            address_edit = v;
-                                                            list_scroll = ensure_row_visible(list_scroll, address_edit, 15);
-                                                        }
-                                                    }
-                                                });
-                                                ui.horizontal(|ui| {
-                                                    ui.add_sized([44.0, 18.0], egui::Label::new(RichText::new("Current").size(11.0).color(Color32::BLACK)));
-                                                    if ewb_static_field(ui, &format!("{current_addr:04X}"), 46.0).clicked() {
-                                                        address_edit = current_addr;
-                                                        edit_text = format!("{address_edit:04X}");
-                                                        list_scroll = ensure_row_visible(list_scroll, address_edit, 15);
-                                                    }
-                                                });
-                                                ui.horizontal(|ui| {
-                                                    ui.add_sized([44.0, 18.0], egui::Label::new(RichText::new("Initial").size(11.0).color(Color32::BLACK)));
-                                                    if ewb_edit_field(ui, &mut initial_text, 46.0).changed() {
-                                                        initial_text = initial_text.chars().filter(|c| c.is_ascii_hexdigit()).take(4).collect::<String>().to_ascii_uppercase();
-                                                        if let Ok(v) = u16::from_str_radix(&initial_text, 16) { initial = v; }
-                                                    }
-                                                });
-                                                ui.horizontal(|ui| {
-                                                    ui.add_sized([44.0, 18.0], egui::Label::new(RichText::new("Final").size(11.0).color(Color32::BLACK)));
-                                                    if ewb_edit_field(ui, &mut final_text, 46.0).changed() {
-                                                        final_text = final_text.chars().filter(|c| c.is_ascii_hexdigit()).take(4).collect::<String>().to_ascii_uppercase();
-                                                        if let Ok(v) = u16::from_str_radix(&final_text, 16) { final_word = v; }
-                                                    }
-                                                });
-                                            });
-                                            ui.add_space(4.0);
-                                            ui.vertical(|ui| {
-                                                ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
-                                                if ewb_button(ui, "Cycle", cycle, 74.0).clicked() {
-                                                    cycle = !cycle;
-                                                    burst = false;
-                                                    if cycle {
-                                                        current_addr = initial;
-                                                        action = Some(4);
-                                                    } else {
-                                                        action = Some(5);
-                                                    }
-                                                }
-                                                if ewb_button(ui, "Burst", burst, 74.0).clicked() {
-                                                    burst = true;
-                                                    cycle = false;
-                                                    action = Some(2);
-                                                }
-                                                if ewb_button(ui, "Step", false, 74.0).clicked() {
-                                                    action = Some(1);
-                                                }
-                                                if ewb_button(ui, "Breakpoint", breakpoint.is_some(), 74.0).clicked() {
-                                                    breakpoint = if breakpoint.is_some() { None } else { Some(current_addr) };
-                                                }
-                                                if ewb_button(ui, "Pattern...", pattern_open, 74.0).clicked() {
-                                                    pattern_open = !pattern_open;
-                                                    if pattern_pos.x < 0.0 {
-                                                        pattern_pos = pos + vec2(30.0, 30.0);
+                            ui.add_space(10.0);
+
+                            // ── right: controls ──
+                            ui.vertical(|ui| {
+                                let right_w = (ui.available_width() - 12.0).max(80.0);
+                                ui.set_width(right_w);
+
+                                modern_card(ui, "Address", |ui| {
+                                    let inner_w = ui.available_width();
+                                    let field_w = 72.0_f32;
+                                    let btn_w = (inner_w - 56.0 - (field_w + 16.0) - 16.0)
+                                        .clamp(80.0, 160.0);
+                                    ui.horizontal_top(|ui| {
+                                        ui.vertical(|ui| {
+                                            ui.spacing_mut().item_spacing = vec2(8.0, 4.0);
+                                            ui.horizontal(|ui| {
+                                                ui.add_sized(
+                                                    [56.0, 26.0],
+                                                    egui::Label::new(
+                                                        RichText::new("Edit")
+                                                            .size(11.5)
+                                                            .color(MUTED),
+                                                    ),
+                                                );
+                                                if ewb_edit_field(ui, &mut edit_text, field_w)
+                                                    .changed()
+                                                {
+                                                    edit_text = edit_text
+                                                        .chars()
+                                                        .filter(|c| c.is_ascii_hexdigit())
+                                                        .take(4)
+                                                        .collect::<String>()
+                                                        .to_ascii_uppercase();
+                                                    if let Ok(v) =
+                                                        u16::from_str_radix(&edit_text, 16)
+                                                    {
+                                                        address_edit = v;
+                                                        list_scroll = ensure_row_visible(
+                                                            list_scroll,
+                                                            address_edit,
+                                                            rows,
+                                                        );
                                                     }
                                                 }
                                             });
-                                        });
-                                    });
-                                    ui.add_space(2.0);
-                                    ewb_group(ui, "Trigger", 286.0, |ui| {
-                                        ui.horizontal(|ui| {
-                                            if ewb_button(ui, "Internal", !external_trigger, 58.0).clicked() { external_trigger = false; }
-                                            if ewb_button(ui, "External", external_trigger, 58.0).clicked() { external_trigger = true; }
-                                            if ewb_wave_button(ui, true, trigger_enabled && trigger_rising).clicked() {
-                                                trigger_enabled = true;
-                                                trigger_rising = true;
-                                            }
-                                            if ewb_wave_button(ui, false, trigger_enabled && !trigger_rising).clicked() {
-                                                trigger_enabled = true;
-                                                trigger_rising = false;
-                                            }
-                                            if ewb_radio(ui, trigger_enabled).clicked() {
-                                                trigger_enabled = !trigger_enabled;
-                                            }
-                                        });
-                                    });
-                                    ui.add_space(2.0);
-                                    ewb_group(ui, "Frequency", 286.0, |ui| {
-                                        ui.horizontal(|ui| {
-                                            if ewb_edit_field(ui, &mut freq_text, 50.0).changed() {
-                                                freq_text = freq_text.chars().filter(|c| c.is_ascii_digit() || *c == '.').take(8).collect();
-                                                if let Ok(v) = freq_text.parse::<f64>() {
-                                                    let new_hz = v * 1000.0;
-                                                    if v > 0.0 && (new_hz - freq_hz).abs() > 1e-9 {
-                                                        freq_hz = new_hz;
-                                                        freq_changed = true;
+                                            ui.horizontal(|ui| {
+                                                ui.add_sized(
+                                                    [56.0, 26.0],
+                                                    egui::Label::new(
+                                                        RichText::new("Current")
+                                                            .size(11.5)
+                                                            .color(MUTED),
+                                                    ),
+                                                );
+                                                if ewb_static_field(
+                                                    ui,
+                                                    &format!("{current_addr:04X}"),
+                                                    field_w,
+                                                )
+                                                .clicked()
+                                                {
+                                                    address_edit = current_addr;
+                                                    edit_text = format!("{address_edit:04X}");
+                                                    list_scroll = ensure_row_visible(
+                                                        list_scroll,
+                                                        address_edit,
+                                                        rows,
+                                                    );
+                                                }
+                                            });
+                                            ui.horizontal(|ui| {
+                                                ui.add_sized(
+                                                    [56.0, 26.0],
+                                                    egui::Label::new(
+                                                        RichText::new("Initial")
+                                                            .size(11.5)
+                                                            .color(MUTED),
+                                                    ),
+                                                );
+                                                if ewb_edit_field(ui, &mut initial_text, field_w)
+                                                    .changed()
+                                                {
+                                                    initial_text = initial_text
+                                                        .chars()
+                                                        .filter(|c| c.is_ascii_hexdigit())
+                                                        .take(4)
+                                                        .collect::<String>()
+                                                        .to_ascii_uppercase();
+                                                    if let Ok(v) =
+                                                        u16::from_str_radix(&initial_text, 16)
+                                                    {
+                                                        initial = v;
                                                     }
                                                 }
+                                            });
+                                            ui.horizontal(|ui| {
+                                                ui.add_sized(
+                                                    [56.0, 26.0],
+                                                    egui::Label::new(
+                                                        RichText::new("Final")
+                                                            .size(11.5)
+                                                            .color(MUTED),
+                                                    ),
+                                                );
+                                                if ewb_edit_field(ui, &mut final_text, field_w)
+                                                    .changed()
+                                                {
+                                                    final_text = final_text
+                                                        .chars()
+                                                        .filter(|c| c.is_ascii_hexdigit())
+                                                        .take(4)
+                                                        .collect::<String>()
+                                                        .to_ascii_uppercase();
+                                                    if let Ok(v) =
+                                                        u16::from_str_radix(&final_text, 16)
+                                                    {
+                                                        final_word = v;
+                                                    }
+                                                }
+                                            });
+                                        });
+                                        ui.add_space(8.0);
+                                        ui.vertical(|ui| {
+                                            ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
+                                            if ewb_button(ui, "Cycle", cycle, btn_w).clicked() {
+                                                cycle = !cycle;
+                                                burst = false;
+                                                if cycle {
+                                                    current_addr = initial;
+                                                    action = Some(4);
+                                                } else {
+                                                    action = Some(5);
+                                                }
                                             }
-                                            if let Some(d) = ewb_spin(ui) {
-                                                let cur = freq_text.parse::<f64>().unwrap_or((freq_hz / 1000.0).max(0.001));
-                                                let v = (cur + d as f64).max(0.001);
-                                                freq_text = format!("{:.6}", v).trim_end_matches('0').trim_end_matches('.').to_string();
-                                                freq_hz = v * 1000.0;
-                                                freq_changed = true;
+                                            if modern_primary_button(ui, "Burst", btn_w).clicked()
+                                            {
+                                                burst = true;
+                                                cycle = false;
+                                                action = Some(2);
                                             }
-                                            ui.label(RichText::new("kHz").size(10.5).color(Color32::BLACK));
-                                            ui.add_space(6.0);
-                                            ui.label(RichText::new("Data ready").size(11.0).color(Color32::BLACK));
-                                            if ewb_radio(ui, data_ready).clicked() {
-                                                data_ready = !data_ready;
+                                            if ewb_button(ui, "Step", false, btn_w).clicked() {
+                                                action = Some(1);
+                                            }
+                                            if ewb_button(
+                                                ui,
+                                                "Breakpoint",
+                                                breakpoint.is_some(),
+                                                btn_w,
+                                            )
+                                            .clicked()
+                                            {
+                                                breakpoint = if breakpoint.is_some() {
+                                                    None
+                                                } else {
+                                                    Some(current_addr)
+                                                };
+                                            }
+                                            if ewb_button(
+                                                ui,
+                                                "Pattern...",
+                                                pattern_open,
+                                                btn_w,
+                                            )
+                                            .clicked()
+                                            {
+                                                pattern_open = !pattern_open;
+                                                if pattern_pos.x < 0.0 {
+                                                    pattern_pos = pos + vec2(34.0, 34.0);
+                                                }
                                             }
                                         });
                                     });
-                                    ui.add_space(2.0);
+                                });
+                                ui.add_space(8.0);
+                                modern_card(ui, "Trigger", |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
+                                        if ewb_button(ui, "Internal", !external_trigger, 72.0)
+                                            .clicked()
+                                        {
+                                            external_trigger = false;
+                                        }
+                                        if ewb_button(ui, "External", external_trigger, 72.0)
+                                            .clicked()
+                                        {
+                                            external_trigger = true;
+                                        }
+                                        if ewb_wave_button(
+                                            ui,
+                                            true,
+                                            trigger_enabled && trigger_rising,
+                                        )
+                                        .on_hover_text("Rising edge trigger")
+                                        .clicked()
+                                        {
+                                            trigger_enabled = true;
+                                            trigger_rising = true;
+                                        }
+                                        if ewb_wave_button(
+                                            ui,
+                                            false,
+                                            trigger_enabled && !trigger_rising,
+                                        )
+                                        .on_hover_text("Falling edge trigger")
+                                        .clicked()
+                                        {
+                                            trigger_enabled = true;
+                                            trigger_rising = false;
+                                        }
+                                        ui.add_space(2.0);
+                                        if ewb_radio(ui, trigger_enabled)
+                                            .on_hover_text("Trigger enabled")
+                                            .clicked()
+                                        {
+                                            trigger_enabled = !trigger_enabled;
+                                        }
+                                    });
+                                });
+                                ui.add_space(8.0);
+                                modern_card(ui, "Frequency", |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
+                                        if ewb_edit_field(ui, &mut freq_text, 42.0).changed() {
+                                            freq_text = freq_text
+                                                .chars()
+                                                .filter(|c| c.is_ascii_digit() || *c == '.')
+                                                .take(8)
+                                                .collect();
+                                            if let Ok(v) = freq_text.parse::<f64>() {
+                                                let new_hz = v * 1000.0;
+                                                if v > 0.0 && (new_hz - freq_hz).abs() > 1e-9 {
+                                                    freq_hz = new_hz;
+                                                    freq_changed = true;
+                                                }
+                                            }
+                                        }
+                                        if let Some(d) = ewb_spin(ui) {
+                                            let cur = freq_text
+                                                .parse::<f64>()
+                                                .unwrap_or((freq_hz / 1000.0).max(0.001));
+                                            let v = (cur + d as f64).max(0.001);
+                                            freq_text = format!("{:.6}", v)
+                                                .trim_end_matches('0')
+                                                .trim_end_matches('.')
+                                                .to_string();
+                                            freq_hz = v * 1000.0;
+                                            freq_changed = true;
+                                        }
+                                        ui.label(
+                                            RichText::new("kHz").size(10.5).color(MUTED),
+                                        );
+                                        ui.add_space(8.0);
+                                        ui.label(
+                                            RichText::new("Data ready").size(10.5).color(MUTED),
+                                        );
+                                        if ewb_radio(ui, data_ready).clicked() {
+                                            data_ready = !data_ready;
+                                        }
+                                    });
+                                });
+                                ui.add_space(8.0);
+                                modern_card(ui, "Word value", |ui| {
                                     let edit_word = word_of(address_edit, &data);
                                     ui.horizontal(|ui| {
-                                        ui.label(RichText::new("ASCII").size(11.0).color(Color32::BLACK));
-                                        let ascii_resp = ewb_edit_field(ui, &mut ascii_text, 30.0);
+                                        ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
+                                        ui.add_sized(
+                                            [44.0, 26.0],
+                                            egui::Label::new(
+                                                RichText::new("ASCII").size(11.0).color(MUTED),
+                                            ),
+                                        );
+                                        let ascii_resp =
+                                            ewb_edit_field(ui, &mut ascii_text, 26.0);
                                         if ascii_resp.changed() {
-                                            ascii_text = ascii_text.chars().filter(|c| c.is_ascii_hexdigit()).take(2).collect::<String>().to_ascii_uppercase();
+                                            ascii_text = ascii_text
+                                                .chars()
+                                                .filter(|c| c.is_ascii_hexdigit())
+                                                .take(2)
+                                                .collect::<String>()
+                                                .to_ascii_uppercase();
                                             if let Ok(v) = u8::from_str_radix(&ascii_text, 16) {
                                                 let nw = (edit_word & 0xFF00) | v as u16;
-                                                if nw == 0 { data.remove(&address_edit); } else { data.insert(address_edit, nw); }
+                                                if nw == 0 {
+                                                    data.remove(&address_edit);
+                                                } else {
+                                                    data.insert(address_edit, nw);
+                                                }
                                                 word_edited = true;
                                             }
                                         }
-                                        let canonical = format!("{:02X}", word_of(address_edit, &data) & 0xFF);
+                                        let canonical = format!(
+                                            "{:02X}",
+                                            word_of(address_edit, &data) & 0xFF
+                                        );
                                         if !ascii_resp.has_focus() && ascii_text != canonical {
                                             ascii_text = canonical;
                                         }
+                                        ui.label(
+                                            RichText::new("low byte · hex").size(10.0).color(MUTED),
+                                        );
                                     });
+                                    ui.add_space(4.0);
                                     ui.horizontal(|ui| {
-                                        ui.label(RichText::new("Binary").size(11.0).color(Color32::BLACK));
-                                        if let Some(nw) = ewb_binary_field(ui, edit_word, 150.0) {
-                                            if nw == 0 { data.remove(&address_edit); } else { data.insert(address_edit, nw); }
+                                        ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
+                                        ui.add_sized(
+                                            [44.0, 26.0],
+                                            egui::Label::new(
+                                                RichText::new("Binary").size(11.0).color(MUTED),
+                                            ),
+                                        );
+                                        let bin_w =
+                                            (ui.available_width() - 2.0).clamp(150.0, 320.0);
+                                        if let Some(nw) =
+                                            ewb_binary_field(ui, edit_word, bin_w)
+                                        {
+                                            if nw == 0 {
+                                                data.remove(&address_edit);
+                                            } else {
+                                                data.insert(address_edit, nw);
+                                            }
                                             word_edited = true;
                                         }
                                     });
                                 });
                             });
-                            ui.add_space(5.0);
-                            ui.horizontal(|ui| {
-                                ui.add_space(2.0);
-                                let edit_word = word_of(address_edit, &data);
-                                let mut led_click: Option<u16> = None;
-                                for bit in (0..16u16).rev() {
-                                    let on = (edit_word >> bit) & 1 == 1;
-                                    if ewb_led(ui, on).clicked() {
-                                        led_click = Some(bit);
-                                    }
-                                    ui.add_space(1.0);
-                                }
-                                if let Some(bit) = led_click {
-                                    let nw = edit_word ^ (1 << bit);
-                                    if nw == 0 { data.remove(&address_edit); } else { data.insert(address_edit, nw); }
-                                    word_edited = true;
-                                }
-                            });
-                            ui.add_space(2.0);
-                            ui.label(
-                                RichText::new("Click LEDs/bits or edit ASCII to set the word at Edit address; Step/Burst/Cycle run Initial..Final.")
-                                    .size(9.5)
-                                    .color(Color32::from_rgb(70, 70, 70)),
-                            );
                         });
+
+                        // ── bottom: output LEDs + hint ──
+                        ui.add_space(8.0);
+                        let edit_word = word_of(address_edit, &data);
+                        let mut led_click: Option<u16> = None;
+                        Frame::default()
+                            .fill(CARD_BG)
+                            .stroke(Stroke::new(1.0_f32, BORDER))
+                            .corner_radius(10)
+                            .inner_margin(Margin::symmetric(10, 6))
+                            .show(ui, |ui| {
+                                ui.set_width(avail_w - 26.0);
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+                                    let total = 16.0 * 18.0 + 15.0 * 4.0;
+                                    let pad = ((ui.available_width() - total) * 0.5).max(0.0);
+                                    ui.add_space(pad);
+                                    for bit in (0..16u16).rev() {
+                                        let on = (edit_word >> bit) & 1 == 1;
+                                        if ewb_led(ui, on)
+                                            .on_hover_text(format!("Bit {bit} — click to toggle"))
+                                            .clicked()
+                                        {
+                                            led_click = Some(bit);
+                                        }
+                                    }
+                                });
+                            });
+                        if let Some(bit) = led_click {
+                            let nw = edit_word ^ (1 << bit);
+                            if nw == 0 {
+                                data.remove(&address_edit);
+                            } else {
+                                data.insert(address_edit, nw);
+                            }
+                            word_edited = true;
+                        }
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(
+                                "Click a LED or binary bit to toggle · ASCII edits the low byte · Step / Burst / Cycle run Initial..Final",
+                            )
+                            .size(10.5)
+                            .color(MUTED),
+                        );
+                    });
                 });
             });
 
-        // Pattern editor dialog (editable words for every address in Initial..Final).
+        // ── Pattern presets dialog (native modern resizable window) ──
         if pattern_open {
             let mut still_open = true;
             if pattern_pos.x < 0.0 {
-                pattern_pos = pos + vec2(30.0, 30.0);
+                pattern_pos = pos + vec2(34.0, 34.0);
             }
-            let mut preset: Option<u8> = None; // 1 clear, 2 up, 3 down, 4 shift right, 5 shift left
+            let mut preset: Option<u8> = None;
             let mut scroll_to_edit = false;
-            egui::Window::new("ewb_wordgen_pattern")
-                .title_bar(false)
+            let resp = egui::Window::new("Patterns — Word Generator")
+                .id(egui::Id::new("ewb_wordgen_pattern"))
+                .open(&mut still_open)
                 .collapsible(false)
-                .resizable(false)
-                .fixed_pos(pattern_pos)
-                .frame(
-                    Frame::default()
-                        .fill(EWB_SILVER)
-                        .stroke(Stroke::new(1.5_f32, EWB_DARK))
-                        .corner_radius(0)
-                        .inner_margin(Margin::same(0)),
-                )
+                .resizable(true)
+                .default_size([380.0, 480.0])
+                .min_size([320.0, 360.0])
+                .default_pos(pattern_pos)
                 .show(ctx, |ui| {
-                    classic_scope(ui, |ui| {
-                        ewb_titlebar(ui, "Pattern — Word Generator", &mut pattern_pos, &mut still_open);
+                    modern_scope(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                            if ewb_button(ui, "Clear", false, 62.0).clicked() {
+                                preset = Some(1);
+                            }
+                            if ewb_button(ui, "Up count", false, 82.0).clicked() {
+                                preset = Some(2);
+                            }
+                            if ewb_button(ui, "Down", false, 66.0).clicked() {
+                                preset = Some(3);
+                            }
+                            if ewb_button(ui, "Shift >>", false, 74.0).clicked() {
+                                preset = Some(4);
+                            }
+                            if ewb_button(ui, "Shift <<", false, 74.0).clicked() {
+                                preset = Some(5);
+                            }
+                        });
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(
+                                "Word buffer — row 0 = address 0000, row 1 = 0001, … · unfilled words are 0000",
+                            )
+                            .size(10.5)
+                            .color(MUTED),
+                        );
+                        ui.add_space(4.0);
+                        let list_h = (ui.available_height() - 8.0).max(160.0);
                         Frame::default()
-                            .fill(EWB_SILVER)
-                            .inner_margin(Margin::symmetric(8, 6))
+                            .fill(FIELD_BG)
+                            .stroke(Stroke::new(1.0_f32, FIELD_BORDER))
+                            .corner_radius(8)
+                            .inner_margin(Margin::same(4))
                             .show(ui, |ui| {
-                                ui.set_width(310.0);
-                                ui.horizontal(|ui| {
-                                    if ewb_button(ui, "Clear", false, 56.0).clicked() { preset = Some(1); }
-                                    if ewb_button(ui, "Up count", false, 64.0).clicked() { preset = Some(2); }
-                                    if ewb_button(ui, "Down", false, 52.0).clicked() { preset = Some(3); }
-                                    if ewb_button(ui, "Shift >", false, 56.0).clicked() { preset = Some(4); }
-                                    if ewb_button(ui, "Shift <", false, 56.0).clicked() { preset = Some(5); }
-                                });
-                                ui.add_space(4.0);
-                                ui.label(RichText::new("Word buffer (row 0 = address 0000, row 1 = 0001, ...; unfilled words are 0000).").size(10.0).color(Color32::BLACK));
-                                ScrollArea::vertical().max_height(260.0).show_rows(ui, 16.0, 65536usize, |ui, row_range| {
-                                    for idx in row_range {
-                                        let a = idx as u16;
-                                        let val = word_of(a, &data);
-                                        let (row_rect, row_resp) = ui.allocate_exact_size(vec2(220.0, 16.0), Sense::click());
-                                        let row_resp = row_resp.on_hover_text(format!("Address {a:04X} — click to select"));
-                                        let rp = ui.painter_at(row_rect);
-                                        if a == current_addr {
-                                            rp.rect_filled(row_rect, 0.0, Color32::BLACK);
-                                        } else if row_resp.hovered() {
-                                            rp.rect_filled(row_rect, 0.0, Color32::from_rgb(215, 222, 232));
-                                        } else if a == address_edit {
-                                            rp.rect_stroke(row_rect, 0.0, Stroke::new(1.0_f32, Color32::from_rgb(0, 0, 180)), StrokeKind::Inside);
+                                ui.set_min_size(vec2(ui.available_width(), list_h));
+                                ScrollArea::vertical()
+                                    .auto_shrink([false, false])
+                                    .max_height(list_h)
+                                    .show_rows(ui, 20.0, 65536usize, |ui, row_range| {
+                                        for idx in row_range {
+                                            let a = idx as u16;
+                                            let val = word_of(a, &data);
+                                            let (row_rect, row_resp) = ui.allocate_exact_size(
+                                                vec2(ui.available_width(), 20.0),
+                                                Sense::click(),
+                                            );
+                                            let row_resp = row_resp.on_hover_text(format!(
+                                                "Address {a:04X} — click to select"
+                                            ));
+                                            let rp = ui.painter_at(row_rect);
+                                            if a == current_addr {
+                                                rp.rect_filled(row_rect, 5.0, ACCENT_DIM);
+                                            } else if row_resp.hovered() {
+                                                rp.rect_filled(row_rect, 5.0, BTN_HOVER);
+                                            } else if a == address_edit {
+                                                rp.rect_stroke(
+                                                    row_rect,
+                                                    5.0,
+                                                    Stroke::new(1.0_f32, ACCENT),
+                                                    StrokeKind::Inside,
+                                                );
+                                            }
+                                            rp.text(
+                                                pos2(row_rect.left() + 8.0, row_rect.center().y),
+                                                Align2::LEFT_CENTER,
+                                                format!("{val:04X}"),
+                                                FontId::monospace(12.5),
+                                                if a == current_addr { ACCENT } else { TEXT },
+                                            );
+                                            if row_resp.clicked() {
+                                                address_edit = a;
+                                                edit_text = format!("{a:04X}");
+                                                scroll_to_edit = true;
+                                            }
                                         }
-                                        let col = if a == current_addr { Color32::WHITE } else { Color32::BLACK };
-                                        rp.text(
-                                            pos2(row_rect.left() + 6.0, row_rect.top() + 1.0),
-                                            Align2::LEFT_TOP,
-                                            format!("{val:04X}"),
-                                            FontId::monospace(11.0),
-                                            col,
-                                        );
-                                        if row_resp.clicked() {
-                                            address_edit = a;
-                                            edit_text = format!("{a:04X}");
-                                            scroll_to_edit = true;
-                                        }
-                                    }
-                                });
-                                ui.add_space(3.0);
-                                ui.label(RichText::new("Presets fill the whole 16-bit buffer (Up count: 0001, 0002, ... 000A, ...). Click a row to select its address; edit with LEDs / Binary / ASCII in the main window.").size(9.5).color(Color32::from_rgb(70, 70, 70)));
+                                    });
                             });
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(
+                                "Presets fill the whole 16-bit buffer · edit a word with LEDs / Binary / ASCII in the main window",
+                            )
+                            .size(10.0)
+                            .color(MUTED),
+                        );
                     });
                 });
+            if let Some(r) = resp {
+                pattern_pos = r.response.rect.min;
+            }
             if let Some(p) = preset {
                 apply_wordgen_preset(&mut data, p);
                 list_scroll = 0;
@@ -3894,8 +4223,9 @@ impl App {
             }
             pattern_open = still_open;
             if scroll_to_edit {
-                list_scroll = ensure_row_visible(list_scroll, address_edit, 15);
+                list_scroll = ensure_row_visible(list_scroll, address_edit, list_rows.max(1));
             }
+            self.wordgen.pattern_pos = pattern_pos;
         }
 
         // Write UI state back.
@@ -3926,9 +4256,9 @@ impl App {
         self.wordgen.pattern_open = pattern_open;
         self.wordgen.pattern_pos = pattern_pos;
         self.wordgen.list_scroll = list_scroll;
+        self.wordgen.list_rows = list_rows;
 
         if freq_changed {
-            // WordGen Frequency field is in kHz; one step period = 1/f(kHz) ms.
             let period_ms = 1000.0 / self.wordgen.freq_hz.max(0.001);
             self.logic_analyzer.clock_period_ms = period_ms;
             self.logic_analyzer.clock_period_text = format!("{:.6}", period_ms)
@@ -3943,13 +4273,11 @@ impl App {
         match action {
             Some(1) => {
                 self.wordgen_step();
-                self.wordgen.list_scroll = ensure_row_visible(self.wordgen.list_scroll, self.wordgen.current_addr, 15);
                 self.status = format!("Word Generator: step to {:04X}", self.wordgen.current_addr);
             }
             Some(2) => {
                 self.logic_analyzer.clear_capture();
                 self.wordgen_burst();
-                self.wordgen.list_scroll = ensure_row_visible(self.wordgen.list_scroll, self.wordgen.current_addr, 15);
                 self.status = format!(
                     "Word Generator: burst {:04X}..{:04X}",
                     self.wordgen.initial, self.wordgen.final_word
@@ -3960,7 +4288,6 @@ impl App {
                 self.wordgen.cycle = true;
                 self.wordgen.burst = false;
                 self.wordgen.current_addr = self.wordgen.initial;
-                self.wordgen.list_scroll = ensure_row_visible(self.wordgen.list_scroll, self.wordgen.current_addr, 15);
                 self.run_digital_step();
                 self.wordgen.cycle_last = ctx.input(|i| i.time);
                 self.status = "Word Generator: cycle running".into();
@@ -3985,11 +4312,18 @@ impl App {
                     self.wordgen_step();
                     if self.wordgen.breakpoint == Some(self.wordgen.current_addr) {
                         self.wordgen.cycle = false;
-                        self.status = format!("Word Generator: breakpoint at {:04X}", self.wordgen.current_addr);
+                        self.status = format!(
+                            "Word Generator: breakpoint at {:04X}",
+                            self.wordgen.current_addr
+                        );
                         break;
                     }
                 }
-                self.wordgen.list_scroll = ensure_row_visible(self.wordgen.list_scroll, self.wordgen.current_addr, 15);
+                self.wordgen.list_scroll = ensure_row_visible(
+                    self.wordgen.list_scroll,
+                    self.wordgen.current_addr,
+                    self.wordgen.list_rows.max(1),
+                );
             }
             ctx.request_repaint_after(std::time::Duration::from_millis(10));
         }
@@ -4021,294 +4355,503 @@ impl App {
 
         if auto_pos {
             let screen = ctx.input(|i| i.screen_rect());
+            let dw = LA_DEFAULT_SIZE[0];
+            let dh = LA_DEFAULT_SIZE[1];
             pos = Pos2::new(
-                (screen.width() - 560.0)
-                    .max(8.0)
-                    .min((screen.width() - 550.0).max(8.0)),
-                (screen.height() - 520.0)
-                    .max(56.0)
-                    .min((screen.height() - 500.0).max(56.0)),
+                (screen.width() - dw - 20.0).max(16.0),
+                (screen.height() - dh - 18.0).max(56.0),
             );
         }
 
         egui::Window::new("ewb_logic_analyzer")
             .title_bar(false)
             .collapsible(false)
-            .resizable(false)
+            .resizable(true)
+            .default_size([LA_DEFAULT_SIZE[0], LA_DEFAULT_SIZE[1]])
+            .min_size([LA_MIN_SIZE[0], LA_MIN_SIZE[1]])
             .fixed_pos(pos)
-            .frame(
-                Frame::default()
-                    .fill(EWB_SILVER)
-                    .stroke(Stroke::new(1.5_f32, EWB_DARK))
-                    .corner_radius(0)
-                    .inner_margin(Margin::same(0)),
-            )
+            .frame(modern_window_frame())
             .show(ctx, |ui| {
-                classic_scope(ui, |ui| {
-                    if ewb_titlebar(ui, "Logic Analyzer", &mut pos, &mut open) {
+                modern_scope(ui, |ui| {
+                    if modern_titlebar(
+                        ui,
+                        "Logic Analyzer",
+                        "TIMING · 16 CH",
+                        &mut pos,
+                        &mut open,
+                    ) {
                         auto_pos = false;
                     }
-                    Frame::default()
-                        .fill(EWB_SILVER)
-                        .inner_margin(Margin::symmetric(7, 6))
-                        .show(ui, |ui| {
-                            ui.set_width(520.0);
-                            let (rect, response) = ui.allocate_exact_size(vec2(520.0, 286.0), Sense::click_and_drag());
-                            let p = ui.painter_at(rect);
-                            p.rect_filled(rect, 0.0, EWB_SILVER);
-                            p.rect_stroke(rect, 0.0, Stroke::new(1.0_f32, EWB_DARK), StrokeKind::Inside);
-                            let grid = Rect::from_min_max(
-                                pos2(rect.left() + 32.0, rect.top() + 19.0),
-                                pos2(rect.right() - 10.0, rect.bottom() - 8.0),
-                            );
-                            p.rect_filled(grid, 0.0, Color32::WHITE);
-                            p.rect_stroke(grid, 0.0, Stroke::new(1.0_f32, Color32::BLACK), StrokeKind::Inside);
-                            let row_h = grid.height() / 16.0;
-                            let div_w = grid.width() / 10.0;
-                            // Faint vertical division lines make the time scale visible.
-                            for d in 1..10 {
-                                let x = grid.left() + d as f32 * div_w;
-                                let mut y = grid.top() + 4.0;
-                                while y < grid.bottom() - 2.0 {
-                                    p.line_segment(
-                                        [pos2(x, y), pos2(x, (y + 1.5).min(grid.bottom() - 2.0))],
-                                        Stroke::new(0.8_f32, Color32::from_rgb(215, 215, 215)),
+                    modern_window_body(ui, |ui| {
+                        let avail_w = ui.available_width();
+                        let avail_h = ui.available_height();
+                        let grid_card_h = (avail_h - 212.0).max(160.0);
+                        // ── waveform card ──
+                        Frame::default()
+                            .fill(CARD_BG)
+                            .stroke(Stroke::new(1.0_f32, BORDER))
+                            .corner_radius(10)
+                            .inner_margin(Margin::same(10))
+                            .show(ui, |ui| {
+                                ui.vertical(|ui| {
+                                ui.set_width(avail_w - 22.0);
+                                ui.set_min_height(grid_card_h - 20.0);
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new("WAVEFORM")
+                                            .size(9.5)
+                                            .strong()
+                                            .color(MUTED),
                                     );
-                                    y += 5.0;
-                                }
-                            }
-                            for k in 0..16usize {
-                                let y = grid.top() + (k as f32 + 0.5) * row_h;
-                                let mut x = grid.left() + 8.0;
-                                while x < grid.right() - 6.0 {
-                                    p.line_segment(
-                                        [pos2(x, y), pos2((x + 2.0).min(grid.right() - 4.0), y)],
-                                        Stroke::new(1.0_f32, Color32::from_rgb(130, 130, 130)),
-                                    );
-                                    x += 5.0;
-                                }
-                                let c = pos2(rect.left() + 14.0, y);
-                                p.circle(c, 6.0, Color32::WHITE, Stroke::new(1.0_f32, Color32::BLACK));
-                            }
-                            // Horizontal scale: clocks (samples) per division.
-                            let samples_per_div = clocks_per_div.max(1) as f32;
-                            let px_per_sample = (div_w / samples_per_div).max(0.5);
-                            let inner_w = grid.width() - 16.0;
-                            let visible = (inner_w / px_per_sample).max(1.0);
-                            let max_scroll = (n as f32 - visible).max(0.0);
-                            if n > 0 {
-                                scroll = scroll.clamp(0.0, max_scroll);
-                            } else {
-                                scroll = 0.0;
-                            }
-                            let x_of = |s: f32| grid.left() + 8.0 + (s - scroll) * px_per_sample;
-                            let clipped = p.with_clip_rect(grid.shrink(1.0));
-                            if n > 0 {
-                                let trace_col = Color32::BLACK;
-                                for k in 0..16usize {
-                                    let row_y = grid.top() + (k as f32 + 0.5) * row_h;
-                                    let hi = row_y - row_h * 0.32;
-                                    let lo = row_y + row_h * 0.32;
-                                    let mut prev: Option<bool> = None;
-                                    for i in 0..n {
-                                        let Some(val) = history[i][k] else {
-                                            prev = None;
-                                            continue;
-                                        };
-                                        let xa = x_of(i as f32);
-                                        let xb = x_of(i as f32 + 1.0);
-                                        if xb >= grid.left() + 1.0 && xa <= grid.right() - 1.0 {
-                                            let y = if val { hi } else { lo };
-                                            clipped.line_segment(
-                                                [pos2(xa.max(grid.left() + 1.0), y), pos2(xb.min(grid.right() - 1.0), y)],
-                                                Stroke::new(1.35_f32, trace_col),
+                                    ui.with_layout(
+                                        Layout::right_to_left(Align::Center),
+                                        |ui| {
+                                            ui.label(
+                                                RichText::new(
+                                                    "Drag T1 / T2 cursors · wheel scrolls · scale = Clocks / division",
+                                                )
+                                                .size(10.0)
+                                                .color(MUTED),
                                             );
-                                            if prev != Some(val) {
-                                                clipped.line_segment(
-                                                    [pos2(xa, hi), pos2(xa, lo)],
-                                                    Stroke::new(1.35_f32, trace_col),
-                                                );
-                                            }
-                                        }
-                                        prev = Some(val);
+                                        },
+                                    );
+                                });
+                                ui.add_space(4.0);
+                                let plot_w = ui.available_width();
+                                let plot_h = (grid_card_h - 20.0 - 22.0).max(120.0);
+                                let (rect, response) = ui.allocate_exact_size(
+                                    vec2(plot_w, plot_h),
+                                    Sense::click_and_drag(),
+                                );
+                                let p = ui.painter_at(rect);
+                                p.rect(
+                                    rect,
+                                    8.0,
+                                    PLOT_BG,
+                                    Stroke::new(1.0_f32, FIELD_BORDER),
+                                    StrokeKind::Inside,
+                                );
+                                let label_w = 30.0_f32;
+                                let plot = Rect::from_min_max(
+                                    pos2(rect.left() + label_w, rect.top() + 6.0),
+                                    pos2(rect.right() - 6.0, rect.bottom() - 16.0),
+                                );
+                                let row_h = plot.height() / 16.0;
+                                let div_w = plot.width() / 10.0;
+                                // Row backgrounds + channel labels.
+                                for k in 0..16usize {
+                                    let y0 = plot.top() + k as f32 * row_h;
+                                    let band = Rect::from_min_size(
+                                        pos2(plot.left(), y0),
+                                        vec2(plot.width(), row_h),
+                                    );
+                                    if k % 2 == 1 {
+                                        p.rect_filled(band, 0.0, Color32::from_rgb(15, 20, 28));
+                                    }
+                                    let y = y0 + row_h * 0.5;
+                                    p.text(
+                                        pos2(rect.left() + label_w - 8.0, y),
+                                        Align2::RIGHT_CENTER,
+                                        format!("{k:X}"),
+                                        FontId::monospace(9.5),
+                                        MUTED,
+                                    );
+                                    // dotted baseline
+                                    let mut x = plot.left() + 4.0;
+                                    while x < plot.right() - 2.0 {
+                                        p.line_segment(
+                                            [
+                                                pos2(x, y),
+                                                pos2((x + 2.0).min(plot.right() - 1.0), y),
+                                            ],
+                                            Stroke::new(1.0_f32, Color32::from_rgb(40, 50, 66)),
+                                        );
+                                        x += 6.0;
                                     }
                                 }
-                            }
-                            // Trigger marker (green) at the sample matching the trigger pattern.
-                            if let Some(tp) = trigger_pos {
-                                if tp < n {
-                                    let xt = x_of(tp as f32);
-                                    if xt >= grid.left() && xt <= grid.right() {
-                                        p.line_segment(
-                                            [pos2(xt, grid.top() + 1.0), pos2(xt, grid.bottom() - 1.0)],
-                                            Stroke::new(1.1_f32, Color32::from_rgb(0, 150, 0)),
+                                // Vertical divisions.
+                                for d in 0..=10 {
+                                    let x = plot.left() + d as f32 * div_w;
+                                    let col = if d == 0 || d == 10 {
+                                        PLOT_GRID
+                                    } else {
+                                        Color32::from_rgb(28, 36, 48)
+                                    };
+                                    p.line_segment(
+                                        [pos2(x, plot.top()), pos2(x, plot.bottom())],
+                                        Stroke::new(1.0_f32, col),
+                                    );
+                                }
+                                p.rect_stroke(
+                                    plot,
+                                    0.0,
+                                    Stroke::new(1.0_f32, PLOT_GRID),
+                                    StrokeKind::Inside,
+                                );
+                                // Horizontal scale.
+                                let samples_per_div = clocks_per_div.max(1) as f32;
+                                let px_per_sample = (div_w / samples_per_div).max(0.5);
+                                let inner_w = plot.width() - 16.0;
+                                let visible = (inner_w / px_per_sample).max(1.0);
+                                let max_scroll = (n as f32 - visible).max(0.0);
+                                if n > 0 {
+                                    scroll = scroll.clamp(0.0, max_scroll);
+                                } else {
+                                    scroll = 0.0;
+                                }
+                                let x_of = |s: f32| plot.left() + 8.0 + (s - scroll) * px_per_sample;
+                                let clipped = p.with_clip_rect(plot.shrink(0.5));
+                                if n > 0 {
+                                    for k in 0..16usize {
+                                        let row_y = plot.top() + (k as f32 + 0.5) * row_h;
+                                        let hi = row_y - row_h * 0.32;
+                                        let lo = row_y + row_h * 0.32;
+                                        let mut prev: Option<bool> = None;
+                                        for i in 0..n {
+                                            let Some(val) = history[i][k] else {
+                                                prev = None;
+                                                continue;
+                                            };
+                                            let xa = x_of(i as f32);
+                                            let xb = x_of(i as f32 + 1.0);
+                                            if xb >= plot.left() - 1.0
+                                                && xa <= plot.right() + 1.0
+                                            {
+                                                let y = if val { hi } else { lo };
+                                                clipped.line_segment(
+                                                    [
+                                                        pos2(
+                                                            xa.max(plot.left() - 1.0),
+                                                            y,
+                                                        ),
+                                                        pos2(
+                                                            xb.min(plot.right() + 1.0),
+                                                            y,
+                                                        ),
+                                                    ],
+                                                    Stroke::new(1.7_f32, TRACE_CYAN),
+                                                );
+                                                if prev != Some(val) {
+                                                    clipped.line_segment(
+                                                        [pos2(xa, hi), pos2(xa, lo)],
+                                                        Stroke::new(1.7_f32, TRACE_CYAN),
+                                                    );
+                                                }
+                                            }
+                                            prev = Some(val);
+                                        }
+                                    }
+                                }
+                                // Trigger marker.
+                                if let Some(tp) = trigger_pos {
+                                    if tp < n {
+                                        let xt = x_of(tp as f32);
+                                        if xt >= plot.left() && xt <= plot.right() {
+                                            p.line_segment(
+                                                [pos2(xt, plot.top()), pos2(xt, plot.bottom())],
+                                                Stroke::new(1.3_f32, OK_GREEN),
+                                            );
+                                            p.text(
+                                                pos2(xt + 4.0, plot.top() + 4.0),
+                                                Align2::LEFT_TOP,
+                                                "TRG",
+                                                FontId::monospace(8.5),
+                                                OK_GREEN,
+                                            );
+                                        }
+                                    }
+                                }
+                                // Cursors T1 (red) / T2 (blue), clamped to visible window.
+                                let max_idx = n.saturating_sub(1) as f32;
+                                if n > 0 {
+                                    let vis_hi = (scroll + (visible - 1.0).floor())
+                                        .clamp(scroll, max_idx);
+                                    t1 = t1.clamp(scroll, vis_hi);
+                                    t2 = t2.clamp(scroll, vis_hi);
+                                    if drag_cursor.is_some() {
+                                        if let Some(pp) = response.interact_pointer_pos() {
+                                            if response.dragged_by(egui::PointerButton::Primary) {
+                                                let s = scroll
+                                                    + (pp.x - (plot.left() + 8.0))
+                                                        / px_per_sample;
+                                                let s = s.clamp(scroll, vis_hi);
+                                                match drag_cursor {
+                                                    Some(1) => t1 = s,
+                                                    Some(2) => t2 = s,
+                                                    _ => {}
+                                                }
+                                            }
+                                        }
+                                        if response.drag_stopped()
+                                            || !response
+                                                .dragged_by(egui::PointerButton::Primary)
+                                        {
+                                            drag_cursor = None;
+                                        }
+                                    }
+                                    let x1 = x_of(t1).clamp(plot.left() + 1.0, plot.right() - 1.0);
+                                    let x2 = x_of(t2).clamp(plot.left() + 1.0, plot.right() - 1.0);
+                                    if response.drag_started_by(egui::PointerButton::Primary) {
+                                        if let Some(pp) = response.interact_pointer_pos() {
+                                            if plot.contains(pp) {
+                                                let d1 = (pp.x - x1).abs();
+                                                let d2 = (pp.x - x2).abs();
+                                                if d1.min(d2) <= 9.0 {
+                                                    drag_cursor =
+                                                        Some(if d1 <= d2 { 1 } else { 2 });
+                                                }
+                                            }
+                                        }
+                                    }
+                                    p.line_segment(
+                                        [pos2(x1, plot.top()), pos2(x1, plot.bottom())],
+                                        Stroke::new(1.5_f32, CURSOR_RED),
+                                    );
+                                    p.line_segment(
+                                        [pos2(x2, plot.top()), pos2(x2, plot.bottom())],
+                                        Stroke::new(1.5_f32, CURSOR_BLUE),
+                                    );
+                                    for (x, col, lbl) in [
+                                        (x1, CURSOR_RED, "T1"),
+                                        (x2, CURSOR_BLUE, "T2"),
+                                    ] {
+                                        p.add(Shape::convex_polygon(
+                                            vec![
+                                                pos2(x - 4.5, plot.top() - 9.0),
+                                                pos2(x + 4.5, plot.top() - 9.0),
+                                                pos2(x, plot.top() - 1.0),
+                                            ],
+                                            col,
+                                            Stroke::NONE,
+                                        ));
+                                        let lx = if lbl == "T1" {
+                                            (x + 5.0).min(plot.right() - 18.0)
+                                        } else {
+                                            (x - 20.0).max(plot.left() + 2.0)
+                                        };
+                                        p.text(
+                                            pos2(lx, plot.top() + 4.0),
+                                            Align2::LEFT_TOP,
+                                            lbl,
+                                            FontId::monospace(8.5),
+                                            col,
                                         );
                                     }
                                 }
-                            }
-                            // Cursors T1 (red) and T2 (blue), draggable.
-                            let max_idx = n.saturating_sub(1) as f32;
-                            if n > 0 {
-                                let vis_hi = (scroll + (visible - 1.0).floor()).clamp(scroll, max_idx);
-                                t1 = t1.clamp(scroll, vis_hi);
-                                t2 = t2.clamp(scroll, vis_hi);
-                                if drag_cursor.is_some() {
-                                    if let Some(pp) = response.interact_pointer_pos() {
-                                        if response.dragged_by(egui::PointerButton::Primary) {
-                                            let s = scroll + (pp.x - (grid.left() + 8.0)) / px_per_sample;
-                                            let s = s.clamp(0.0, max_idx);
-                                            match drag_cursor {
-                                                Some(1) => t1 = s,
-                                                Some(2) => t2 = s,
-                                                _ => {}
-                                            }
+                                // Horizontal scrollbar.
+                                let sb = Rect::from_min_size(
+                                    pos2(plot.left(), rect.bottom() - 10.0),
+                                    vec2(plot.width(), 6.0),
+                                );
+                                p.rect_filled(sb, 3.0, Color32::from_rgb(26, 33, 44));
+                                let sb_resp = ui.interact(
+                                    sb,
+                                    ui.id().with("la_scrollbar"),
+                                    Sense::click_and_drag(),
+                                );
+                                if max_scroll > 0.0 {
+                                    if (sb_resp.clicked() || sb_resp.dragged())
+                                        && sb.width() > 1.0
+                                    {
+                                        if let Some(pp) = sb_resp.interact_pointer_pos() {
+                                            let frac = ((pp.x - sb.left()) / sb.width())
+                                                .clamp(0.0, 1.0);
+                                            let thumb_w = (sb.width()
+                                                * (visible / n as f32))
+                                                .clamp(24.0, sb.width());
+                                            let avail = sb.width() - thumb_w;
+                                            scroll = if avail > 0.0 {
+                                                ((pp.x - sb.left() - thumb_w * 0.5) / avail)
+                                                    .clamp(0.0, 1.0)
+                                                    * max_scroll
+                                            } else {
+                                                0.0
+                                            };
+                                            let _ = frac;
                                         }
                                     }
-                                    if response.drag_stopped() || !response.dragged_by(egui::PointerButton::Primary) {
-                                        drag_cursor = None;
+                                    let thumb_w =
+                                        (sb.width() * (visible / n as f32)).clamp(24.0, sb.width());
+                                    let tx = sb.left()
+                                        + (scroll / max_scroll) * (sb.width() - thumb_w);
+                                    let thumb = Rect::from_min_size(
+                                        pos2(tx, sb.top()),
+                                        vec2(thumb_w, sb.height()),
+                                    );
+                                    p.rect_filled(
+                                        thumb,
+                                        3.0,
+                                        if sb_resp.hovered() || sb_resp.dragged() {
+                                            ACCENT
+                                        } else {
+                                            Color32::from_rgb(78, 92, 112)
+                                        },
+                                    );
+                                }
+                                // Mouse wheel scrolls the captured samples.
+                                if response.hovered() {
+                                    let (sy, sx) = ui.input(|i| {
+                                        (i.smooth_scroll_delta.y, i.smooth_scroll_delta.x)
+                                    });
+                                    if sy.abs() > 0.0 && max_scroll > 0.0 {
+                                        scroll = (scroll - sy * 0.12 / px_per_sample)
+                                            .clamp(0.0, max_scroll);
+                                    }
+                                    if sx.abs() > 0.0 && max_scroll > 0.0 {
+                                        scroll = (scroll + sx * 0.12 / px_per_sample)
+                                            .clamp(0.0, max_scroll);
                                     }
                                 }
-                                let x1 = x_of(t1).clamp(grid.left() + 1.0, grid.right() - 1.0);
-                                let x2 = x_of(t2).clamp(grid.left() + 1.0, grid.right() - 1.0);
-                                if response.drag_started_by(egui::PointerButton::Primary) {
-                                    if let Some(pp) = response.interact_pointer_pos() {
-                                        if pp.x >= grid.left() && pp.x <= grid.right() && pp.y >= grid.top() && pp.y <= grid.bottom() {
-                                            let d1 = (pp.x - x1).abs();
-                                            let d2 = (pp.x - x2).abs();
-                                            if d1.min(d2) <= 8.0 {
-                                                drag_cursor = Some(if d1 <= d2 { 1 } else { 2 });
-                                            }
-                                        }
-                                    }
-                                }
-                                let x1 = x_of(t1).clamp(grid.left() + 1.0, grid.right() - 1.0);
-                                let x2 = x_of(t2).clamp(grid.left() + 1.0, grid.right() - 1.0);
-                                let red = Color32::from_rgb(255, 0, 0);
-                                let blue = Color32::from_rgb(0, 0, 255);
-                                p.line_segment([pos2(x1, grid.top()), pos2(x1, grid.bottom())], Stroke::new(1.4_f32, red));
-                                p.line_segment([pos2(x2, grid.top()), pos2(x2, grid.bottom())], Stroke::new(1.4_f32, blue));
-                                for (x, col) in [(x1, red), (x2, blue)] {
-                                    p.add(Shape::convex_polygon(
-                                        vec![
-                                            pos2(x - 4.0, grid.top() - 8.0),
-                                            pos2(x + 4.0, grid.top() - 8.0),
-                                            pos2(x, grid.top() - 1.0),
-                                        ],
-                                        col,
-                                        Stroke::NONE,
-                                    ));
-                                }
-                            }
-                            let sb = Rect::from_min_size(
-                                pos2(grid.left(), grid.bottom() + 2.0),
-                                vec2(grid.width(), 6.0),
-                            );
-                            p.rect_filled(sb, 0.0, Color32::WHITE);
-                            p.rect_stroke(
-                                sb,
-                                0.0,
-                                Stroke::new(1.0_f32, Color32::from_rgb(100, 100, 100)),
-                                StrokeKind::Inside,
-                            );
-                            if n > 0 && max_scroll > 0.0 {
-                                let frac = (scroll / max_scroll).clamp(0.0, 1.0);
-                                let thumb_w = (sb.width() * (visible / n as f32)).clamp(18.0, sb.width());
-                                let tx = sb.left() + frac * (sb.width() - thumb_w);
-                                let tr = Rect::from_min_size(pos2(tx, sb.top() + 1.0), vec2(thumb_w, sb.height() - 2.0));
-                                p.rect_filled(tr, 0.0, Color32::from_rgb(140, 140, 140));
-                            }
-                            // Cursor drag started over the grid: handled above; scroll wheel scrolls.
-                            if response.hovered() {
-                                let (scroll_y, scroll_x) = ui.input(|i| (i.smooth_scroll_delta.y, i.smooth_scroll_delta.x));
-                                if scroll_y.abs() > 0.0 && !ui.input(|i| i.modifiers.shift) && response.hovered() {
-                                    // Allow mouse wheel to scroll captured samples horizontally when zoomed.
-                                    if max_scroll > 0.0 {
-                                        scroll = (scroll - scroll_y * 0.12 / px_per_sample).clamp(0.0, max_scroll);
-                                    }
-                                }
-                                if scroll_x.abs() > 0.0 && max_scroll > 0.0 {
-                                    scroll = (scroll - scroll_x * 0.12 / px_per_sample).clamp(0.0, max_scroll);
-                                }
-                            }
-                            ui.add_space(8.0);
-                            let idx1 = if n > 0 { (t1.round() as usize).min(n - 1) } else { 0 };
-                            let idx2 = if n > 0 { (t2.round() as usize).min(n - 1) } else { 0 };
-                            let word_at_idx = |idx: usize| -> u16 {
-                                if n == 0 { return 0; }
-                                let mut w = 0u16;
-                                if let Some(snap) = history.get(idx) {
-                                    for k in 0..16usize {
-                                        if snap[k] == Some(true) { w |= 1 << k; }
-                                    }
-                                }
-                                w
-                            };
-                            let period_s = clock_period_ms / 1000.0;
-                            let t1_s = t1 as f64 * period_s;
-                            let t2_s = t2 as f64 * period_s;
-                            let dt_s = (t2 - t1) as f64 * period_s;
-                            ui.horizontal_top(|ui| {
-                                ui.vertical(|ui| {
-                                    if ewb_button(ui, "Stop", false, 40.0).clicked() { action = Some(1); }
-                                    if ewb_button(ui, "Reset", false, 40.0).clicked() { action = Some(2); }
-                                    if ewb_button(ui, "Run", false, 40.0).clicked() { action = Some(3); }
-                                });
-                                ui.add_space(2.0);
-                                ui.vertical(|ui| {
-                                    ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
-                                    ui.horizontal(|ui| {
-                                        ui.add_sized([22.0, 16.0], egui::Label::new(RichText::new("T1").size(10.0).color(Color32::BLACK)));
-                                        ewb_static_field(ui, &format!("{t1_s:.4} s"), 56.0);
-                                        ewb_static_field(ui, &format!("{:04X}", word_at_idx(idx1)), 32.0);
-                                    });
-                                    ui.horizontal(|ui| {
-                                        ui.add_sized([22.0, 16.0], egui::Label::new(RichText::new("T2").size(10.0).color(Color32::BLACK)));
-                                        ewb_static_field(ui, &format!("{t2_s:.4} s"), 56.0);
-                                        ewb_static_field(ui, &format!("{:04X}", word_at_idx(idx2)), 32.0);
-                                    });
-                                    ui.horizontal(|ui| {
-                                        ui.add_sized([22.0, 16.0], egui::Label::new(RichText::new("T2-T1").size(9.0).color(Color32::BLACK)));
-                                        ewb_static_field(ui, &format!("{dt_s:.4} s"), 56.0);
-                                    });
-                                });
-                                ui.add_space(1.0);
-                                ewb_group(ui, "Clocks per division", 72.0, |ui| {
-                                    ui.horizontal(|ui| {
-                                        if ewb_edit_field(ui, &mut cpd_text, 26.0).changed() {
-                                            cpd_text = cpd_text.chars().filter(|c| c.is_ascii_digit()).take(5).collect();
-                                            if let Ok(v) = cpd_text.parse::<i32>() {
-                                                clocks_per_div = v.clamp(0, 99999);
-                                            }
-                                        }
-                                        if let Some(d) = ewb_spin(ui) {
-                                            clocks_per_div = (clocks_per_div + d).clamp(0, 99999);
-                                            cpd_text = clocks_per_div.to_string();
-                                        }
-                                    });
-                                });
-                                ui.add_space(1.0);
-                                ewb_group(ui, "Clock", 88.0, |ui| {
-                                    ui.horizontal(|ui| {
-                                        if ewb_button(ui, "Set...", false, 34.0).clicked() { show_clock_set = true; }
-                                        ui.label(RichText::new("External").size(9.5).color(Color32::BLACK));
-                                        if ewb_radio(ui, clock_external).clicked() { clock_external = !clock_external; }
-                                    });
-                                    ui.horizontal(|ui| {
-                                        ui.label(RichText::new("Qualifier").size(9.5).color(Color32::BLACK));
-                                        if ewb_radio(ui, clock_qualifier).clicked() { clock_qualifier = !clock_qualifier; }
-                                    });
-                                });
-                                ui.add_space(1.0);
-                                ewb_group(ui, "Trigger", 72.0, |ui| {
-                                    if ewb_button(ui, "Set...", false, 34.0).clicked() { show_trigger_set = true; }
-                                    ui.horizontal(|ui| {
-                                        ui.label(RichText::new("Qualifier").size(9.5).color(Color32::BLACK));
-                                        if ewb_radio(ui, trigger_qualifier).clicked() { trigger_qualifier = !trigger_qualifier; }
-                                    });
                                 });
                             });
-                            ui.add_space(4.0);
+
+                        ui.add_space(8.0);
+                        let idx1 = if n > 0 {
+                            (t1.round() as usize).min(n - 1)
+                        } else {
+                            0
+                        };
+                        let idx2 = if n > 0 {
+                            (t2.round() as usize).min(n - 1)
+                        } else {
+                            0
+                        };
+                        let word_at_idx = |idx: usize| -> u16 {
+                            if n == 0 {
+                                return 0;
+                            }
+                            let mut w = 0u16;
+                            if let Some(snap) = history.get(idx) {
+                                for k in 0..16usize {
+                                    if snap[k] == Some(true) {
+                                        w |= 1 << k;
+                                    }
+                                }
+                            }
+                            w
+                        };
+                        let period_s = clock_period_ms / 1000.0;
+                        let t1_s = t1 as f64 * period_s;
+                        let t2_s = t2 as f64 * period_s;
+                        let dt_s = (t2 - t1) as f64 * period_s;
+
+                        // Row 1: transport + cursors.
+                        ui.horizontal_top(|ui| {
+                            modern_card(ui, "Transport", |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
+                                    if ewb_button(ui, "Stop", false, 52.0).clicked() {
+                                        action = Some(1);
+                                    }
+                                    if ewb_button(ui, "Reset", false, 52.0).clicked() {
+                                        action = Some(2);
+                                    }
+                                    if modern_primary_button(ui, "Run", 52.0).clicked() {
+                                        action = Some(3);
+                                    }
+                                });
+                            });
+                            ui.add_space(2.0);
+                            modern_card(ui, "Cursors", |ui| {
+                                ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new("T1")
+                                            .monospace()
+                                            .size(11.0)
+                                            .strong()
+                                            .color(CURSOR_RED),
+                                    );
+                                    ewb_static_field(ui, &format!("{t1_s:.4} s"), 56.0);
+                                    ewb_static_field(ui, &format!("{:04X}", word_at_idx(idx1)), 30.0);
+                                    ui.add_space(6.0);
+                                    ui.label(
+                                        RichText::new("T2")
+                                            .monospace()
+                                            .size(11.0)
+                                            .strong()
+                                            .color(CURSOR_BLUE),
+                                    );
+                                    ewb_static_field(ui, &format!("{t2_s:.4} s"), 56.0);
+                                    ewb_static_field(ui, &format!("{:04X}", word_at_idx(idx2)), 30.0);
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new("ΔT")
+                                            .monospace()
+                                            .size(11.0)
+                                            .color(MUTED),
+                                    );
+                                    ewb_static_field(ui, &format!("{dt_s:.4} s"), 56.0);
+                                    ui.label(
+                                        RichText::new("Word readout = 16 channels at cursor")
+                                            .size(10.0)
+                                            .color(MUTED),
+                                    );
+                                });
+                            });
                         });
+                        ui.add_space(8.0);
+                        // Row 2: scale + clock + trigger.
+                        ui.horizontal_top(|ui| {
+                            modern_card(ui, "Clocks / division", |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
+                                    if ewb_edit_field(ui, &mut cpd_text, 26.0).changed() {
+                                        cpd_text = cpd_text
+                                            .chars()
+                                            .filter(|c| c.is_ascii_digit())
+                                            .take(5)
+                                            .collect();
+                                        if let Ok(v) = cpd_text.parse::<i32>() {
+                                            clocks_per_div = v.clamp(0, 99999);
+                                        }
+                                    }
+                                    if let Some(d) = ewb_spin(ui) {
+                                        clocks_per_div =
+                                            (clocks_per_div + d).clamp(0, 99999);
+                                        cpd_text = clocks_per_div.to_string();
+                                    }
+                                });
+                            });
+                            ui.add_space(2.0);
+                            modern_card(ui, "Clock", |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
+                                    if ewb_button(ui, "Set...", false, 52.0).clicked() {
+                                        show_clock_set = true;
+                                    }
+                                    ui.label(
+                                        RichText::new("External").size(10.5).color(MUTED),
+                                    );
+                                    if ewb_radio(ui, clock_external).clicked() {
+                                        clock_external = !clock_external;
+                                    }
+                                    ui.label(
+                                        RichText::new("Qualifier").size(10.5).color(MUTED),
+                                    );
+                                    if ewb_radio(ui, clock_qualifier).clicked() {
+                                        clock_qualifier = !clock_qualifier;
+                                    }
+                                });
+                            });
+                            ui.add_space(2.0);
+                            modern_card(ui, "Trigger", |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
+                                    if ewb_button(ui, "Set...", false, 52.0).clicked() {
+                                        show_trigger_set = true;
+                                    }
+                                    ui.label(
+                                        RichText::new("Qualifier").size(10.5).color(MUTED),
+                                    );
+                                    if ewb_radio(ui, trigger_qualifier).clicked() {
+                                        trigger_qualifier = !trigger_qualifier;
+                                    }
+                                });
+                            });
+                        });
+                    });
                 });
             });
         self.logic_analyzer.open = open;
@@ -4318,9 +4861,7 @@ impl App {
         self.logic_analyzer.cpd_text = cpd_text;
         self.logic_analyzer.clock_external = clock_external;
         self.logic_analyzer.clock_qualifier = clock_qualifier;
-        self.logic_analyzer.clock_period_ms = clock_period_ms;
         self.logic_analyzer.trigger_qualifier = trigger_qualifier;
-        self.logic_analyzer.trigger_pos = trigger_pos;
         self.logic_analyzer.t1 = t1;
         self.logic_analyzer.t2 = t2;
         self.logic_analyzer.drag_cursor = drag_cursor;
@@ -4372,151 +4913,189 @@ impl App {
     }
 
     fn show_la_clock_set(&mut self, ctx: &egui::Context) {
-        let mut open = true;
+        let mut win_open = true;
+        let mut stay_open = true;
         let mut period_text = self.logic_analyzer.clock_period_text.clone();
         let mut clock_ch_text = self.logic_analyzer.clock_channel_text.clone();
         let mut qual_ch_text = self.logic_analyzer.qualifier_channel_text.clone();
-        egui::Window::new("ewb_la_clock_set")
-            .title_bar(false)
+        egui::Window::new("Clock settings — Logic Analyzer")
+            .id(egui::Id::new("ewb_la_clock_set"))
+            .open(&mut win_open)
             .collapsible(false)
-            .resizable(false)
+            .resizable(true)
+            .default_size([370.0, 250.0])
+            .min_size([330.0, 220.0])
             .default_pos(self.logic_analyzer.pos + vec2(40.0, 30.0))
-            .frame(
-                Frame::default()
-                    .fill(EWB_SILVER)
-                    .stroke(Stroke::new(1.5_f32, EWB_DARK))
-                    .corner_radius(0)
-                    .inner_margin(Margin::same(0)),
-            )
             .show(ctx, |ui| {
-                classic_scope(ui, |ui| {
-                    let mut pos = self.logic_analyzer.pos + vec2(40.0, 30.0);
-                    ewb_titlebar(ui, "Clock — Logic Analyzer", &mut pos, &mut open);
-                    Frame::default()
-                        .fill(EWB_SILVER)
-                        .inner_margin(Margin::symmetric(8, 6))
+                modern_scope(ui, |ui| {
+                    ui.label(
+                        RichText::new("Sampling clock and capture qualifier")
+                            .size(11.0)
+                            .color(MUTED),
+                    );
+                    ui.add_space(6.0);
+                    egui::Grid::new("la_clock_grid")
+                        .num_columns(2)
+                        .spacing([14.0, 8.0])
                         .show(ui, |ui| {
-                            ui.set_width(250.0);
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new("Clock period (ms)").size(11.0).color(Color32::BLACK));
-                                if ewb_edit_field(ui, &mut period_text, 70.0).changed() {
-                                    period_text = period_text.chars().filter(|c| c.is_ascii_digit() || *c == '.').take(10).collect();
-                                    if let Ok(v) = period_text.parse::<f64>() {
-                                        if v > 0.0 {
-                                            self.logic_analyzer.clock_period_ms = v;
-                                        }
+                            ui.label(RichText::new("Clock period (ms)").size(11.5).color(TEXT));
+                            if ewb_edit_field(ui, &mut period_text, 90.0).changed() {
+                                period_text = period_text
+                                    .chars()
+                                    .filter(|c| c.is_ascii_digit() || *c == '.')
+                                    .take(10)
+                                    .collect();
+                                if let Ok(v) = period_text.parse::<f64>() {
+                                    if v > 0.0 {
+                                        self.logic_analyzer.clock_period_ms = v;
                                     }
                                 }
-                            });
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new("External clock channel").size(11.0).color(Color32::BLACK));
-                                if ewb_edit_field(ui, &mut clock_ch_text, 34.0).changed() {
-                                    clock_ch_text = clock_ch_text.chars().filter(|c| c.is_ascii_digit()).take(2).collect();
-                                    if let Ok(v) = clock_ch_text.parse::<u8>() {
-                                        self.logic_analyzer.clock_channel = v.min(15);
-                                    }
-                                }
-                            });
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new("Qualifier channel").size(11.0).color(Color32::BLACK));
-                                if ewb_edit_field(ui, &mut qual_ch_text, 34.0).changed() {
-                                    qual_ch_text = qual_ch_text.chars().filter(|c| c.is_ascii_digit()).take(2).collect();
-                                    if let Ok(v) = qual_ch_text.parse::<u8>() {
-                                        self.logic_analyzer.qualifier_channel = v.min(15);
-                                    }
-                                }
-                            });
-                            ui.add_space(4.0);
-                            ui.label(RichText::new("External mode captures on a rising edge of the chosen channel; Qualifier records samples only while that channel is high.").size(9.5).color(Color32::from_rgb(70, 70, 70)));
-                            ui.add_space(4.0);
-                            if ewb_button(ui, "Close", false, 60.0).clicked() {
-                                open = false;
                             }
+                            ui.end_row();
+                            ui.label(
+                                RichText::new("External clock channel").size(11.5).color(TEXT),
+                            );
+                            if ewb_edit_field(ui, &mut clock_ch_text, 26.0).changed() {
+                                clock_ch_text = clock_ch_text
+                                    .chars()
+                                    .filter(|c| c.is_ascii_digit())
+                                    .take(2)
+                                    .collect();
+                                if let Ok(v) = clock_ch_text.parse::<u8>() {
+                                    self.logic_analyzer.clock_channel = v.min(15);
+                                }
+                            }
+                            ui.end_row();
+                            ui.label(RichText::new("Qualifier channel").size(11.5).color(TEXT));
+                            if ewb_edit_field(ui, &mut qual_ch_text, 26.0).changed() {
+                                qual_ch_text = qual_ch_text
+                                    .chars()
+                                    .filter(|c| c.is_ascii_digit())
+                                    .take(2)
+                                    .collect();
+                                if let Ok(v) = qual_ch_text.parse::<u8>() {
+                                    self.logic_analyzer.qualifier_channel = v.min(15);
+                                }
+                            }
+                            ui.end_row();
                         });
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(
+                            "External: capture on a rising edge of the chosen channel.\nQualifier: record samples only while that channel is high.",
+                        )
+                        .size(10.5)
+                        .color(MUTED),
+                    );
+                    ui.add_space(8.0);
+                    if ewb_button(ui, "Close", false, 68.0).clicked() {
+                        stay_open = false;
+                    }
                 });
             });
         self.logic_analyzer.clock_period_text = period_text;
         self.logic_analyzer.clock_channel_text = clock_ch_text;
         self.logic_analyzer.qualifier_channel_text = qual_ch_text;
-        self.logic_analyzer.show_clock_set = open;
+        self.logic_analyzer.show_clock_set = win_open && stay_open;
     }
 
     fn show_la_trigger_set(&mut self, ctx: &egui::Context) {
-        let mut open = true;
+        let mut win_open = true;
+        let mut stay_open = true;
         let mut pattern = self.logic_analyzer.trigger_pattern.clone();
         let mut rising = self.logic_analyzer.trigger_rising;
         let mut trig_ch_text = self.logic_analyzer.trigger_channel_text.clone();
-        egui::Window::new("ewb_la_trigger_set")
-            .title_bar(false)
+        egui::Window::new("Trigger settings — Logic Analyzer")
+            .id(egui::Id::new("ewb_la_trigger_set"))
+            .open(&mut win_open)
             .collapsible(false)
-            .resizable(false)
+            .resizable(true)
+            .default_size([440.0, 300.0])
+            .min_size([400.0, 260.0])
             .default_pos(self.logic_analyzer.pos + vec2(40.0, 30.0))
-            .frame(
-                Frame::default()
-                    .fill(EWB_SILVER)
-                    .stroke(Stroke::new(1.5_f32, EWB_DARK))
-                    .corner_radius(0)
-                    .inner_margin(Margin::same(0)),
-            )
             .show(ctx, |ui| {
-                classic_scope(ui, |ui| {
-                    let mut pos = self.logic_analyzer.pos + vec2(40.0, 30.0);
-                    ewb_titlebar(ui, "Trigger — Logic Analyzer", &mut pos, &mut open);
-                    Frame::default()
-                        .fill(EWB_SILVER)
-                        .inner_margin(Margin::symmetric(8, 6))
-                        .show(ui, |ui| {
-                            ui.set_width(290.0);
-                            ui.label(RichText::new("Pattern (16 channels, MSB left; 0 / 1 / x):").size(10.5).color(Color32::BLACK));
-                            if ewb_edit_field(ui, &mut pattern, 220.0).changed() {
-                                pattern = pattern
-                                    .chars()
-                                    .filter(|c| matches!(c, '0' | '1' | 'x' | 'X'))
-                                    .take(16)
-                                    .collect::<String>()
-                                    .to_ascii_lowercase();
+                modern_scope(ui, |ui| {
+                    ui.label(
+                        RichText::new("Pattern (16 channels, MSB left — 0 / 1 / x)")
+                            .size(11.0)
+                            .color(MUTED),
+                    );
+                    ui.add_space(2.0);
+                    if ewb_edit_field(ui, &mut pattern, 220.0).changed() {
+                        pattern = pattern
+                            .chars()
+                            .filter(|c| matches!(c, '0' | '1' | 'x' | 'X'))
+                            .take(16)
+                            .collect::<String>()
+                            .to_ascii_lowercase();
+                    }
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                        if ewb_button(ui, "All 0", false, 52.0).clicked() {
+                            pattern = "0".repeat(16);
+                        }
+                        if ewb_button(ui, "All 1", false, 52.0).clicked() {
+                            pattern = "1".repeat(16);
+                        }
+                        if ewb_button(ui, "All x", false, 52.0).clicked() {
+                            pattern = "x".repeat(16);
+                        }
+                        if ewb_button(ui, "Rising", rising, 56.0).clicked() {
+                            rising = true;
+                        }
+                        if ewb_button(ui, "Falling", !rising, 58.0).clicked() {
+                            rising = false;
+                        }
+                    });
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Edge channel (0-15)").size(11.5).color(TEXT));
+                        if ewb_edit_field(ui, &mut trig_ch_text, 26.0).changed() {
+                            trig_ch_text = trig_ch_text
+                                .chars()
+                                .filter(|c| c.is_ascii_digit())
+                                .take(2)
+                                .collect();
+                        }
+                    });
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(
+                            "Triggers on the selected edge of Edge channel while the pattern matches.\nWith Trigger Qualifier enabled only matching samples are recorded.",
+                        )
+                        .size(10.5)
+                        .color(MUTED),
+                    );
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if modern_primary_button(ui, "Apply", 64.0).clicked() {
+                            if pattern.len() < 16 {
+                                pattern.push_str(&"x".repeat(16 - pattern.len()));
                             }
-                            ui.horizontal(|ui| {
-                                if ewb_button(ui, "All 0", false, 44.0).clicked() { pattern = "0".repeat(16); }
-                                if ewb_button(ui, "All 1", false, 44.0).clicked() { pattern = "1".repeat(16); }
-                                if ewb_button(ui, "All x", false, 44.0).clicked() { pattern = "x".repeat(16); }
-                                if ewb_button(ui, "Rising", rising, 48.0).clicked() { rising = true; }
-                                if ewb_button(ui, "Falling", !rising, 48.0).clicked() { rising = false; }
-                            });
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new("Edge channel (0-15)").size(10.5).color(Color32::BLACK));
-                                if ewb_edit_field(ui, &mut trig_ch_text, 30.0).changed() {
-                                    trig_ch_text = trig_ch_text.chars().filter(|c| c.is_ascii_digit()).take(2).collect();
-                                }
-                            });
-                            ui.horizontal(|ui| {
-                                if ewb_button(ui, "Apply", false, 54.0).clicked() {
-                                    if pattern.len() < 16 { pattern.push_str(&"x".repeat(16 - pattern.len())); }
-                                    self.logic_analyzer.trigger_pattern = pattern.clone();
-                                    self.logic_analyzer.trigger_rising = rising;
-                                    self.logic_analyzer.trigger_channel_text = trig_ch_text.clone();
-                                    self.logic_analyzer.trigger_channel =
-                                        trig_ch_text.parse::<u8>().unwrap_or(0).min(15);
-                                    self.logic_analyzer.find_trigger_pos();
-                                    if let Some(tp) = self.logic_analyzer.trigger_pos {
-                                        self.logic_analyzer.t1 = tp as f32;
-                                    }
-                                }
-                                if ewb_button(ui, "Clear trigger", false, 72.0).clicked() {
-                                    self.logic_analyzer.trigger_pos = None;
-                                }
-                                if ewb_button(ui, "Close", false, 48.0).clicked() {
-                                    open = false;
-                                }
-                            });
-                            ui.label(RichText::new("Triggers on the selected edge of Edge channel while the pattern matches. With Trigger Qualifier enabled only matching samples are recorded.").size(9.5).color(Color32::from_rgb(70, 70, 70)));
-                        });
+                            self.logic_analyzer.trigger_pattern = pattern.clone();
+                            self.logic_analyzer.trigger_rising = rising;
+                            self.logic_analyzer.trigger_channel_text = trig_ch_text.clone();
+                            self.logic_analyzer.trigger_channel =
+                                trig_ch_text.parse::<u8>().unwrap_or(0).min(15);
+                            self.logic_analyzer.find_trigger_pos();
+                            if let Some(tp) = self.logic_analyzer.trigger_pos {
+                                self.logic_analyzer.t1 = tp as f32;
+                            }
+                        }
+                        if ewb_button(ui, "Clear trigger", false, 94.0).clicked() {
+                            self.logic_analyzer.trigger_pos = None;
+                        }
+                        if ewb_button(ui, "Close", false, 60.0).clicked() {
+                            stay_open = false;
+                        }
+                    });
                 });
             });
         self.logic_analyzer.trigger_pattern = pattern;
         self.logic_analyzer.trigger_rising = rising;
         self.logic_analyzer.trigger_channel_text = trig_ch_text;
-        self.logic_analyzer.show_trigger_set = open;
+        self.logic_analyzer.show_trigger_set = win_open && stay_open;
     }
 
     fn show_component_props(&mut self, ctx: &egui::Context) {
@@ -4726,7 +5305,7 @@ impl App {
                         "• Select: клик — выбор; перетаскивание компонента — перемещение по сетке 10; перетаскивание сегмента провода — развести/обойти провода (шаг 10); стрелки — сдвиг на 10, R — поворот 90°, Del — удалить.",
                         "• Wire (W): клик по выводу первого компонента, затем по выводу второго.",
                         "• Двойной клик по компоненту в Select — свойства (Reference, номинал, единицы, Model).",
-                        "• Двойной клик по Word Generator или Logic Analyzer открывает их приборные окна в стиле EWB. Word Generator: паттерн из .ewb загружается в список слов, поля Edit/Initial/Final/Frequency редактируются, LED-биты и биты в Binary/ASCII меняют слово по адресу Edit, Pattern... показывает слова диапазона и пресеты (Clear/Up/Down/Shift); Step/Burst/Cycle/Breakpoint реально прогоняют последовательность.",
+                        "• Двойной клик по Word Generator или Logic Analyzer открывает современные тёмные приборные окна (перетаскиваются за заголовок, изменяются по размеру за правый нижний угол или края). Word Generator: паттерн из .ewb загружается в список слов, поля Edit/Initial/Final/Frequency редактируются, LED-биты и биты в Binary/ASCII меняют слово по адресу Edit, Pattern... показывает слова диапазона и пресеты (Clear/Up/Down/Shift); Step/Burst/Cycle/Breakpoint реально прогоняют последовательность.",
                         "• Logic Analyzer: масштаб Clocks per division редактируется (поле и стрелки) и сжимает/растягивает диаграммы; курсоры T1/T2 перетаскиваются мышью и показывают время и слово канала; Clock Set задаёт период/канал, External/Qualifier реально управляют захватом; Trigger Set задаёт шаблон и фронт, Run/Reset/Stop работают.",
                         "• Выделенный компонент подсвечивается красным контуром (без заливки), как в EWB; на листе скрыты служебные NODE-маркеры. Провода рисуются поверх корпусов и входят прямо в кружки-выводы приборов.",
                         "• Индикаторы ProbeR/ProbeB загораются только когда на входе логическая 1 (в выключенном состоянии — светлый кружок).",
@@ -5230,37 +5809,82 @@ fn unit_combo(ui: &mut Ui, id: &str, code: &mut i64, options: &[(&str, i64)]) {
     });
 }
 
-fn classic_scope<R>(ui: &mut Ui, f: impl FnOnce(&mut Ui) -> R) -> R {
+// ─────────────────────── modern instrument windows ───────────────────────
+
+const CARD_BG: Color32 = Color32::from_rgb(28, 33, 43);
+const FIELD_BG: Color32 = Color32::from_rgb(15, 19, 26);
+const FIELD_BORDER: Color32 = Color32::from_rgb(52, 64, 82);
+const BTN_BG: Color32 = Color32::from_rgb(36, 44, 58);
+const BTN_HOVER: Color32 = Color32::from_rgb(48, 61, 79);
+const WIN_BG: Color32 = Color32::from_rgb(22, 26, 34);
+const WIN_HEADER: Color32 = Color32::from_rgb(30, 36, 47);
+const PLOT_BG: Color32 = Color32::from_rgb(12, 16, 22);
+const PLOT_GRID: Color32 = Color32::from_rgb(38, 46, 60);
+const TRACE_CYAN: Color32 = Color32::from_rgb(56, 189, 248);
+const CURSOR_RED: Color32 = Color32::from_rgb(251, 113, 133);
+const CURSOR_BLUE: Color32 = Color32::from_rgb(96, 165, 250);
+const WG_DEFAULT_SIZE: [f32; 2] = [500.0, 600.0];
+const WG_MIN_SIZE: [f32; 2] = [470.0, 540.0];
+const LA_DEFAULT_SIZE: [f32; 2] = [690.0, 560.0];
+const LA_MIN_SIZE: [f32; 2] = [600.0, 470.0];
+
+fn modern_scope<R>(ui: &mut Ui, f: impl FnOnce(&mut Ui) -> R) -> R {
     ui.scope(|ui| {
         let v = ui.visuals_mut();
-        v.override_text_color = Some(Color32::BLACK);
-        v.extreme_bg_color = Color32::WHITE;
-        v.panel_fill = EWB_SILVER;
-        v.window_fill = EWB_SILVER;
-        v.widgets.inactive.bg_fill = EWB_SILVER;
-        v.widgets.inactive.weak_bg_fill = EWB_SILVER;
-        v.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, Color32::BLACK);
-        v.widgets.hovered.bg_fill = Color32::from_rgb(224, 224, 224);
-        v.widgets.hovered.weak_bg_fill = Color32::from_rgb(224, 224, 224);
-        v.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, Color32::BLACK);
-        v.widgets.active.bg_fill = Color32::from_rgb(150, 150, 150);
-        v.widgets.active.weak_bg_fill = Color32::from_rgb(150, 150, 150);
-        v.widgets.active.fg_stroke = Stroke::new(1.0_f32, Color32::BLACK);
-        v.selection.bg_fill = Color32::from_rgb(0, 0, 128);
-        v.selection.stroke = Stroke::new(1.0_f32, Color32::WHITE);
-        v.window_stroke = Stroke::new(1.0_f32, EWB_DARK);
-        v.window_corner_radius = CornerRadius::same(0);
-        ui.spacing_mut().item_spacing = vec2(4.0, 3.0);
-        ui.spacing_mut().button_padding = vec2(4.0, 2.0);
+        v.override_text_color = Some(TEXT);
+        v.extreme_bg_color = FIELD_BG;
+        v.panel_fill = WIN_BG;
+        v.window_fill = WIN_BG;
+        v.faint_bg_color = PANEL_HI;
+        v.widgets.inactive.bg_fill = BTN_BG;
+        v.widgets.inactive.weak_bg_fill = BTN_BG;
+        v.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT);
+        v.widgets.hovered.bg_fill = BTN_HOVER;
+        v.widgets.hovered.weak_bg_fill = BTN_HOVER;
+        v.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, TEXT);
+        v.widgets.active.bg_fill = ACCENT_DIM;
+        v.widgets.active.weak_bg_fill = ACCENT_DIM;
+        v.widgets.active.fg_stroke = Stroke::new(1.0_f32, TEXT);
+        v.widgets.open.bg_fill = ACCENT_DIM;
+        v.widgets.open.weak_bg_fill = ACCENT_DIM;
+        v.selection.bg_fill = ACCENT_DIM;
+        v.selection.stroke = Stroke::new(1.0_f32, ACCENT);
+        v.window_stroke = Stroke::new(1.0_f32, BORDER);
+        v.window_corner_radius = CornerRadius::same(10);
+        ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
+        ui.spacing_mut().button_padding = vec2(10.0, 4.0);
+        ui.spacing_mut().interact_size.y = 24.0;
         f(ui)
     })
     .inner
 }
 
-fn ewb_titlebar(ui: &mut Ui, title: &str, pos: &mut Pos2, open: &mut bool) -> bool {
-    let width = (ui.available_width()).max(200.0);
-    let (rect, _) = ui.allocate_exact_size(vec2(width, 22.0), Sense::click_and_drag());
-    let drag_id = ui.id().with(("ewb_title_drag", title));
+fn modern_window_frame() -> Frame {
+    Frame::default()
+        .fill(WIN_BG)
+        .stroke(Stroke::new(1.0_f32, BORDER))
+        .corner_radius(12)
+        .inner_margin(Margin::same(0))
+        .shadow(egui::epaint::Shadow {
+            offset: [0, 10],
+            blur: 30,
+            spread: 0,
+            color: Color32::from_black_alpha(140),
+        })
+}
+
+/// Modern floating-window title bar: drag to move, accent icon, tag pill, close button.
+/// Returns true when dragged this frame.
+fn modern_titlebar(
+    ui: &mut Ui,
+    title: &str,
+    tag: &str,
+    pos: &mut Pos2,
+    open: &mut bool,
+) -> bool {
+    let width = ui.available_width().max(200.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 42.0), Sense::hover());
+    let drag_id = ui.id().with(("modern_title_drag", title));
     let resp = ui.interact(rect, drag_id, Sense::click_and_drag());
     let dragged = resp.dragged();
     if dragged {
@@ -5269,189 +5893,328 @@ fn ewb_titlebar(ui: &mut Ui, title: &str, pos: &mut Pos2, open: &mut bool) -> bo
         pos.y += d.y;
     }
     let p = ui.painter_at(rect);
-    p.rect_filled(rect, 0.0, EWB_GRAY);
     p.rect_filled(
-        Rect::from_min_size(rect.min + vec2(6.0, 7.0), vec2(4.0, 6.0)),
-        0.0,
-        Color32::from_rgb(255, 0, 0),
+        rect,
+        CornerRadius {
+            nw: 11,
+            ne: 11,
+            sw: 0,
+            se: 0,
+        },
+        WIN_HEADER,
     );
+    p.line_segment(
+        [
+            pos2(rect.left() + 1.0, rect.bottom() - 0.5),
+            pos2(rect.right() - 1.0, rect.bottom() - 0.5),
+        ],
+        Stroke::new(1.0_f32, BORDER),
+    );
+    // Accent instrument icon.
+    let icon = Rect::from_min_size(
+        pos2(rect.left() + 14.0, rect.center().y - 11.0),
+        vec2(22.0, 22.0),
+    );
+    p.rect_filled(icon, 6.0, ACCENT_DIM);
     p.rect_stroke(
-        Rect::from_min_size(rect.min + vec2(5.0, 8.0), vec2(6.0, 7.0)),
-        0.0,
-        Stroke::new(1.0_f32, Color32::from_rgb(64, 64, 64)),
+        icon,
+        6.0,
+        Stroke::new(1.0_f32, ACCENT),
         StrokeKind::Inside,
     );
-    p.text(
-        rect.min + vec2(18.0, 3.0),
-        Align2::LEFT_TOP,
-        title,
-        FontId::proportional(13.0),
-        Color32::WHITE,
+    let wave = vec![
+        pos2(icon.left() + 4.5, icon.center().y + 2.5),
+        pos2(icon.left() + 8.0, icon.center().y + 2.5),
+        pos2(icon.left() + 8.0, icon.center().y - 3.0),
+        pos2(icon.left() + 12.5, icon.center().y - 3.0),
+        pos2(icon.left() + 12.5, icon.center().y + 4.0),
+        pos2(icon.left() + 17.0, icon.center().y + 4.0),
+    ];
+    p.add(Shape::line(wave, Stroke::new(1.5_f32, ACCENT)));
+    // Title text.
+    let title_pos = pos2(icon.right() + 10.0, rect.center().y - 1.0);
+    let galley = p.layout_no_wrap(title.to_string(), FontId::proportional(14.5), TEXT);
+    let tw = galley.size().x;
+    let th = galley.size().y;
+    p.galley(pos2(title_pos.x, rect.center().y - th / 2.0 - 1.0), galley, TEXT);
+    // Small uppercase pill after the title.
+    if !tag.is_empty() {
+        let tag_x = title_pos.x + tw + 10.0;
+        let tag_w = 8.0 + tag.chars().count() as f32 * 5.8;
+        if tag_x + tag_w < rect.right() - 48.0 {
+            let tr = Rect::from_min_size(
+                pos2(tag_x, rect.center().y - 8.0),
+                vec2(tag_w, 16.0),
+            );
+            p.rect_filled(tr, 8.0, Color32::from_rgb(24, 32, 44));
+            p.rect_stroke(
+                tr,
+                8.0,
+                Stroke::new(0.8_f32, BORDER),
+                StrokeKind::Inside,
+            );
+            p.text(
+                tr.center(),
+                Align2::CENTER_CENTER,
+                tag,
+                FontId::proportional(9.0),
+                MUTED,
+            );
+        }
+    }
+    // Close button.
+    let xr = Rect::from_min_size(
+        pos2(rect.right() - 38.0, rect.center().y - 13.0),
+        vec2(26.0, 26.0),
     );
-    let xr = Rect::from_min_size(pos2(rect.right() - 22.0, rect.top() + 3.0), vec2(17.0, 16.0));
-    let xresp = ui.interact(xr, ui.id().with(("ewb_title_close", title)), Sense::click());
-    p.rect_filled(xr, 0.0, EWB_SILVER);
-    p.rect_stroke(
+    let xresp = ui.interact(
         xr,
-        0.0,
-        Stroke::new(1.0_f32, EWB_DARK),
-        StrokeKind::Inside,
+        ui.id().with(("modern_title_close", title)),
+        Sense::click(),
+    );
+    if xresp.hovered() {
+        p.rect_filled(xr, 7.0, Color32::from_rgb(78, 42, 48));
+    }
+    let xcol = if xresp.hovered() {
+        Color32::from_rgb(255, 214, 214)
+    } else {
+        MUTED
+    };
+    let c = xr.center();
+    p.line_segment(
+        [c + vec2(-5.0, -5.0), c + vec2(5.0, 5.0)],
+        Stroke::new(1.6_f32, xcol),
     );
     p.line_segment(
-        [xr.min + vec2(4.0, 4.0), xr.max - vec2(4.0, 4.0)],
-        Stroke::new(1.5_f32, Color32::BLACK),
+        [c + vec2(5.0, -5.0), c + vec2(-5.0, 5.0)],
+        Stroke::new(1.6_f32, xcol),
     );
-    p.line_segment(
-        [pos2(xr.max.x - 4.0, xr.min.y + 4.0), pos2(xr.min.x + 4.0, xr.max.y - 4.0)],
-        Stroke::new(1.5_f32, Color32::BLACK),
-    );
+    if xresp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    } else if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+    }
     if xresp.clicked() {
         *open = false;
     }
     dragged
 }
 
-fn ewb_group<R>(ui: &mut Ui, title: &str, min_width: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
-    let frame = Frame::default()
-        .fill(EWB_SILVER)
-        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(100, 100, 100)))
-        .corner_radius(0)
-        .inner_margin(Margin {
-            left: 6,
-            right: 6,
-            top: 9,
-            bottom: 5,
-        });
-    let resp = frame.show(ui, |ui| {
-        ui.set_min_width(min_width);
-        ui.spacing_mut().item_spacing = vec2(4.0, 3.0);
-        add(ui)
-    });
-    let r = resp.response.rect;
-    let galley = ui
-        .painter()
-        .layout_no_wrap(title.to_string(), FontId::proportional(10.0), Color32::BLACK);
-    let size = galley.size();
-    let tr = Rect::from_min_size(pos2(r.left() + 7.0, r.top() - 7.0), size + vec2(4.0, 0.0));
-    ui.painter().rect_filled(tr, 0.0, EWB_SILVER);
-    ui.painter()
-        .galley(tr.min + vec2(2.0, 0.0), galley, Color32::BLACK);
-    resp.inner
-}
-
-fn ewb_button(ui: &mut Ui, label: &str, active: bool, width: f32) -> egui::Response {
-    let (fill, text_col) = if active {
-        (Color32::from_rgb(40, 40, 40), Color32::WHITE)
-    } else {
-        (EWB_SILVER, Color32::BLACK)
-    };
-    ui.add_sized(
-        [width, 19.0],
-        egui::Button::new(RichText::new(label).size(11.0).color(text_col))
-            .fill(fill)
-            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(70, 70, 70)))
-            .corner_radius(0),
-    )
-}
-
-fn ewb_static_field(ui: &mut Ui, text: &str, width: f32) -> egui::Response {
+/// Body wrapper for modern instrument windows: fills the window, pads content
+/// and paints a bottom-right resize grip.
+fn modern_window_body<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     Frame::default()
-        .fill(Color32::WHITE)
-        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(90, 90, 90)))
-        .corner_radius(0)
-        .inner_margin(Margin::symmetric(4, 1))
+        .inner_margin(Margin::same(14))
         .show(ui, |ui| {
-            ui.add_sized(
-                [width, 16.0],
-                egui::Label::new(
-                    RichText::new(text)
-                        .monospace()
-                        .size(11.5)
-                        .color(Color32::BLACK),
-                ),
-            );
-        })
-        .response
-}
-
-fn ewb_edit_field(ui: &mut Ui, text: &mut String, width: f32) -> egui::Response {
-    Frame::default()
-        .fill(Color32::WHITE)
-        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(90, 90, 90)))
-        .corner_radius(0)
-        .inner_margin(Margin::symmetric(3, 1))
-        .show(ui, |ui| {
-            ui.add(
-                egui::TextEdit::singleline(text)
-                    .desired_width(width)
-                    .font(FontId::monospace(12.0))
-                    .frame(false)
-                    .text_color(Color32::BLACK),
-            )
+            let avail = ui.available_size();
+            ui.set_min_size(avail);
+            let r = add(ui);
+            let br = ui.min_rect().right_bottom() - vec2(2.0, 2.0);
+            let p = ui.painter();
+            for i in 0..3 {
+                let off = i as f32 * 4.0;
+                let col = Color32::from_rgba_unmultiplied(138, 150, 168, if i == 0 { 170 } else { 90 });
+                p.line_segment(
+                    [br - vec2(4.0 + off, 0.0), br - vec2(0.0, 4.0 + off)],
+                    Stroke::new(1.6_f32, col),
+                );
+            }
+            r
         })
         .inner
 }
 
-fn ewb_wave_button(ui: &mut Ui, sine: bool, active: bool) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(26.0, 19.0), Sense::click());
+fn modern_card<R>(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+    Frame::default()
+        .fill(CARD_BG)
+        .stroke(Stroke::new(1.0_f32, BORDER))
+        .corner_radius(10)
+        .inner_margin(Margin::same(10))
+        .show(ui, |ui| {
+            ui.vertical(|ui| {
+                if !title.is_empty() {
+                    ui.label(
+                        RichText::new(title.to_uppercase())
+                            .size(9.5)
+                            .strong()
+                            .color(MUTED),
+                    );
+                    ui.add_space(2.0);
+                }
+                add(ui)
+            })
+            .inner
+        })
+        .inner
+}
+
+fn modern_button_raw(
+    ui: &mut Ui,
+    label: &str,
+    width: f32,
+    active: bool,
+    primary: bool,
+) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, 26.0), Sense::click());
+    let hovered = resp.hovered();
+    let pressed = resp.is_pointer_button_down_on();
+    let (fill, stroke, text_col) = if primary {
+        let f = if pressed {
+            Color32::from_rgb(14, 116, 144)
+        } else if hovered {
+            Color32::from_rgb(103, 215, 255)
+        } else {
+            ACCENT
+        };
+        (f, Stroke::new(1.0_f32, f), Color32::from_rgb(8, 20, 30))
+    } else if active {
+        (ACCENT_DIM, Stroke::new(1.0_f32, ACCENT), ACCENT)
+    } else if pressed {
+        (ACCENT_DIM, Stroke::new(1.0_f32, ACCENT), TEXT)
+    } else if hovered {
+        (BTN_HOVER, Stroke::new(1.0_f32, Color32::from_rgb(78, 96, 120)), TEXT)
+    } else {
+        (BTN_BG, Stroke::new(1.0_f32, BORDER), TEXT)
+    };
     let p = ui.painter_at(rect);
-    let fill = if active { Color32::from_rgb(40, 40, 40) } else { EWB_SILVER };
-    let ink = if active { Color32::WHITE } else { Color32::BLACK };
-    p.rect_filled(rect, 0.0, fill);
-    p.rect_stroke(
+    p.rect(rect, 7.0, fill, stroke, StrokeKind::Inside);
+    p.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        label,
+        FontId::proportional(12.0),
+        text_col,
+    );
+    if hovered {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp
+}
+
+fn ewb_button(ui: &mut Ui, label: &str, active: bool, width: f32) -> egui::Response {
+    modern_button_raw(ui, label, width, active, false)
+}
+
+fn modern_primary_button(ui: &mut Ui, label: &str, width: f32) -> egui::Response {
+    modern_button_raw(ui, label, width, false, true)
+}
+
+fn ewb_static_field(ui: &mut Ui, text: &str, width: f32) -> egui::Response {
+    let total_w = width + 16.0;
+    let (rect, resp) = ui.allocate_exact_size(vec2(total_w, 26.0), Sense::click());
+    let p = ui.painter_at(rect);
+    p.rect(
         rect,
-        0.0,
-        Stroke::new(1.0_f32, Color32::from_rgb(70, 70, 70)),
+        6.0,
+        FIELD_BG,
+        Stroke::new(
+            1.0_f32,
+            if resp.hovered() { Color32::from_rgb(78, 96, 120) } else { FIELD_BORDER },
+        ),
         StrokeKind::Inside,
     );
-    let inner = rect.shrink(4.0);
+    p.text(
+        pos2(rect.left() + 8.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        text,
+        FontId::monospace(12.5),
+        TEXT,
+    );
+    resp
+}
+
+fn ewb_edit_field(ui: &mut Ui, text: &mut String, width: f32) -> egui::Response {
+    let out = Frame::default()
+        .fill(FIELD_BG)
+        .stroke(Stroke::new(1.0_f32, FIELD_BORDER))
+        .corner_radius(6)
+        .inner_margin(Margin::symmetric(8, 3))
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing = vec2(4.0, 2.0);
+            ui.add(
+                egui::TextEdit::singleline(text)
+                    .desired_width((width - 33.0).max(20.0))
+                    .font(FontId::monospace(13.0))
+                    .frame(false)
+                    .text_color(TEXT),
+            )
+        });
+    if out.inner.has_focus() {
+        ui.painter().rect_stroke(
+            out.response.rect,
+            6.0,
+            Stroke::new(1.2_f32, ACCENT),
+            StrokeKind::Inside,
+        );
+    }
+    out.inner
+}
+
+fn ewb_wave_button(ui: &mut Ui, sine: bool, active: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(32.0, 26.0), Sense::click());
+    let hovered = resp.hovered();
+    let (fill, border, ink) = if active {
+        (ACCENT_DIM, ACCENT, ACCENT)
+    } else if hovered {
+        (BTN_HOVER, Color32::from_rgb(78, 96, 120), TEXT)
+    } else {
+        (BTN_BG, BORDER, MUTED)
+    };
+    let p = ui.painter_at(rect);
+    p.rect(rect, 7.0, fill, Stroke::new(1.0_f32, border), StrokeKind::Inside);
+    let inner = rect.shrink2(vec2(6.0, 7.0));
     let mut pts = Vec::new();
-    for i in 0..=12 {
-        let t = i as f32 / 12.0;
+    for i in 0..=14 {
+        let t = i as f32 / 14.0;
         let x = inner.left() + inner.width() * t;
         let y = if sine {
-            inner.center().y - (t * std::f32::consts::TAU).sin() * inner.height() * 0.4
+            inner.center().y - (t * std::f32::consts::TAU).sin() * inner.height() * 0.42
         } else if (i / 3) % 2 == 0 {
-            inner.top() + 1.0
+            inner.top()
         } else {
-            inner.bottom() - 1.0
+            inner.bottom()
         };
         pts.push(pos2(x, y));
     }
-    p.add(Shape::line(pts, Stroke::new(1.0_f32, ink)));
+    p.add(Shape::line(pts, Stroke::new(1.5_f32, ink)));
+    if hovered {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
     resp
 }
 
 /// Clickable 16-bit binary word field: clicking a digit toggles that bit.
-/// Returns `Some(new_word)` when the user toggled a bit.
 fn ewb_binary_field(ui: &mut Ui, word: u16, width: f32) -> Option<u16> {
-    let (rect, _) = ui.allocate_exact_size(vec2(width + 12.0, 20.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 26.0), Sense::hover());
     let p = ui.painter_at(rect);
-    p.rect_filled(rect, 0.0, Color32::WHITE);
-    p.rect_stroke(
+    p.rect(
         rect,
-        0.0,
-        Stroke::new(1.0_f32, Color32::from_rgb(90, 90, 90)),
+        6.0,
+        FIELD_BG,
+        Stroke::new(1.0_f32, FIELD_BORDER),
         StrokeKind::Inside,
     );
-    let cell_w = 7.5_f32;
-    let start_x = rect.left() + 5.0;
+    let cell_w = ((width - 14.0) / 16.0).clamp(7.0, 12.0);
+    let total = cell_w * 16.0 + 3.0 * 4.0;
+    let start_x = rect.left() + ((rect.width() - total) * 0.5).max(4.0);
     let mut changed: Option<u16> = None;
     for i in 0..16usize {
-        let x = start_x + i as f32 * cell_w + (i / 4) as f32 * 3.0;
+        let x = start_x + i as f32 * cell_w + (i / 4) as f32 * 4.0;
         let bit = (15 - i) as u16;
         let on = (word >> bit) & 1 == 1;
-        let dr = Rect::from_min_size(pos2(x, rect.top() + 2.0), vec2(cell_w, rect.height() - 4.0));
-        let resp = ui.interact(dr, ui.id().with(("binbit", i)), Sense::click());
+        let dr = Rect::from_min_size(pos2(x, rect.top() + 4.0), vec2(cell_w, rect.height() - 8.0));
+        let resp = ui
+            .interact(dr, ui.id().with(("binbit", i)), Sense::click())
+            .on_hover_text(format!("Bit {bit} — click to toggle"));
         if resp.hovered() {
-            p.rect_filled(dr, 0.0, Color32::from_rgb(225, 236, 255));
+            p.rect_filled(dr, 3.0, BTN_HOVER);
         }
         p.text(
             dr.center(),
             Align2::CENTER_CENTER,
             if on { "1" } else { "0" },
             FontId::monospace(11.5),
-            Color32::BLACK,
+            if on { ACCENT } else { MUTED },
         );
         if resp.clicked() {
             changed = Some(word ^ (1 << bit));
@@ -5460,36 +6223,50 @@ fn ewb_binary_field(ui: &mut Ui, word: u16, width: f32) -> Option<u16> {
     changed
 }
 
-/// Small vertical up/down spinner; returns +1 or -1 when a triangle is clicked.
+/// Modern vertical stepper; returns +1 or -1 on click.
 fn ewb_spin(ui: &mut Ui) -> Option<i32> {
-    let (rect, _) = ui.allocate_exact_size(vec2(14.0, 19.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(22.0, 26.0), Sense::hover());
     let p = ui.painter_at(rect);
-    p.rect_filled(rect, 0.0, EWB_SILVER);
-    p.rect_stroke(
+    p.rect(
         rect,
-        0.0,
-        Stroke::new(1.0_f32, Color32::from_rgb(70, 70, 70)),
+        6.0,
+        FIELD_BG,
+        Stroke::new(1.0_f32, FIELD_BORDER),
         StrokeKind::Inside,
     );
     let mid = rect.center().y;
     p.line_segment(
-        [pos2(rect.left() + 1.0, mid), pos2(rect.right() - 1.0, mid)],
-        Stroke::new(1.0_f32, Color32::from_rgb(110, 110, 110)),
+        [pos2(rect.left() + 4.0, mid), pos2(rect.right() - 4.0, mid)],
+        Stroke::new(1.0_f32, BORDER),
     );
     let up = Rect::from_min_size(rect.min, vec2(rect.width(), rect.height() * 0.5));
     let dn = Rect::from_min_size(pos2(rect.left(), mid), vec2(rect.width(), rect.height() * 0.5));
     let ru = ui.interact(up, ui.id().with("ewb_spin_up"), Sense::click());
     let rd = ui.interact(dn, ui.id().with("ewb_spin_down"), Sense::click());
+    if ru.hovered() {
+        p.rect_filled(up.shrink(1.0), 5.0, BTN_HOVER);
+    }
+    if rd.hovered() {
+        p.rect_filled(dn.shrink(1.0), 5.0, BTN_HOVER);
+    }
     let c = ru.rect.center();
     p.add(Shape::convex_polygon(
-        vec![pos2(c.x - 3.0, c.y + 2.0), pos2(c.x + 3.0, c.y + 2.0), pos2(c.x, c.y - 2.5)],
-        Color32::BLACK,
+        vec![
+            pos2(c.x - 3.5, c.y + 2.5),
+            pos2(c.x + 3.5, c.y + 2.5),
+            pos2(c.x, c.y - 2.5),
+        ],
+        if ru.hovered() { ACCENT } else { TEXT },
         Stroke::NONE,
     ));
     let c = rd.rect.center();
     p.add(Shape::convex_polygon(
-        vec![pos2(c.x - 3.0, c.y - 2.0), pos2(c.x + 3.0, c.y - 2.0), pos2(c.x, c.y + 2.5)],
-        Color32::BLACK,
+        vec![
+            pos2(c.x - 3.5, c.y - 2.5),
+            pos2(c.x + 3.5, c.y - 2.5),
+            pos2(c.x, c.y + 2.5),
+        ],
+        if rd.hovered() { ACCENT } else { TEXT },
         Stroke::NONE,
     ));
     if ru.clicked() {
@@ -5502,21 +6279,53 @@ fn ewb_spin(ui: &mut Ui) -> Option<i32> {
 }
 
 fn ewb_led(ui: &mut Ui, on: bool) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(13.0, 13.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::click());
     let p = ui.painter_at(rect);
     let c = rect.center();
-    p.circle(c, 5.8, if on { Color32::from_rgb(255, 40, 40) } else { Color32::WHITE }, Stroke::new(1.0_f32, Color32::BLACK));
-    p.circle(rect.center() - vec2(1.6, 1.6), 1.2, Color32::from_rgba_unmultiplied(255, 255, 255, 160), Stroke::NONE);
+    if on {
+        p.circle(c, 8.5, Color32::from_rgba_unmultiplied(255, 70, 70, 45), Stroke::NONE);
+        p.circle(c, 5.5, Color32::from_rgb(255, 78, 78), Stroke::NONE);
+        p.circle(c, 5.5, Color32::TRANSPARENT, Stroke::new(1.0_f32, Color32::from_rgb(255, 160, 160)));
+        p.circle(c - vec2(1.7, 1.7), 1.3, Color32::from_rgba_unmultiplied(255, 255, 255, 190), Stroke::NONE);
+    } else {
+        p.circle(c, 5.5, FIELD_BG, Stroke::NONE);
+        p.circle(
+            c,
+            5.5,
+            Color32::TRANSPARENT,
+            Stroke::new(
+                1.2_f32,
+                if resp.hovered() { Color32::from_rgb(88, 106, 132) } else { Color32::from_rgb(66, 80, 100) },
+            ),
+        );
+    }
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
     resp
 }
 
 fn ewb_radio(ui: &mut Ui, on: bool) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(vec2(30.0, 18.0), Sense::click());
     let p = ui.painter_at(rect);
-    let c = rect.center();
-    p.circle(c, 5.8, Color32::WHITE, Stroke::new(1.0_f32, Color32::BLACK));
-    if on {
-        p.circle(c, 2.8, Color32::BLACK, Stroke::NONE);
+    let track = Rect::from_center_size(rect.center(), vec2(28.0, 16.0));
+    let (bg, border) = if on {
+        (Color32::from_rgb(18, 70, 92), ACCENT)
+    } else if resp.hovered() {
+        (BTN_HOVER, Color32::from_rgb(78, 96, 120))
+    } else {
+        (FIELD_BG, FIELD_BORDER)
+    };
+    p.rect(track, 8.0, bg, Stroke::new(1.0_f32, border), StrokeKind::Inside);
+    let knob_x = if on { track.right() - 8.0 } else { track.left() + 8.0 };
+    p.circle(
+        pos2(knob_x, track.center().y),
+        5.2,
+        if on { Color32::WHITE } else { MUTED },
+        Stroke::NONE,
+    );
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     resp
 }
@@ -6632,24 +7441,28 @@ mod tests {
             frame(ctx, app, vec![Event::Text(text.into())], ctrl);
             frame_plain(ctx, app);
         };
-        // Word Generator window auto-pos in a 1200x800 test viewport is (180, 340).
-        let wg = Pos2::new(180.0, 340.0);
+        // Word Generator window auto-pos in a 1200x800 test viewport is (144, 176).
+        let wg = Pos2::new(144.0, 176.0);
         // Type a new Edit address: 0002 selects address 2 (word 0001 in the lab).
-        replace_text(&ctx, &mut app, wg + vec2(180.0, 46.0), "0002", ctrl);
+        replace_text(&ctx, &mut app, wg + vec2(262.0, 107.0), "0002", ctrl);
         assert_eq!(app.wordgen.address_edit, 2);
         assert_eq!(app.wordgen.edit_text, "0002");
         assert_eq!(app.wordgen.word_at(2), 0x0001);
         // Click the leftmost LED (bit 15): the word at address 2 must change.
-        let led_pos = wg + vec2(16.0, 300.0);
+        let led_pos = wg + vec2(84.0, 563.0);
         click(&ctx, &mut app, led_pos);
         assert_eq!(app.wordgen.word_at(2), 0x8001, "LED click toggles its bit");
         // Edit the ASCII byte for the same address (low byte 01 -> 0A).
-        replace_text(&ctx, &mut app, wg + vec2(153.0, 248.0), "0A", ctrl);
+        replace_text(&ctx, &mut app, wg + vec2(230.0, 470.0), "0A", ctrl);
         assert_eq!(app.wordgen.word_at(2), 0x800A, "ASCII field edits the word low byte");
-        // Logic Analyzer auto-pos in 1200x800 is (640, 280).
-        let la = Pos2::new(640.0, 280.0);
+        // In the 1200x800 test viewport the two floating windows overlap; close the
+        // Word Generator first so clicks reach the Logic Analyzer underneath.
+        app.wordgen.open = false;
+        frame_plain(&ctx, &mut app);
+        // Logic Analyzer auto-pos in 1200x800 is (490, 222).
+        let la = Pos2::new(490.0, 222.0);
         // Clocks per division field: type 1 instead of the imported 3.
-        replace_text(&ctx, &mut app, la + vec2(205.0, 351.0), "1", ctrl);
+        replace_text(&ctx, &mut app, la + vec2(47.0, 518.0), "1", ctrl);
         assert_eq!(app.logic_analyzer.clocks_per_div, 1);
         assert_eq!(app.logic_analyzer.cpd_text, "1");
         frame_plain(&ctx, &mut app);
@@ -6731,9 +7544,10 @@ mod tests {
             );
             // WordGen list scrolls to keep Current visible.
             let ls = app.wordgen.list_scroll;
+            let rows = app.wordgen.list_rows as u16;
             assert!(
-                ls <= final_word && final_word < ls.saturating_add(15),
-                "{name}: list_scroll {ls} should show current {final_word}"
+                ls <= final_word && final_word < ls.saturating_add(rows),
+                "{name}: list_scroll {ls} should show current {final_word} in {rows} rows"
             );
             // First burst step has the initial probe pattern; later steps differ.
             let h = &app.logic_analyzer.history;
@@ -6755,6 +7569,67 @@ mod tests {
             frame_plain(&ctx, &mut app);
             assert!(app.logic_analyzer.t2 <= app.logic_analyzer.t1.max(app.logic_analyzer.t2.max(0.0)) + 1000.0);
         }
+    }
+
+    #[test]
+    fn instrument_windows_are_resizable() {
+        let ctx = test_ctx();
+        let lab = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../labs_for_tests/lr4/kn/lr_4_async_rs_i_ne.ewb");
+        if !lab.is_file() {
+            return;
+        }
+        let mut app = App::fresh(None);
+        app.load_path(&lab);
+        for _ in 0..4 {
+            frame_plain(&ctx, &mut app);
+        }
+        let wg_id = egui::Id::new("ewb_wordgen");
+        let r0 = ctx.memory(|m| m.area_rect(wg_id)).expect("WordGen rect");
+        let rows0 = app.wordgen.list_rows;
+        assert!(rows0 >= 10, "modern window should show a tall word list, got {rows0}");
+        // Grab the bottom-right resize corner and drag it outward.
+        let start = pos2(r0.right() - 4.0, r0.bottom() - 4.0);
+        let end = start + vec2(90.0, 80.0);
+        frame(&ctx, &mut app, vec![Event::PointerMoved(start)], egui::Modifiers::NONE);
+        frame(&ctx, &mut app, vec![pointer_btn(start, true)], egui::Modifiers::NONE);
+        frame(&ctx, &mut app, vec![Event::PointerMoved(start + vec2(20.0, 20.0))], egui::Modifiers::NONE);
+        frame(&ctx, &mut app, vec![Event::PointerMoved(end)], egui::Modifiers::NONE);
+        frame(&ctx, &mut app, vec![pointer_btn(end, false)], egui::Modifiers::NONE);
+        for _ in 0..3 {
+            frame_plain(&ctx, &mut app);
+        }
+        let r1 = ctx.memory(|m| m.area_rect(wg_id)).expect("WordGen rect after resize");
+        assert!(
+            r1.width() > r0.width() + 60.0 && r1.height() > r0.height() + 50.0,
+            "Word Generator should resize: before {r0:?} after {r1:?}"
+        );
+        assert!(
+            app.wordgen.list_rows > rows0,
+            "taller window should show more word rows: {} -> {}",
+            rows0,
+            app.wordgen.list_rows
+        );
+        // Logic Analyzer resizes too; its waveform plot grows with the window.
+        app.wordgen.open = false;
+        frame_plain(&ctx, &mut app);
+        let la_id = egui::Id::new("ewb_logic_analyzer");
+        let a0 = ctx.memory(|m| m.area_rect(la_id)).expect("LA rect");
+        let start = pos2(a0.right() - 4.0, a0.bottom() - 4.0);
+        let end = start + vec2(-60.0, 50.0);
+        frame(&ctx, &mut app, vec![Event::PointerMoved(start)], egui::Modifiers::NONE);
+        frame(&ctx, &mut app, vec![pointer_btn(start, true)], egui::Modifiers::NONE);
+        frame(&ctx, &mut app, vec![Event::PointerMoved(start + vec2(-20.0, 15.0))], egui::Modifiers::NONE);
+        frame(&ctx, &mut app, vec![Event::PointerMoved(end)], egui::Modifiers::NONE);
+        frame(&ctx, &mut app, vec![pointer_btn(end, false)], egui::Modifiers::NONE);
+        for _ in 0..3 {
+            frame_plain(&ctx, &mut app);
+        }
+        let a1 = ctx.memory(|m| m.area_rect(la_id)).expect("LA rect after resize");
+        assert!(
+            a1.height() > a0.height() + 25.0 && a1.width() < a0.width() - 25.0,
+            "Logic Analyzer should resize: before {a0:?} after {a1:?}"
+        );
     }
 
 }
