@@ -319,3 +319,65 @@ fn builder_export_roundtrip() {
     assert_eq!(sch2.components[r].pins, sch.components[r].pins);
     assert_eq!(sch2.components[r].position, sch.components[r].position);
 }
+
+#[test]
+fn labs_wire_geometry_matches_pins() {
+    let root = repo_root();
+    let labs = root.join("labs_for_tests");
+    if !labs.is_dir() {
+        return;
+    }
+    let mut files = Vec::new();
+    collect_ewb(&labs, &mut files);
+    let mut wires_checked = 0usize;
+    let mut mismatches = 0usize;
+    let mut examples = Vec::new();
+    for f in &files {
+        let imp = import_file(f).unwrap();
+        let sch = &imp.schematic;
+        for (i, w) in sch.wires.iter().enumerate() {
+            if w.segments.is_none() {
+                continue;
+            }
+            let pts = sch.wire_points(w);
+            if pts.len() < 2 {
+                continue;
+            }
+            if (w.x_factor - 1.0).abs() > 0.02 || (w.y_factor - 1.0).abs() > 0.02 {
+                continue;
+            }
+            wires_checked += 1;
+            let pa = sch.pin_position(w.from.element, w.from.pin);
+            let pb = sch.pin_position(w.to.element, w.to.pin);
+            let (Some(pa), Some(pb)) = (pa, pb) else {
+                mismatches += 1;
+                if examples.len() < 6 {
+                    examples.push(format!("{} wire {i}: missing pin", f.display()));
+                }
+                continue;
+            };
+            let d_start = ((pts[0].x - pa.x).abs() + (pts[0].y - pa.y).abs()) as f64;
+            let last = *pts.last().unwrap();
+            let d_end = ((last.x - pb.x).abs() + (last.y - pb.y).abs()) as f64;
+            if d_start > 1.0 || d_end > 1.0 {
+                mismatches += 1;
+                if examples.len() < 10 {
+                    let a = sch.element(w.from.element).map(|c| c.type_name()).unwrap_or_default();
+                    let b = sch.element(w.to.element).map(|c| c.type_name()).unwrap_or_default();
+                    examples.push(format!(
+                        "{} wire {i}: {a}[{}].{} -> {b}[{}].{} start_err={d_start} end_err={d_end} pts0={:?} pa={:?} last={:?} pb={:?}",
+                        f.file_name().unwrap().to_string_lossy(), w.from.element, w.from.pin, w.to.element, w.to.pin, pts[0], pa, last, pb
+                    ));
+                }
+            }
+        }
+    }
+    eprintln!("lab wire geometry: checked {wires_checked}, mismatches {mismatches}");
+    for e in &examples {
+        eprintln!("  {e}");
+    }
+    assert!(
+        mismatches * 10 <= wires_checked.max(1),
+        "{mismatches} of {wires_checked} lab wires do not match resolved pin geometry"
+    );
+}

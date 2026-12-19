@@ -119,3 +119,59 @@ fn project_json_and_file_roundtrip() {
     assert!(project::from_json("{\"format\":\"other\"}").is_err());
     assert!(project::from_json("not json").is_err());
 }
+
+#[test]
+fn digital_library_cells_have_standard_pin_geometry() {
+    let mut sch = Schematic::default();
+    let u1 = sch.add_external("DIGITAL", "And4", Point::new(100, 100));
+    assert_eq!(sch.components[u1].ref_id, "U1");
+    let c = &sch.components[u1];
+    assert_eq!(c.pins.as_ref().unwrap().len(), 5);
+    assert_eq!(c.pin_position(0), Some(Point::new(80, 120)));
+    assert_eq!(c.pin_position(1), Some(Point::new(80, 110)));
+    assert_eq!(c.pin_position(2), Some(Point::new(80, 90)));
+    assert_eq!(c.pin_position(3), Some(Point::new(80, 80)));
+    assert_eq!(c.pin_position(4), Some(Point::new(140, 100)));
+
+    let u2 = sch.add_external("DIGITAL", "Nand3", Point::new(300, 100));
+    assert_eq!(sch.components[u2].ref_id, "U2");
+    assert_eq!(sch.components[u2].pin_position(0), Some(Point::new(280, 110)));
+    assert_eq!(sch.components[u2].pin_position(1), Some(Point::new(280, 100)));
+    assert_eq!(sch.components[u2].pin_position(2), Some(Point::new(280, 90)));
+    assert_eq!(sch.components[u2].pin_position(3), Some(Point::new(340, 100)));
+
+    let u3 = sch.add_external("DIGITAL", "Not", Point::new(400, 100));
+    assert_eq!(sch.components[u3].pin_position(0), Some(Point::new(380, 100)));
+    assert_eq!(sch.components[u3].pin_position(1), Some(Point::new(420, 100)));
+
+    let u4 = sch.add_external("DIGITAL", "ProbeR", Point::new(500, 100));
+    assert_eq!(sch.components[u4].pin_position(0), Some(Point::new(520, 100)));
+}
+
+#[test]
+fn imported_format_instrument_pins_are_resolved() {
+    // Word Generator pin 0 and Logic Analyzer pin 0 geometries.
+    let wg = ec_core::Component {
+        id: 0,
+        kind: ec_core::ElementKind::Instrument(6),
+        ref_id: String::new(),
+        position: Point::new(578, 1144),
+        rotation: 0,
+        pins: None,
+        values: vec![],
+        model_units: vec![],
+        model_name: String::new(),
+        label: None,
+        status: 0,
+        extra: vec![],
+    };
+    assert_eq!(wg.pin_position(0), Some(Point::new(728, 1129)));
+    assert_eq!(wg.pin_position(1), Some(Point::new(718, 1129)));
+    let la = ec_core::Component {
+        kind: ec_core::ElementKind::Instrument(7),
+        position: Point::new(1338, 884),
+        ..wg
+    };
+    assert_eq!(la.pin_position(0), Some(Point::new(1328, 1029)));
+    assert_eq!(la.pin_position(3), Some(Point::new(1328, 999)));
+}

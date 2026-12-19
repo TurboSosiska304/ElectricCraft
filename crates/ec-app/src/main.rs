@@ -51,6 +51,7 @@ struct LoadedDoc {
     nets: Vec<ec_core::Net>,
     load_ms: f64,
     modified: bool,
+    is_new: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -63,6 +64,7 @@ enum Selection {
 enum PaletteItem {
     Builtin(u32),
     Instrument(u32),
+    Library(&'static str),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -260,6 +262,28 @@ impl SimPanel {
     }
 }
 
+struct ComponentProps {
+    comp_id: usize,
+    ref_id: String,
+    label: String,
+    model_name: String,
+    values: Vec<f64>,
+    model_units: Vec<i64>,
+}
+
+impl ComponentProps {
+    fn from_component(c: &ec_core::Component) -> Self {
+        Self {
+            comp_id: c.id,
+            ref_id: c.ref_id.clone(),
+            label: c.label.clone().unwrap_or_default(),
+            model_name: c.model_name.clone(),
+            values: c.values.clone(),
+            model_units: c.model_units.clone(),
+        }
+    }
+}
+
 struct App {
     doc: Option<LoadedDoc>,
     error: Option<String>,
@@ -284,6 +308,8 @@ struct App {
     drag: Option<DragState>,
     save_dialog: Option<SaveDialog>,
     wire_color_popup: Option<WireColorPopup>,
+    component_props: Option<ComponentProps>,
+    help_open: bool,
     sim: SimPanel,
 }
 
@@ -311,25 +337,34 @@ fn default_start_dir() -> PathBuf {
 fn find_samples() -> Vec<(String, PathBuf)> {
     let mut out = Vec::new();
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let mut roots: Vec<PathBuf> = vec![cwd.clone()];
+    let mut roots: Vec<PathBuf> = Vec::new();
+    let mut cur: Option<&Path> = Some(cwd.as_path());
+    while let Some(d) = cur {
+        roots.push(d.to_path_buf());
+        cur = d.parent();
+    }
     if let Some(p) = cwd.parent() {
         roots.push(p.to_path_buf());
     }
+    let candidates: [(&str, &str); 5] = [
+        ("Voltage divider (sample)", "samples/divider.ecsch"),
+        ("RC low-pass (sample)", "samples/rc_lowpass.ecsch"),
+        ("555 astable", "EWB512/CIRCUITS/555-1.ewb"),
+        ("μA741 op-amp", "EWB512/CIRCUITS/COMPLEX/ua741.ewb"),
+        (
+            "Laba: NE inverter",
+            "labs_for_tests/lr1/varik1_ne_inversiya.ewb",
+        ),
+    ];
     for root in roots {
-        let candidates = [
-            ("555 astable", root.join("EWB512/CIRCUITS/555-1.ewb")),
-            ("μA741 op-amp", root.join("EWB512/CIRCUITS/COMPLEX/ua741.ewb")),
-            (
-                "Laba: NE inverter",
-                root.join("labs_for_tests/lr1/varik1_ne_inversiya.ewb"),
-            ),
-        ];
-        for (label, path) in candidates {
+        for (label, rel) in candidates {
+            let path = root.join(rel);
             if path.is_file() && !out.iter().any(|(_, p)| p == &path) {
                 out.push((label.to_string(), path));
             }
         }
     }
+    out.truncate(5);
     out
 }
 
@@ -397,6 +432,8 @@ impl App {
             drag: None,
             save_dialog: None,
             wire_color_popup: None,
+            component_props: None,
+            help_open: false,
             sim: SimPanel::default(),
         };
         if let Some(path) = initial {
@@ -434,6 +471,7 @@ impl App {
                         checksum: None,
                         load_ms: ms,
                         modified: false,
+                        is_new: false,
                     })
                 }
                 Err(e) => Err(e),
@@ -468,6 +506,7 @@ impl App {
                 self.wire_start = None;
                 self.drag = None;
                 self.wire_color_popup = None;
+                self.component_props = None;
                 self.undo_stack.clear();
                 self.redo_stack.clear();
                 self.sim.open = false;
@@ -503,6 +542,47 @@ impl App {
                 .entry((pin.element, pin.pin))
                 .or_insert(false);
         }
+    }
+
+    fn new_blank(&mut self) {
+        let doc = LoadedDoc {
+            path: PathBuf::new(),
+            schematic: Schematic::default(),
+            encryption_type: None,
+            header: Header::canonical("", 2),
+            description: String::new(),
+            raw_size: 0,
+            doc_size: 0,
+            doc_roundtrip: true,
+            checksum: None,
+            nets: Vec::new(),
+            load_ms: 0.0,
+            modified: true,
+            is_new: true,
+        };
+        self.doc = Some(doc);
+        self.view = ViewState::default();
+        self.view.fit_pending = true;
+        self.auto_fit = true;
+        self.last_canvas = None;
+        self.selection = None;
+        self.tool = Tool::Select;
+        self.wire_start = None;
+        self.drag = None;
+        self.wire_color_popup = None;
+        self.component_props = None;
+        self.undo_stack.clear();
+        self.redo_stack.clear();
+        self.sim.open = false;
+        self.sim.result = None;
+        self.sim.show_traces.clear();
+        self.sim.node_names.clear();
+        self.sim.switches.clear();
+        self.sim.input_pins.clear();
+        self.error = None;
+        self.status =
+            "New schematic — pick a component in the palette and click the sheet to place it"
+                .to_string();
     }
 
     fn open_picker(&mut self) {
@@ -545,6 +625,7 @@ impl App {
         self.drag = None;
         self.wire_start = None;
         self.wire_color_popup = None;
+        self.component_props = None;
         self.status = "Undo".to_string();
     }
 
@@ -560,6 +641,7 @@ impl App {
         self.drag = None;
         self.wire_start = None;
         self.wire_color_popup = None;
+        self.component_props = None;
         self.status = "Redo".to_string();
     }
 
@@ -598,6 +680,7 @@ impl App {
         self.selection = None;
         self.wire_start = None;
         self.wire_color_popup = None;
+        self.component_props = None;
         self.mark_changed();
         self.status = msg;
     }
@@ -638,14 +721,18 @@ impl App {
         let dir = doc
             .path
             .parent()
+            .filter(|p| !p.as_os_str().is_empty())
             .map(|p| p.to_path_buf())
             .filter(|p| p.is_dir())
             .unwrap_or_else(default_start_dir);
-        let stem = doc
-            .path
-            .file_stem()
-            .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_else(|| "schematic".to_string());
+        let stem = if doc.is_new {
+            "schematic".to_string()
+        } else {
+            doc.path
+                .file_stem()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_else(|| "schematic".to_string())
+        };
         let ext = match format {
             SaveFormat::Ecsch => "ecsch",
             SaveFormat::Ewb => "ewb",
@@ -663,11 +750,12 @@ impl App {
 
     fn save_quick(&mut self) {
         let Some(doc) = &self.doc else { return };
-        let is_ecsch = doc
-            .path
-            .extension()
-            .map(|e| e.eq_ignore_ascii_case("ecsch"))
-            .unwrap_or(false);
+        let is_ecsch = !doc.is_new
+            && doc
+                .path
+                .extension()
+                .map(|e| e.eq_ignore_ascii_case("ecsch"))
+                .unwrap_or(false);
         if !is_ecsch {
             self.open_save_dialog(SaveFormat::Ecsch);
             return;
@@ -730,6 +818,7 @@ impl App {
         let raw_size = std::fs::metadata(&path).map(|m| m.len() as usize).unwrap_or(0);
         if let Some(doc) = &mut self.doc {
             doc.path = path.clone();
+            doc.is_new = false;
             doc.modified = false;
             doc.raw_size = raw_size;
             doc.doc_size = 0;
@@ -770,10 +859,14 @@ impl App {
         let mut save = false;
         let mut save_as = false;
         let mut export = false;
+        let mut help = false;
         let mut nudge = (0i32, 0i32);
         ctx.input(|i| {
             if i.key_pressed(egui::Key::Escape) {
                 esc = true;
+            }
+            if i.key_pressed(egui::Key::F1) {
+                help = true;
             }
             if !typing {
                 if i.key_pressed(egui::Key::O) && !i.modifiers.ctrl {
@@ -834,11 +927,18 @@ impl App {
             }
         });
 
+        if help {
+            self.help_open = !self.help_open;
+        }
         if esc {
             if self.picker.open {
                 self.picker.open = false;
             } else if self.wire_color_popup.is_some() {
                 self.wire_color_popup = None;
+            } else if self.component_props.is_some() {
+                self.component_props = None;
+            } else if self.help_open {
+                self.help_open = false;
             } else if self.save_dialog.is_some() {
                 self.save_dialog = None;
             } else if self.tool != Tool::Select {
@@ -944,7 +1044,7 @@ impl App {
                         format!("{r}[{}].{}", ep.element, ep.pin)
                     })
                     .collect();
-                Some(format!("Selected wire: {} → {}", names[0], names[1]))
+                Some(format!("Selected wire: {} -> {}", names[0], names[1]))
             }
         }
     }
@@ -982,6 +1082,7 @@ fn build_doc(imp: ImportedEwb, path: &Path, load_ms: f64) -> LoadedDoc {
         raw_size,
         load_ms,
         modified: false,
+        is_new: false,
     }
 }
 
@@ -1063,8 +1164,14 @@ fn palette_item_label(item: PaletteItem) -> String {
     match item {
         PaletteItem::Builtin(pn) => short_part_label(pn).to_string(),
         PaletteItem::Instrument(pn) => catalog::instrument_name(pn).to_string(),
+        PaletteItem::Library(name) => format!("DIGITAL:{name}"),
     }
 }
+
+const DIGITAL_LIBRARY_CHIPS: [&str; 15] = [
+    "Not", "And2", "And3", "And4", "Nand2", "Nand3", "Nand4", "Nand5", "Or2", "Or4", "Nor2",
+    "Xor2", "ProbeR", "ProbeB", "Volt",
+];
 
 fn fmt_bytes(n: usize) -> String {
     if n >= 1024 * 1024 {
@@ -1121,7 +1228,18 @@ fn hit_wire_at(sch: &Schematic, w: Vec2, tol: f32) -> Option<usize> {
 fn hit_pin_at(sch: &Schematic, w: Vec2, tol: f32) -> Option<(Endpoint, Vec2)> {
     let mut best: Option<(Endpoint, Vec2, f32)> = None;
     for el in 0..sch.components.len() {
-        for (pin, p) in sch.component_pins(el) {
+        let mut pins = sch.component_pins(el);
+        if pins.is_empty() {
+            if let Some(comp) = sch.element(el) {
+                if let Some(kp) = comp.known_pins() {
+                    pins = kp
+                        .into_iter()
+                        .map(|(pin, dx, dy)| (pin, comp.position.offset(dx, dy)))
+                        .collect();
+                }
+            }
+        }
+        for (pin, p) in pins {
             let pw = Vec2::new(p.x as f32, p.y as f32);
             let d = (pw - w).length();
             if d <= tol && best.as_ref().map(|b| d < b.2).unwrap_or(true) {
@@ -1153,6 +1271,11 @@ fn make_ghost(sch: &Schematic, item: PaletteItem, pos: Point, quarter: u32) -> e
             status: 0,
             extra: Vec::new(),
         },
+        PaletteItem::Library(name) => {
+            let mut c = ec_core::edit::make_external("DIGITAL", name, 0, pos);
+            c.ref_id = sch.next_ref_prefix("U");
+            c
+        }
     }
 }
 
@@ -1169,6 +1292,7 @@ impl App {
         self.handle_shortcuts(ctx);
         self.handle_dropped(ctx);
         let mut do_open = false;
+        let mut do_new = false;
         let mut do_save = false;
         let mut do_export = false;
         let mut do_fit = false;
@@ -1209,6 +1333,9 @@ impl App {
                             .color(MUTED),
                     );
                     ui.separator();
+                    if tb_button(ui, "New", false, "Create a blank schematic").clicked() {
+                        do_new = true;
+                    }
                     if tb_button(ui, "Open", false, "Open an .ewb / .ecsch file (O)").clicked() {
                         do_open = true;
                     }
@@ -1232,21 +1359,21 @@ impl App {
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if let Some(doc) = &self.doc {
-                            let name = doc
-                                .path
-                                .file_name()
-                                .map(|s| s.to_string_lossy().to_string())
-                                .unwrap_or_default();
-                            let text = if doc.modified {
-                                format!("● {name}")
+                            let dirty = doc.modified || doc.is_new;
+                            let name = if doc.is_new {
+                                "untitled.ecsch".to_string()
                             } else {
-                                name
+                                doc.path
+                                    .file_name()
+                                    .map(|s| s.to_string_lossy().to_string())
+                                    .unwrap_or_default()
                             };
+                            let text = if dirty { format!("● {name}") } else { name };
                             ui.label(
                                 RichText::new(text)
                                     .monospace()
                                     .size(12.0)
-                                    .color(if doc.modified { AMBER } else { MUTED }),
+                                    .color(if dirty { AMBER } else { MUTED }),
                             );
                         }
                     });
@@ -1295,6 +1422,9 @@ impl App {
                         if self.sim.open {
                             self.refresh_sim_targets();
                         }
+                    }
+                    if tb_button(ui, "Help", self.help_open, "Quick guide and testing checklist (F1)").clicked() {
+                        self.help_open = !self.help_open;
                     }
                     ui.separator();
                     let hint_color = if matches!(self.tool, Tool::Select) { MUTED } else { ACCENT };
@@ -1360,6 +1490,23 @@ impl App {
                                 name,
                                 group_color(catalog::PartGroup::Instruments),
                                 &format!("Instrument · PartNum {pn} — click to place"),
+                                active,
+                            );
+                            if resp.clicked() {
+                                self.tool = if active { Tool::Select } else { Tool::Place(item) };
+                                self.place_rotation = 0;
+                                self.wire_start = None;
+                            }
+                        }
+                    } else if palette_group == catalog::PartGroup::Digital {
+                        for name in DIGITAL_LIBRARY_CHIPS {
+                            let item = PaletteItem::Library(name);
+                            let active = self.tool == Tool::Place(item);
+                            let resp = palette_chip(
+                                ui,
+                                name,
+                                group_color(catalog::PartGroup::Digital),
+                                &format!("DIGITAL:{name} — click to place"),
                                 active,
                             );
                             if resp.clicked() {
@@ -1453,16 +1600,19 @@ impl App {
                         ui.label(RichText::new("SCHEMATIC").size(10.5).color(MUTED).strong());
                         ui.add_space(2.0);
                         ui.horizontal(|ui| {
+                            let display_name = if doc.is_new {
+                                "untitled.ecsch".to_string()
+                            } else {
+                                doc.path
+                                    .file_name()
+                                    .map(|s| s.to_string_lossy().to_string())
+                                    .unwrap_or_default()
+                            };
                             ui.label(
-                                RichText::new(
-                                    doc.path
-                                        .file_name()
-                                        .map(|s| s.to_string_lossy().to_string())
-                                        .unwrap_or_default(),
-                                )
-                                .size(15.0)
-                                .strong()
-                                .color(TEXT),
+                                RichText::new(display_name)
+                                    .size(15.0)
+                                    .strong()
+                                    .color(TEXT),
                             );
                             if doc.modified {
                                 ui.label(RichText::new("modified").size(11.0).color(AMBER));
@@ -1591,6 +1741,7 @@ impl App {
                 show_grid,
                 status,
                 wire_color_popup,
+                component_props,
                 ..
             } = self;
             let mut status_override: Option<String> = None;
@@ -1795,6 +1946,9 @@ impl App {
                                             sch.add_builtin(pn, pos, *place_rotation)
                                         }
                                         PaletteItem::Instrument(pn) => sch.add_instrument(pn, pos),
+                                        PaletteItem::Library(name) => {
+                                            sch.add_external("DIGITAL", name, pos)
+                                        }
                                     };
                                     doc.nets = sch.nets();
                                     *selection = Some(Selection::Component(new_id));
@@ -1867,6 +2021,20 @@ impl App {
                                 });
                                 status_override =
                                     Some("Wire color palette — pick a basic color or Custom".into());
+                            }
+                        }
+                    }
+
+                    // Double click on a component opens its properties editor.
+                    if response.double_clicked_by(egui::PointerButton::Primary)
+                        && *tool == Tool::Select
+                    {
+                        if let Some(id) = hovered_comp {
+                            if let Some(c) = sch.element(id) {
+                                *selection = Some(Selection::Component(id));
+                                *component_props = Some(ComponentProps::from_component(c));
+                                status_override =
+                                    Some(format!("Properties of {}", c.type_name()));
                             }
                         }
                     }
@@ -2009,6 +2177,9 @@ impl App {
             }
         }
 
+        if do_new {
+            self.new_blank();
+        }
         if do_open || open_request {
             self.open_picker();
         }
@@ -2058,6 +2229,12 @@ impl App {
 
         // ── simulation panel ──
         self.show_simulation(ctx);
+
+        // ── component properties ──
+        self.show_component_props(ctx);
+
+        // ── help window ──
+        self.show_help(ctx);
 
         // ── error window ──
         if let Some(err) = self.error.clone() {
@@ -2647,6 +2824,241 @@ impl App {
         }
     }
 
+    fn show_component_props(&mut self, ctx: &egui::Context) {
+        let Some(mut props) = self.component_props.take() else { return };
+        let comp = match self.doc.as_ref().and_then(|d| d.schematic.element(props.comp_id).cloned()) {
+            Some(c) => c,
+            None => return,
+        };
+        let mut keep_open = true;
+        let mut apply = false;
+        egui::Window::new("Component properties")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.label(
+                    RichText::new(format!(
+                        "{} · #{}",
+                        comp.type_name(),
+                        comp.id
+                    ))
+                    .size(12.0)
+                    .color(MUTED),
+                );
+                ui.add_space(4.0);
+                egui::Grid::new("props_basic")
+                    .num_columns(2)
+                    .spacing([12.0, 6.0])
+                    .show(ui, |ui| {
+                        ui.label(RichText::new("Reference:").color(MUTED));
+                        ui.add(
+                            egui::TextEdit::singleline(&mut props.ref_id).desired_width(150.0),
+                        );
+                        ui.end_row();
+                        ui.label(RichText::new("Label:").color(MUTED));
+                        ui.add(
+                            egui::TextEdit::singleline(&mut props.label).desired_width(150.0),
+                        );
+                        ui.end_row();
+                        if !matches!(comp.kind, ElementKind::Instrument(_)) {
+                            ui.label(RichText::new("Model:").color(MUTED));
+                            ui.add(
+                                egui::TextEdit::singleline(&mut props.model_name)
+                                    .desired_width(150.0),
+                            );
+                            ui.end_row();
+                        }
+                    });
+                ui.separator();
+                let mut shown = false;
+                if let ElementKind::Builtin(pn) = comp.kind {
+                    match pn {
+                        1 => {
+                            if props.values.is_empty() { props.values.push(1.0); }
+                            if props.model_units.is_empty() { props.model_units.push(0); }
+                            shown = true;
+                            value_drag(ui, "Resistance:", &mut props.values[0]);
+                            unit_combo(ui, "r_unit", &mut props.model_units[0], UNIT_R);
+                        }
+                        3 => {
+                            if props.values.is_empty() { props.values.push(1.0); }
+                            if props.model_units.is_empty() { props.model_units.push(2); }
+                            shown = true;
+                            value_drag(ui, "Capacitance:", &mut props.values[0]);
+                            unit_combo(ui, "c_unit", &mut props.model_units[0], UNIT_C);
+                        }
+                        6 => {
+                            if props.values.is_empty() { props.values.push(1.0); }
+                            if props.model_units.is_empty() { props.model_units.push(0); }
+                            shown = true;
+                            value_drag(ui, "Inductance:", &mut props.values[0]);
+                            unit_combo(ui, "l_unit", &mut props.model_units[0], UNIT_L);
+                        }
+                        2 => {
+                            if props.values.is_empty() { props.values.push(12.0); }
+                            if props.model_units.is_empty() { props.model_units.push(2); }
+                            shown = true;
+                            value_drag(ui, "Voltage:", &mut props.values[0]);
+                            unit_combo(ui, "v_unit", &mut props.model_units[0], UNIT_V);
+                        }
+                        0 | 7 => {
+                            while props.values.len() < 3 { props.values.push(0.0); }
+                            while props.model_units.len() < 2 { props.model_units.push(0); }
+                            shown = true;
+                            if pn == 0 {
+                                value_drag(ui, "Amplitude:", &mut props.values[0]);
+                                unit_combo(ui, "acv_unit", &mut props.model_units[0], UNIT_V);
+                            } else {
+                                value_drag(ui, "Amplitude:", &mut props.values[0]);
+                                unit_combo(ui, "aci_unit", &mut props.model_units[0], UNIT_I);
+                            }
+                            value_drag(ui, "Frequency:", &mut props.values[1]);
+                            unit_combo(ui, "freq_unit", &mut props.model_units[1], UNIT_F);
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("Phase:").color(MUTED));
+                                ui.add(egui::DragValue::new(&mut props.values[2]).speed(1.0));
+                                ui.label("°");
+                            });
+                        }
+                        10 => {
+                            if props.values.is_empty() { props.values.push(0.001); }
+                            if props.model_units.is_empty() { props.model_units.push(1); }
+                            shown = true;
+                            value_drag(ui, "Current:", &mut props.values[0]);
+                            unit_combo(ui, "i_unit", &mut props.model_units[0], UNIT_I);
+                        }
+                        18 => {
+                            while props.values.len() < 2 { props.values.push(0.0); }
+                            shown = true;
+                            value_drag(ui, "Rated voltage (V):", &mut props.values[0]);
+                            value_drag(ui, "Power (W):", &mut props.values[1]);
+                        }
+                        8 | 9 | 38 | 39 => {}
+                        _ => {
+                            if !props.values.is_empty() {
+                                shown = true;
+                                for (i, v) in props.values.iter_mut().enumerate().take(4) {
+                                    value_drag(ui, &format!("Value {}:", i + 1), v);
+                                }
+                            }
+                        }
+                    }
+                } else if matches!(comp.kind, ElementKind::External { .. }) {
+                    if !props.values.is_empty() {
+                        shown = true;
+                        for (i, v) in props.values.iter_mut().enumerate() {
+                            value_drag(ui, &format!("Value {}:", i + 1), v);
+                        }
+                    }
+                }
+                if !shown {
+                    ui.label(
+                        RichText::new("No editable electrical value for this component.")
+                            .size(11.5)
+                            .color(MUTED),
+                    );
+                }
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new("  Apply  ").color(Color32::from_rgb(8, 22, 36)),
+                            )
+                            .fill(ACCENT)
+                            .stroke(Stroke::NONE)
+                            .corner_radius(6),
+                        )
+                        .clicked()
+                    {
+                        apply = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        keep_open = false;
+                    }
+                });
+            });
+        if apply {
+            if let Some(doc) = &mut self.doc {
+                if props.comp_id < doc.schematic.components.len() {
+                    self.undo_stack.push(doc.schematic.clone());
+                    self.redo_stack.clear();
+                    doc.modified = true;
+                    if let Some(c) = doc.schematic.components.get_mut(props.comp_id) {
+                        c.ref_id = props.ref_id.trim().to_string();
+                        c.label = if props.label.trim().is_empty() {
+                            None
+                        } else {
+                            Some(props.label.trim().to_string())
+                        };
+                        c.model_name = props.model_name.trim().to_string();
+                        c.values = props.values.clone();
+                        c.model_units = props.model_units.clone();
+                    }
+                    doc.nets = doc.schematic.nets();
+                    let new_ref = doc
+                        .schematic
+                        .element(props.comp_id)
+                        .map(|c| c.ref_id.clone())
+                        .unwrap_or_default();
+                    self.status = format!("Updated {new_ref}");
+                }
+            }
+            keep_open = false;
+        }
+        if keep_open {
+            self.component_props = Some(props);
+        }
+    }
+
+    fn show_help(&mut self, ctx: &egui::Context) {
+        if !self.help_open {
+            return;
+        }
+        let mut open = self.help_open;
+        egui::Window::new("ElectricCraft — краткая справка")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_size([640.0, 600.0])
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                    ui.label(RichText::new("Редактор").size(15.0).strong().color(TEXT));
+                    for line in [
+                        "• Палитра сверху: выбери группу, затем компонент -> клик по листу ставит его (R — поворот призрака, Esc/ПКМ — выход).",
+                        "• Select: клик — выбор, перетаскивание компонента — перемещение по сетке 10, стрелки — сдвиг на 10, R — поворот 90°, Del — удалить.",
+                        "• Wire (W): клик по выводу первого компонента, затем по выводу второго.",
+                        "• Двойной клик по компоненту в Select — свойства (Reference, номинал, единицы, Model).",
+                        "• Двойной клик по проводу — палитра цветов: 10 базовых + Custom (любой цвет).",
+                        "• Ctrl+Z / Ctrl+Y — undo/redo; Ctrl+S — сохранить (.ecsch); Ctrl+E / Export .ewb — экспорт в формат EWB 5.12.",
+                        "• Open (O) — диалог файлов; можно перетаскивать .ewb/.ecsch прямо в окно.",
+                    ] { ui.label(RichText::new(line).size(12.5).color(MUTED)); }
+                    ui.add_space(8.0);
+                    ui.label(RichText::new("Симулятор").size(15.0).strong().color(TEXT));
+                    for line in [
+                        "• Кнопка Simulate: режимы DC operating point, Transient, Digital logic.",
+                        "• Transient: задай dt и tstop, при необходимости UIC (нулевые начальные условия); трассы включаются галочками над графиком.",
+                        "• Переключатели Switches замыкаются галочками; входы Word Generator в цифровом режиме задаются галочками.",
+                        "• Поддерживаются: R, L, C, батареи/DC и синусоидальные источники, диоды/LED/стабилитроны, NPN/PNP, идеальные ОУ, лампы, предохранители, вольтметр/амперметр; цифровые NOT/NAND/AND/OR/NOR/XOR/XNOR, ProbeR/ProbeB/Volt, Logic Analyzer.",
+                        "• Пока не моделируются: макроблоки ANALOG:* (555, макромодели ОУ), MOSFET/JFET, управляемые источники, последовательностные DIGITAL-ячейки (триггеры, сумматоры) — они дают предупреждение.",
+                    ] { ui.label(RichText::new(line).size(12.5).color(MUTED)); }
+                    ui.add_space(8.0);
+                    ui.label(RichText::new("Что попробовать").size(15.0).strong().color(TEXT));
+                    for line in [
+                        "1) New -> поставь Battery, два Resistor и Ground, соедини Wire'ом, двойным кликом задай 10 В и 1 кОм -> Simulate -> DC: средний узел 5 В.",
+                        "2) Открой samples/rc_lowpass.ecsch -> Simulate -> Transient (dt 1e-5, tstop 0.004) -> синус на входе и сглаженный на C.",
+                        "3) Открой labs_for_tests/lr4/kn/lr_4_async_rs_i_ne.ewb -> Simulate -> Digital -> переключай входы Word Generator и смотри выходы.",
+                        "4) Открой EWB512/CIRCUITS/555-1.ewb — посмотри импорт и цвета проводов (555 — макроблок, в аналоговом режиме будет предупреждение).",
+                    ] { ui.label(RichText::new(line).size(12.5).color(MUTED)); }
+                    ui.add_space(8.0);
+                    ui.label(RichText::new("Масштаб — колесо мыши к курсору; панорама — перетаскивание пустого места или средней кнопкой; Fit/F — вписать, Grid/G — сетка, Browser/B — панель компонентов.").size(11.5).color(MUTED));
+                });
+            });
+        self.help_open = open;
+    }
+
     fn show_save_dialog(&mut self, ctx: &egui::Context) {
         let Some(mut sd) = self.save_dialog.take() else { return };
         let mut keep_open = true;
@@ -3086,6 +3498,39 @@ fn draw_tran_panel(
         });
 }
 
+const UNIT_R: &[(&str, i64)] = &[("Ω", 0), ("kΩ", 1), ("MΩ", 2), ("mΩ", 3)];
+const UNIT_C: &[(&str, i64)] = &[("pF", 0), ("nF", 1), ("µF", 2), ("mF", 3)];
+const UNIT_L: &[(&str, i64)] = &[("µH", 0), ("mH", 1), ("H", 2), ("nH", 3)];
+const UNIT_V: &[(&str, i64)] = &[("µV", 0), ("mV", 1), ("V", 2), ("kV", 3)];
+const UNIT_I: &[(&str, i64)] = &[("µA", 0), ("mA", 1), ("A", 2), ("kA", 3)];
+const UNIT_F: &[(&str, i64)] = &[("Hz", 0), ("kHz", 1), ("MHz", 2), ("GHz", 3)];
+
+fn value_drag(ui: &mut Ui, label: &str, value: &mut f64) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(label).color(MUTED));
+        ui.add(egui::DragValue::new(value).speed(0.01).max_decimals(6));
+    });
+}
+
+fn unit_combo(ui: &mut Ui, id: &str, code: &mut i64, options: &[(&str, i64)]) {
+    let current = options
+        .iter()
+        .find(|(_, c)| c == code)
+        .map(|(n, _)| *n)
+        .unwrap_or("?");
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Unit:").color(MUTED));
+        egui::ComboBox::from_id_salt(id)
+            .selected_text(current)
+            .width(72.0)
+            .show_ui(ui, |ui| {
+                for (name, c) in options {
+                    ui.selectable_value(code, *c, *name);
+                }
+            });
+    });
+}
+
 fn draw_empty_state(
     ui: &mut Ui,
     painter: &egui::Painter,
@@ -3387,11 +3832,21 @@ mod tests {
     }
 
     fn frame(ctx: &egui::Context, app: &mut App, events: Vec<Event>, modifiers: egui::Modifiers) {
+        use std::cell::Cell;
+        thread_local! {
+            static TEST_TIME: Cell<f64> = const { Cell::new(0.0) };
+        }
+        let t = TEST_TIME.with(|c| {
+            let v = c.get() + 0.02;
+            c.set(v);
+            v
+        });
         let input = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0))),
             events,
             modifiers,
             focused: true,
+            time: Some(t),
             ..Default::default()
         };
         let _ = ctx.run(input, |c| app.draw_app(c));
@@ -3424,8 +3879,11 @@ mod tests {
         frame(ctx, app, vec![Event::PointerMoved(pos)], egui::Modifiers::NONE);
         frame(ctx, app, vec![pointer_btn(pos, true)], egui::Modifiers::NONE);
         frame(ctx, app, vec![pointer_btn(pos, false)], egui::Modifiers::NONE);
-        // Let the click settle and layout recompute.
-        frame_plain(ctx, app);
+        // Let the click settle, layout recompute, and advance past the
+        // double-click window so subsequent separate clicks stay single.
+        for _ in 0..20 {
+            frame_plain(ctx, app);
+        }
     }
 
     fn xf_of(app: &App) -> Xf {
@@ -3898,5 +4356,111 @@ mod tests {
             egui::Modifiers::NONE,
         );
         let _ = app.sim.open;
+    }
+
+    #[test]
+    fn ui_new_blank_and_digital_placement_and_props() {
+        let ctx = test_ctx();
+        let mut app = App::fresh(None);
+        app.new_blank();
+        assert!(app.doc.as_ref().unwrap().is_new);
+        assert_eq!(app.doc.as_ref().unwrap().schematic.components.len(), 0);
+        frame_plain(&ctx, &mut app);
+        let rect = app.canvas_rect.expect("canvas rect");
+        let xf = Xf {
+            origin: rect.center(),
+            center: app.view.center,
+            zoom: app.view.zoom,
+        };
+
+        // Place a DIGITAL:And2 gate from the Digital palette group.
+        app.tool = Tool::Place(PaletteItem::Library("And2"));
+        let p = rect.center() + Vec2::new(-80.0, -40.0);
+        click(&ctx, &mut app, p);
+        {
+            let sch = &app.doc.as_ref().unwrap().schematic;
+            assert_eq!(sch.components.len(), 1);
+            let c = &sch.components[0];
+            assert_eq!(c.ref_id, "U1");
+            match &c.kind {
+                ElementKind::External { library, name } => {
+                    assert_eq!(library, "DIGITAL");
+                    assert_eq!(name, "And2");
+                }
+                _ => panic!("expected external gate"),
+            }
+            assert_eq!(c.pins.as_ref().unwrap().len(), 3);
+            assert_eq!(sch.component_pins(0).len(), 3);
+        }
+        // Place a ProbeR and a Word Generator instrument from the palette.
+        app.tool = Tool::Place(PaletteItem::Library("ProbeR"));
+        click(&ctx, &mut app, rect.center() + Vec2::new(120.0, 10.0));
+        app.tool = Tool::Place(PaletteItem::Instrument(6));
+        click(&ctx, &mut app, rect.center() + Vec2::new(-180.0, 60.0));
+        assert_eq!(app.doc.as_ref().unwrap().schematic.components.len(), 3);
+
+        // Wire WordGen pin0 -> And2 input0, pin1 -> input1, And2 out -> ProbeR.
+        {
+            let doc = app.doc.as_mut().unwrap();
+            let sch = &mut doc.schematic;
+            let gate = 0usize;
+            let probe = 1usize;
+            let wg = 2usize;
+            let _ = xf;
+            let w = |sch: &mut Schematic, a: (usize, u32), b: (usize, u32)| {
+                sch.add_wire(
+                    Endpoint { element: a.0, pin: a.1 },
+                    Endpoint { element: b.0, pin: b.1 },
+                );
+            };
+            w(sch, (wg, 0), (gate, 0));
+            w(sch, (wg, 1), (gate, 1));
+            w(sch, (gate, 2), (probe, 0));
+            doc.nets = sch.nets();
+        }
+        // Switch back to Select, then double click the gate to open properties.
+        app.tool = Tool::Select;
+        for _ in 0..20 {
+            frame_plain(&ctx, &mut app);
+        }
+        let gate_pos_world = app.doc.as_ref().unwrap().schematic.components[0].position;
+        let gate_screen = xf.p(gate_pos_world);
+        frame(&ctx, &mut app, vec![Event::PointerMoved(gate_screen)], egui::Modifiers::NONE);
+        frame(&ctx, &mut app, vec![pointer_btn(gate_screen, true)], egui::Modifiers::NONE);
+        frame(&ctx, &mut app, vec![pointer_btn(gate_screen, false)], egui::Modifiers::NONE);
+        frame(&ctx, &mut app, vec![pointer_btn(gate_screen, true)], egui::Modifiers::NONE);
+        frame(&ctx, &mut app, vec![pointer_btn(gate_screen, false)], egui::Modifiers::NONE);
+        frame_plain(&ctx, &mut app);
+        let props = app.component_props.as_ref().expect("props should open on double click");
+        assert_eq!(props.comp_id, 0);
+        frame_plain(&ctx, &mut app);
+        frame(&ctx, &mut app, vec![key_ev(egui::Key::Escape, egui::Modifiers::NONE)], egui::Modifiers::NONE);
+        assert!(app.component_props.is_none());
+
+        // Run digital simulation on the editor-built gate circuit.
+        app.sim.open = true;
+        app.refresh_sim_targets();
+        app.sim.mode = SimMode::Digital;
+        assert_eq!(app.sim.input_pins.len(), 2, "two WordGen pins connected");
+        for pin in &app.sim.input_pins {
+            app.sim.digital_inputs.insert((pin.element, pin.pin), true);
+        }
+        let sch = app.doc.as_ref().unwrap().schematic.clone();
+        run_simulation(&mut app.sim, Some(&sch));
+        match app.sim.result.as_ref().unwrap() {
+            SimOutput::Digital(d) => {
+                assert!(d.settled);
+                assert_eq!(d.inputs.len(), 2);
+                assert_eq!(d.probes.len(), 1);
+                assert!(d.probes[0].value, "AND2 of two high inputs is high");
+            }
+            _ => panic!("expected digital result"),
+        }
+        // Help window toggling.
+        app.help_open = true;
+        frame_plain(&ctx, &mut app);
+        frame(&ctx, &mut app, vec![key_ev(egui::Key::Escape, egui::Modifiers::NONE)], egui::Modifiers::NONE);
+        assert!(!app.help_open);
+        assert!(app.sim.open);
     }
 }

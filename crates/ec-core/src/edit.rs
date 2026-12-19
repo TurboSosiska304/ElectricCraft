@@ -124,6 +124,116 @@ pub fn make_component(partnum: u32, id: usize, position: Point, quarter_turns: u
     }
 }
 
+
+/// Input count for combinational DIGITAL library cells (NOT, AND4, NAND3, ...).
+pub fn digital_gate_inputs(name: &str) -> Option<(bool, usize)> {
+    // returns (is_single_signal_gate, input_count); single-signal gates are NOT/BUF.
+    let up = name.to_ascii_uppercase();
+    match up.as_str() {
+        "NOT" | "INV" | "INVERTER" | "BUF" | "BUFFER" => return Some((true, 1)),
+        "XOR" | "XNOR" => return Some((false, 2)),
+        _ => {}
+    }
+    for prefix in ["AND", "NAND", "OR", "NOR", "XOR", "XNOR"] {
+        if let Some(rest) = up.strip_prefix(prefix) {
+            if !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()) {
+                let n: usize = rest.parse().ok()?;
+                if (2..=16).contains(&n) {
+                    return Some((false, n));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Standard pin offsets for DIGITAL library cells, recovered from EWB 5.12
+/// wire geometry: inputs on the left (x = -20), output on the right (+40 or +20).
+pub fn digital_pin_offsets(name: &str) -> Option<Vec<(u32, i32, i32)>> {
+    let up = name.to_ascii_uppercase();
+    match up.as_str() {
+        "PROBER" | "PROBEB" | "PROBE" | "LOGICPROBE" => {
+            return Some(vec![(0, 20, 0)]);
+        }
+        "VOLT" => return Some(vec![(0, 0, -20)]),
+        _ => {}
+    }
+    let (single, n) = digital_gate_inputs(&up)?;
+    if single {
+        let out_x = 20;
+        return Some(vec![(0, -20, 0), (1, out_x, 0)]);
+    }
+    let mut pins = Vec::with_capacity(n + 1);
+    for i in 0..n {
+        let y = if n % 2 == 1 {
+            (((n - 1) / 2) as i32 - i as i32) * 10
+        } else {
+            let half = n / 2;
+            if i < half {
+                (half - i) as i32 * 10
+            } else {
+                -((i - half + 1) as i32) * 10
+            }
+        };
+        pins.push((i as u32, -20, y));
+    }
+    let out_x = if up.starts_with("OR") || up.starts_with("NOR") {
+        30
+    } else {
+        40
+    };
+    pins.push((n as u32, out_x, 0));
+    Some(pins)
+}
+
+/// Pin geometry of the standard EWB virtual instruments that expose digital pins.
+pub fn instrument_pin_offsets(partnum: u32, pin: u32) -> Option<(i32, i32)> {
+    match partnum {
+        6 => {
+            // Word Generator: outputs along the right side.
+            if pin < 16 {
+                Some((150 - 10 * pin as i32, -15))
+            } else {
+                None
+            }
+        }
+        7 => {
+            // Logic Analyzer: inputs down the left side.
+            if pin < 16 {
+                Some((-10, 145 - 10 * pin as i32))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+pub fn make_external(library: &str, name: &str, id: usize, position: Point) -> Component {
+    let pins = if library.eq_ignore_ascii_case("DIGITAL") {
+        digital_pin_offsets(name)
+    } else {
+        None
+    };
+    Component {
+        id,
+        kind: ElementKind::External {
+            library: library.to_string(),
+            name: name.to_string(),
+        },
+        ref_id: String::new(),
+        position,
+        rotation: 0,
+        pins,
+        values: Vec::new(),
+        model_units: vec![0],
+        model_name: "ideal".to_string(),
+        label: None,
+        status: 0,
+        extra: Vec::new(),
+    }
+}
+
 impl Component {
     /// Effective pin offsets (explicit editor geometry or the imported table).
     pub fn effective_pins(&self) -> Vec<(u32, i32, i32)> {
@@ -197,6 +307,30 @@ impl Schematic {
         let id = self.components.len();
         let mut comp = make_component(partnum, id, position, quarter_turns);
         comp.ref_id = self.next_ref_id(partnum);
+        self.components.push(comp);
+        id
+    }
+
+    /// Next free reference designator with an arbitrary prefix (e.g. "U").
+    pub fn next_ref_prefix(&self, prefix: &str) -> String {
+        let mut max = 0i64;
+        for c in &self.components {
+            if let Some(rest) = c.ref_id.strip_prefix(prefix) {
+                if !rest.is_empty() && rest.chars().all(|ch| ch.is_ascii_digit()) {
+                    if let Ok(n) = rest.parse::<i64>() {
+                        max = max.max(n);
+                    }
+                }
+            }
+        }
+        format!("{prefix}{}", max + 1)
+    }
+
+    /// Add a DIGITAL library cell (or other external library block) at a position.
+    pub fn add_external(&mut self, library: &str, name: &str, position: Point) -> usize {
+        let id = self.components.len();
+        let mut comp = make_external(library, name, id, position);
+        comp.ref_id = self.next_ref_prefix("U");
         self.components.push(comp);
         id
     }

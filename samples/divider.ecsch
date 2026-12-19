@@ -1,0 +1,337 @@
+{
+  "format": "electriccraft-schematic",
+  "version": 1,
+  "description": "Voltage divider: 10 V, R1=R2=1 kΩ -> 5 V on the middle node (DC operating point)",
+  "schematic": {
+    "name": "",
+    "description": "",
+    "components": [
+      {
+        "id": 0,
+        "kind": {
+          "Builtin": 2
+        },
+        "ref_id": "V1",
+        "position": {
+          "x": 120,
+          "y": 120
+        },
+        "rotation": 0,
+        "pins": [
+          [
+            0,
+            0,
+            30
+          ],
+          [
+            1,
+            0,
+            -20
+          ]
+        ],
+        "values": [
+          10.0,
+          0.0,
+          0.0
+        ],
+        "model_units": [
+          2,
+          0,
+          0
+        ],
+        "model_name": "",
+        "label": null,
+        "status": 0
+      },
+      {
+        "id": 1,
+        "kind": {
+          "Builtin": 1
+        },
+        "ref_id": "R1",
+        "position": {
+          "x": 240,
+          "y": 120
+        },
+        "rotation": 0,
+        "pins": [
+          [
+            0,
+            -20,
+            -10
+          ],
+          [
+            1,
+            40,
+            -10
+          ]
+        ],
+        "values": [
+          1.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "model_units": [
+          1,
+          0,
+          0,
+          0,
+          0
+        ],
+        "model_name": "",
+        "label": null,
+        "status": 0
+      },
+      {
+        "id": 2,
+        "kind": {
+          "Builtin": 1
+        },
+        "ref_id": "R2",
+        "position": {
+          "x": 360,
+          "y": 120
+        },
+        "rotation": 0,
+        "pins": [
+          [
+            0,
+            -20,
+            -10
+          ],
+          [
+            1,
+            40,
+            -10
+          ]
+        ],
+        "values": [
+          1.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "model_units": [
+          1,
+          0,
+          0,
+          0,
+          0
+        ],
+        "model_name": "",
+        "label": null,
+        "status": 0
+      },
+      {
+        "id": 3,
+        "kind": {
+          "Builtin": 8
+        },
+        "ref_id": "0",
+        "position": {
+          "x": 120,
+          "y": 340
+        },
+        "rotation": 0,
+        "pins": [
+          [
+            0,
+            0,
+            20
+          ]
+        ],
+        "values": [
+          0.0
+        ],
+        "model_units": [
+          0
+        ],
+        "model_name": "",
+        "label": null,
+        "status": 0
+      },
+      {
+        "id": 4,
+        "kind": {
+          "Builtin": 13
+        },
+        "ref_id": "M1",
+        "position": {
+          "x": 460,
+          "y": 260
+        },
+        "rotation": 0,
+        "pins": [
+          [
+            0,
+            40,
+            -20
+          ],
+          [
+            1,
+            40,
+            40
+          ]
+        ],
+        "values": [
+          1.0,
+          0.0
+        ],
+        "model_units": [
+          2,
+          0
+        ],
+        "model_name": "",
+        "label": null,
+        "status": 0
+      }
+    ],
+    "wires": [
+      {
+        "from": {
+          "element": 0,
+          "pin": 0
+        },
+        "to": {
+          "element": 1,
+          "pin": 0
+        },
+        "segments": [
+          [
+            1,
+            100
+          ],
+          [
+            8,
+            40
+          ]
+        ],
+        "color": 0,
+        "wire_id": 0,
+        "node": "0",
+        "x_factor": 1.0,
+        "y_factor": 1.0
+      },
+      {
+        "from": {
+          "element": 1,
+          "pin": 1
+        },
+        "to": {
+          "element": 2,
+          "pin": 0
+        },
+        "segments": [
+          [
+            1,
+            60
+          ]
+        ],
+        "color": 0,
+        "wire_id": 0,
+        "node": "0",
+        "x_factor": 1.0,
+        "y_factor": 1.0
+      },
+      {
+        "from": {
+          "element": 2,
+          "pin": 1
+        },
+        "to": {
+          "element": 0,
+          "pin": 1
+        },
+        "segments": [
+          [
+            4,
+            280
+          ],
+          [
+            8,
+            10
+          ]
+        ],
+        "color": 0,
+        "wire_id": 0,
+        "node": "0",
+        "x_factor": 1.0,
+        "y_factor": 1.0
+      },
+      {
+        "from": {
+          "element": 0,
+          "pin": 1
+        },
+        "to": {
+          "element": 3,
+          "pin": 0
+        },
+        "segments": [
+          [
+            2,
+            260
+          ]
+        ],
+        "color": 0,
+        "wire_id": 0,
+        "node": "0",
+        "x_factor": 1.0,
+        "y_factor": 1.0
+      },
+      {
+        "from": {
+          "element": 2,
+          "pin": 0
+        },
+        "to": {
+          "element": 4,
+          "pin": 0
+        },
+        "segments": [
+          [
+            1,
+            160
+          ],
+          [
+            2,
+            130
+          ]
+        ],
+        "color": 0,
+        "wire_id": 0,
+        "node": "0",
+        "x_factor": 1.0,
+        "y_factor": 1.0
+      },
+      {
+        "from": {
+          "element": 2,
+          "pin": 1
+        },
+        "to": {
+          "element": 4,
+          "pin": 1
+        },
+        "segments": [
+          [
+            1,
+            100
+          ],
+          [
+            2,
+            190
+          ]
+        ],
+        "color": 0,
+        "wire_id": 0,
+        "node": "0",
+        "x_factor": 1.0,
+        "y_factor": 1.0
+      }
+    ]
+  }
+}

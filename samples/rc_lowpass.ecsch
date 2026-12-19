@@ -1,0 +1,256 @@
+{
+  "format": "electriccraft-schematic",
+  "version": 1,
+  "description": "RC low-pass: 5 V, 500 Hz -> 1 kΩ -> 1 µF. Try Transient dt=1e-5, tstop=0.004",
+  "schematic": {
+    "name": "",
+    "description": "",
+    "components": [
+      {
+        "id": 0,
+        "kind": {
+          "Builtin": 0
+        },
+        "ref_id": "V1",
+        "position": {
+          "x": 100,
+          "y": 100
+        },
+        "rotation": 0,
+        "pins": [
+          [
+            0,
+            0,
+            40
+          ],
+          [
+            1,
+            0,
+            -20
+          ]
+        ],
+        "values": [
+          5.0,
+          500.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "model_units": [
+          2,
+          0,
+          0,
+          0,
+          0
+        ],
+        "model_name": "",
+        "label": null,
+        "status": 0
+      },
+      {
+        "id": 1,
+        "kind": {
+          "Builtin": 1
+        },
+        "ref_id": "R1",
+        "position": {
+          "x": 200,
+          "y": 100
+        },
+        "rotation": 0,
+        "pins": [
+          [
+            0,
+            -20,
+            -10
+          ],
+          [
+            1,
+            40,
+            -10
+          ]
+        ],
+        "values": [
+          1.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "model_units": [
+          1,
+          0,
+          0,
+          0,
+          0
+        ],
+        "model_name": "",
+        "label": null,
+        "status": 0
+      },
+      {
+        "id": 2,
+        "kind": {
+          "Builtin": 3
+        },
+        "ref_id": "C1",
+        "position": {
+          "x": 320,
+          "y": 100
+        },
+        "rotation": 0,
+        "pins": [
+          [
+            0,
+            -20,
+            0
+          ],
+          [
+            1,
+            10,
+            0
+          ]
+        ],
+        "values": [
+          1.0,
+          0.0,
+          0.0
+        ],
+        "model_units": [
+          2,
+          0,
+          0
+        ],
+        "model_name": "",
+        "label": null,
+        "status": 0
+      },
+      {
+        "id": 3,
+        "kind": {
+          "Builtin": 8
+        },
+        "ref_id": "0",
+        "position": {
+          "x": 100,
+          "y": 300
+        },
+        "rotation": 0,
+        "pins": [
+          [
+            0,
+            0,
+            20
+          ]
+        ],
+        "values": [
+          0.0
+        ],
+        "model_units": [
+          0
+        ],
+        "model_name": "",
+        "label": null,
+        "status": 0
+      }
+    ],
+    "wires": [
+      {
+        "from": {
+          "element": 0,
+          "pin": 0
+        },
+        "to": {
+          "element": 1,
+          "pin": 0
+        },
+        "segments": [
+          [
+            1,
+            80
+          ],
+          [
+            8,
+            50
+          ]
+        ],
+        "color": 0,
+        "wire_id": 0,
+        "node": "0",
+        "x_factor": 1.0,
+        "y_factor": 1.0
+      },
+      {
+        "from": {
+          "element": 1,
+          "pin": 1
+        },
+        "to": {
+          "element": 2,
+          "pin": 0
+        },
+        "segments": [
+          [
+            1,
+            60
+          ],
+          [
+            2,
+            10
+          ]
+        ],
+        "color": 0,
+        "wire_id": 0,
+        "node": "0",
+        "x_factor": 1.0,
+        "y_factor": 1.0
+      },
+      {
+        "from": {
+          "element": 2,
+          "pin": 1
+        },
+        "to": {
+          "element": 0,
+          "pin": 1
+        },
+        "segments": [
+          [
+            4,
+            230
+          ],
+          [
+            8,
+            20
+          ]
+        ],
+        "color": 0,
+        "wire_id": 0,
+        "node": "0",
+        "x_factor": 1.0,
+        "y_factor": 1.0
+      },
+      {
+        "from": {
+          "element": 0,
+          "pin": 1
+        },
+        "to": {
+          "element": 3,
+          "pin": 0
+        },
+        "segments": [
+          [
+            2,
+            240
+          ]
+        ],
+        "color": 0,
+        "wire_id": 0,
+        "node": "0",
+        "x_factor": 1.0,
+        "y_factor": 1.0
+      }
+    ]
+  }
+}

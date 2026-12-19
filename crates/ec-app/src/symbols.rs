@@ -90,18 +90,36 @@ pub fn wire_color(code: u32) -> Color32 {
     legacy[(n - 11) % legacy.len()]
 }
 
+fn external_pin_points(sch: &Schematic, comp: &Component) -> Vec<Vec2> {
+    if let Some(pins) = comp.known_pins() {
+        return pins
+            .into_iter()
+            .map(|(_, dx, dy)| {
+                Vec2::new(
+                    comp.position.x as f32 + dx as f32,
+                    comp.position.y as f32 + dy as f32,
+                )
+            })
+            .collect();
+    }
+    sch.derived_pins
+        .iter()
+        .filter(|&(&(el, _), _)| el == comp.id)
+        .map(|(_, p)| Vec2::new(p.x as f32, p.y as f32))
+        .collect()
+}
+
 pub fn external_box(sch: &Schematic, comp: &Component) -> (Vec2, Vec2) {
+    let pts = external_pin_points(sch, comp);
+    let mut any = false;
     let mut min = Vec2::new(f32::MAX, f32::MAX);
     let mut max = Vec2::new(f32::MIN, f32::MIN);
-    let mut any = false;
-    for (&(el, _pin), p) in &sch.derived_pins {
-        if el == comp.id {
-            any = true;
-            min.x = min.x.min(p.x as f32);
-            min.y = min.y.min(p.y as f32);
-            max.x = max.x.max(p.x as f32);
-            max.y = max.y.max(p.y as f32);
-        }
+    for p in pts {
+        any = true;
+        min.x = min.x.min(p.x);
+        min.y = min.y.min(p.y);
+        max.x = max.x.max(p.x);
+        max.y = max.y.max(p.y);
     }
     let label = match &comp.kind {
         ElementKind::External { library, name } => format!("{library}:{name}"),
@@ -118,9 +136,11 @@ pub fn external_box(sch: &Schematic, comp: &Component) -> (Vec2, Vec2) {
             Vec2::new(cx + approx_w / 2.0, cy + approx_h / 2.0),
         );
     }
-    // Make sure the box is large enough for the label and centred on pins.
-    let w = (max.x - min.x).max(approx_w);
-    let h = (max.y - min.y).max(approx_h);
+    // The drawn body sits between the pin columns (a small margin inside pins).
+    let body_min = Vec2::new(min.x + 18.0, min.y + 2.0);
+    let body_max = Vec2::new(max.x - 18.0, max.y - 2.0);
+    let w = (body_max.x - body_min.x).max(approx_w);
+    let h = (body_max.y - body_min.y).max(approx_h);
     let cx = (min.x + max.x) / 2.0;
     let cy = (min.y + max.y) / 2.0;
     (
@@ -776,12 +796,18 @@ fn draw_external(ctx: &PainterCtx, sch: &Schematic, comp: &Component, library: &
         Stroke::new((ctx.xf.zoom * 1.35).clamp(1.1, 2.8), outline),
         egui::StrokeKind::Inside,
     );
-    // pins as small filled dots
-    for (&(el, _pin), p) in &sch.derived_pins {
-        if el == comp.id {
-            let w = Vec2::new(p.x as f32, p.y as f32);
-            ctx.circle(w, 2.6, outline, Stroke::NONE);
+    // Pin leads from the box edge to each known pin, with a small dot.
+    let box_rect = egui::Rect::from_min_max(ctx.xf.w(min), ctx.xf.w(max));
+    for w in external_pin_points(sch, comp) {
+        let sp = ctx.xf.w(w);
+        let q = Pos2::new(
+            sp.x.clamp(box_rect.left(), box_rect.right()),
+            sp.y.clamp(box_rect.top(), box_rect.bottom()),
+        );
+        if (sp - q).length() > 1.0 {
+            ctx.p.line_segment([q, sp], Stroke::new((ctx.zoom * 1.25).clamp(1.0, 2.2), outline));
         }
+        ctx.circle(w, 2.4, outline, Stroke::NONE);
     }
     // label text
     let type_name = match &comp.kind {

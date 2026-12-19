@@ -70,16 +70,58 @@ impl Component {
         }
     }
 
-    /// Absolute pin position when pin geometry is known for built-in parts.
+    /// Absolute pin position when pin geometry is known.
     pub fn pin_position(&self, pin: u32) -> Option<Point> {
         if let Some(pins) = &self.pins {
             let (_, dx, dy) = pins.iter().find(|(p, _, _)| *p == pin)?;
             return Some(self.position.offset(*dx, *dy));
         }
-        let partnum = self.part_num()?;
-        let pins = catalog::pin_offsets(partnum, self.rotation)?;
-        let (_, dx, dy) = pins.iter().find(|(p, _, _)| *p == pin)?;
-        Some(self.position.offset(*dx, *dy))
+        if let Some(partnum) = self.part_num() {
+            if let Some(pins) = catalog::pin_offsets(partnum, self.rotation) {
+                if let Some(&(_, dx, dy)) = pins.iter().find(|(p, _, _)| *p == pin) {
+                    return Some(self.position.offset(dx, dy));
+                }
+            }
+            return None;
+        }
+        match &self.kind {
+            ElementKind::External { library, name } if library.eq_ignore_ascii_case("DIGITAL") => {
+                let pins = crate::edit::digital_pin_offsets(name)?;
+                let &(_, dx, dy) = pins.iter().find(|(p, _, _)| *p == pin)?;
+                Some(self.position.offset(dx, dy))
+            }
+            ElementKind::Instrument(n) => {
+                let (dx, dy) = crate::edit::instrument_pin_offsets(*n, pin)?;
+                Some(self.position.offset(dx, dy))
+            }
+            _ => None,
+        }
+    }
+
+    /// All known pin offsets `(pin, dx, dy)` for this component, including
+    /// synthetic geometry of imported DIGITAL cells and virtual instruments.
+    pub fn known_pins(&self) -> Option<Vec<(u32, i32, i32)>> {
+        if let Some(p) = &self.pins {
+            return Some(p.clone());
+        }
+        if let Some(partnum) = self.part_num() {
+            return catalog::pin_offsets(partnum, self.rotation).map(|p| p.to_vec());
+        }
+        match &self.kind {
+            ElementKind::External { library, name } if library.eq_ignore_ascii_case("DIGITAL") => {
+                crate::edit::digital_pin_offsets(name)
+            }
+            ElementKind::Instrument(n) if matches!(n, 6 | 7) => {
+                let mut pins = Vec::new();
+                for pin in 0..16u32 {
+                    if let Some((dx, dy)) = crate::edit::instrument_pin_offsets(*n, pin) {
+                        pins.push((pin, dx, dy));
+                    }
+                }
+                Some(pins)
+            }
+            _ => None,
+        }
     }
 
     pub fn is_ground(&self) -> bool {
