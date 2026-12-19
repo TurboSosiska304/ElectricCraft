@@ -122,10 +122,10 @@ impl Component {
                 (v, u.to_string())
             }
             ElementKind::Builtin(6) => {
-                // Inductor: 0 = mH, 1 = µH, 2 = H, 3 = nH
+                // Inductor: 0 = µH, 1 = mH, 2 = H, 3 = nH
                 let u = match code {
-                    0 => "mH",
-                    1 => "µH",
+                    0 => "µH",
+                    1 => "mH",
                     2 => "H",
                     3 => "nH",
                     _ => "H",
@@ -277,7 +277,7 @@ pub struct Schematic {
     pub components: Vec<Component>,
     pub wires: Vec<Wire>,
     /// Pin positions for external components / instruments derived from wire routes.
-    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    #[serde(skip)]
     pub derived_pins: HashMap<(usize, u32), Point>,
 }
 

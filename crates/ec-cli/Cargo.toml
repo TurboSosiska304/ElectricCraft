@@ -12,6 +12,7 @@ path = "src/main.rs"
 [dependencies]
 ec-core = { path = "../ec-core" }
 ec-ewb = { path = "../ec-ewb" }
+ec-sim = { path = "../ec-sim" }
 anyhow.workspace = true
 clap.workspace = true
 serde.workspace = true

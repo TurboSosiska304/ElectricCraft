@@ -2,6 +2,7 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use ec_core::Schematic;
 use ec_ewb::{decode, encode_document, export_schematic_ewb, import_bytes, import_file, Header};
+use ec_sim::{build_circuit, simulate_digital, solve_dc, solve_transient, SimOptions};
 use std::path::{Path, PathBuf};
 
 #[derive(Parser)]
@@ -50,6 +51,29 @@ enum Cmd {
         output: PathBuf,
         #[arg(long, default_value = "")]
         description: String,
+    },
+    /// List resolved pin positions of every element
+    Pins { file: PathBuf },
+    /// Run a simulation (dc, tran or digital)
+    Sim {
+        file: PathBuf,
+        #[arg(long, default_value = "dc")]
+        mode: String,
+        #[arg(long, default_value_t = 1e-4)]
+        dt: f64,
+        #[arg(long, default_value_t = 0.01)]
+        tstop: f64,
+        #[arg(long)]
+        uic: bool,
+        /// Close switch by refid (e.g. S1) or element id; repeatable
+        #[arg(long = "close")]
+        close: Vec<String>,
+        /// Digital input as element.pin=0|1 (e.g. 0.0=1); repeatable
+        #[arg(long = "input")]
+        inputs: Vec<String>,
+        /// Write transient waveforms to CSV
+        #[arg(long)]
+        csv: Option<PathBuf>,
     },
     /// List the built-in component catalog
     Parts,
@@ -107,6 +131,39 @@ fn main() -> Result<()> {
             output,
             description,
         } => cmd_convert(&input, &output, &description),
+        Cmd::Pins { file } => {
+            let raw = std::fs::read(&file)?;
+            let imported = import_bytes(&raw, &file_stem(&file))?;
+            let sch = &imported.schematic;
+            for c in &sch.components {
+                let pins = sch.component_pins(c.id);
+                let pstr: Vec<String> = pins
+                    .iter()
+                    .map(|(pin, p)| format!("{pin}=({},{})", p.x, p.y))
+                    .collect();
+                println!(
+                    "{:>3} {:<10} {:<12} pos=({},{:>5}) rot={} pins: {}",
+                    c.id,
+                    if c.ref_id.is_empty() { "-" } else { &c.ref_id },
+                    c.type_name(),
+                    c.position.x,
+                    c.position.y,
+                    c.rotation,
+                    pstr.join(" ")
+                );
+            }
+            Ok(())
+        }
+        Cmd::Sim {
+            file,
+            mode,
+            dt,
+            tstop,
+            uic,
+            close,
+            inputs,
+            csv,
+        } => cmd_sim(&file, &mode, dt, tstop, uic, &close, &inputs, csv.as_deref()),
         Cmd::Parts => {
             for p in ec_core::catalog::PARTS {
                 println!(
@@ -181,6 +238,150 @@ fn cmd_info(file: &Path) -> Result<()> {
         for (k, n) in kinds {
             println!("  {n:>4}  {k}");
         }
+    }
+    Ok(())
+}
+
+fn load_any_schematic(path: &Path) -> Result<ec_core::Schematic> {
+    let is_ecsch = path
+        .extension()
+        .map(|e| e.eq_ignore_ascii_case("ecsch"))
+        .unwrap_or(false);
+    if is_ecsch {
+        let (sch, _) = ec_core::project::load_project(path).map_err(|e| anyhow::anyhow!(e))?;
+        Ok(sch)
+    } else {
+        Ok(import_file(path)?.schematic)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn cmd_sim(
+    file: &Path,
+    mode: &str,
+    dt: f64,
+    tstop: f64,
+    uic: bool,
+    close: &[String],
+    inputs: &[String],
+    csv: Option<&Path>,
+) -> Result<()> {
+    let sch = load_any_schematic(file)?;
+    let mut opts = SimOptions {
+        dt,
+        tstop,
+        uic,
+        ..SimOptions::default()
+    };
+    for tok in close {
+        let id = if let Ok(n) = tok.parse::<usize>() {
+            n
+        } else {
+            sch.components
+                .iter()
+                .find(|c| c.ref_id.eq_ignore_ascii_case(tok))
+                .map(|c| c.id)
+                .ok_or_else(|| anyhow::anyhow!("switch {tok:?} not found"))?
+        };
+        opts.closed_switches.insert(id);
+    }
+    for tok in inputs {
+        let (key, val) = tok
+            .split_once('=')
+            .ok_or_else(|| anyhow::anyhow!("bad --input {tok:?}, expected el.pin=0|1"))?;
+        let (el, pin) = key
+            .split_once('.')
+            .ok_or_else(|| anyhow::anyhow!("bad --input {tok:?}, expected el.pin=0|1"))?;
+        let el: usize = el.parse()?;
+        let pin: u32 = pin.parse()?;
+        let v = matches!(val.trim(), "1" | "true" | "high" | "on");
+        opts.digital_inputs.insert((el, pin), v);
+    }
+    match mode.to_ascii_lowercase().as_str() {
+        "dc" => {
+            let circuit = build_circuit(&sch, &opts);
+            let res = solve_dc(&circuit, &opts)?;
+            for w in &res.warnings {
+                eprintln!("warning: {w}");
+            }
+            println!("DC operating point ({} iterations)", res.iterations);
+            for (n, v) in res.node_voltages.iter().enumerate() {
+                println!("  {:>14}: {:>12.6} V", circuit.node_names[n], v);
+            }
+            for m in &res.meters {
+                let unit = match m.kind {
+                    ec_sim::MeterKind::Voltage => "V",
+                    ec_sim::MeterKind::Current => "A",
+                };
+                println!("  meter {:<6}: {:>12.6} {unit}", m.ref_id, m.value);
+            }
+        }
+        "tran" => {
+            let circuit = build_circuit(&sch, &opts);
+            let res = solve_transient(&circuit, &opts)?;
+            for w in &res.warnings {
+                eprintln!("warning: {w}");
+            }
+            println!(
+                "Transient: {} steps, dt={:.3e} s, tstop={:.3e} s, max Newton iterations {}",
+                res.steps,
+                if res.steps > 0 { opts.tstop / res.steps as f64 } else { opts.dt },
+                opts.tstop,
+                res.iterations
+            );
+            for (n, trace) in res.node_voltages.iter().enumerate() {
+                let min = trace.iter().cloned().fold(f64::INFINITY, f64::min);
+                let max = trace.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+                let last = *trace.last().unwrap_or(&0.0);
+                println!(
+                    "  {:>14}: min {:>11.5}  max {:>11.5}  final {:>11.5} V",
+                    circuit.node_names[n], min, max, last
+                );
+            }
+            for m in &res.meters {
+                let min = m.values.iter().cloned().fold(f64::INFINITY, f64::min);
+                let max = m.values.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+                let unit = match m.kind {
+                    ec_sim::MeterKind::Voltage => "V",
+                    ec_sim::MeterKind::Current => "A",
+                };
+                println!("  meter {:<6}: min {:>11.5}  max {:>11.5} {unit}", m.ref_id, min, max);
+            }
+            if let Some(path) = csv {
+                let mut out = String::from("time");
+                for name in &circuit.node_names {
+                    out.push(',');
+                    out.push_str(name);
+                }
+                out.push('\n');
+                for (i, t) in res.time.iter().enumerate() {
+                    out.push_str(&format!("{t:.9}"));
+                    for trace in &res.node_voltages {
+                        out.push_str(&format!(",{:.9}", trace[i]));
+                    }
+                    out.push('\n');
+                }
+                std::fs::write(path, out)?;
+                eprintln!("wrote {}", path.display());
+            }
+        }
+        "digital" => {
+            let res = simulate_digital(&sch, &opts)?;
+            for w in &res.warnings {
+                eprintln!("warning: {w}");
+            }
+            println!(
+                "Digital: {} iteration(s), settled={}",
+                res.iterations, res.settled
+            );
+            for s in &res.inputs {
+                println!("  input  {:<28}: {}", s.label, if s.value { 1 } else { 0 });
+            }
+            for s in &res.probes {
+                println!("  probe  {:<28}: {}", s.label, if s.value { 1 } else { 0 });
+            }
+        }
+        other => anyhow::bail!("unknown simulation mode {other:?} (use dc, tran or digital)"),
     }
     Ok(())
 }

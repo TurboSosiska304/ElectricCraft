@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/ec-core",
     "crates/ec-ewb",
+    "crates/ec-sim",
     "crates/ec-cli",
     "crates/ec-app",
 ]

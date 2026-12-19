@@ -1,0 +1,14 @@
+[package]
+name = "ec-sim"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Circuit simulator (MNA DC/transient + digital logic) for ElectricCraft"
+
+[dependencies]
+ec-core = { path = "../ec-core" }
+thiserror.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+ec-ewb = { path = "../ec-ewb" }

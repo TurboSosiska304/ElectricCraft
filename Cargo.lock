@@ -540,6 +540,7 @@ dependencies = [
  "anyhow",
  "ec-core",
  "ec-ewb",
+ "ec-sim",
  "eframe",
  "egui",
 ]
@@ -552,6 +553,7 @@ dependencies = [
  "clap",
  "ec-core",
  "ec-ewb",
+ "ec-sim",
  "serde",
  "serde_json",
 ]
@@ -571,6 +573,16 @@ dependencies = [
  "ec-core",
  "serde",
  "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "ec-sim"
+version = "0.1.0"
+dependencies = [
+ "ec-core",
+ "ec-ewb",
+ "serde",
  "thiserror 2.0.21",
 ]
 
