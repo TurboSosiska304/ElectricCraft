@@ -766,6 +766,14 @@ impl App {
             } else if l.eq_ignore_ascii_case("en") {
                 app.lang = Lang::En;
             }
+            if app.doc.is_none() {
+                app.status = tr(
+                    app.lang,
+                    "Drop an .ewb / .ecsch file here or press Open",
+                    "Перетащите файл .ewb / .ecsch сюда или нажмите «Открыть»",
+                )
+                .to_string();
+            }
         }
         if std::env::var_os("EC_SETTINGS_OPEN").is_some() {
             app.settings_open = true;
@@ -1478,6 +1486,7 @@ impl App {
         let mut save_as = false;
         let mut export = false;
         let mut help = false;
+        let mut settings_toggle = false;
         let mut nudge = (0i32, 0i32);
         ctx.input(|i| {
             if i.key_pressed(egui::Key::Escape) {
@@ -1485,6 +1494,9 @@ impl App {
             }
             if i.key_pressed(egui::Key::F1) {
                 help = true;
+            }
+            if (i.modifiers.ctrl || i.modifiers.command) && i.key_pressed(egui::Key::Comma) {
+                settings_toggle = true;
             }
             if !typing {
                 if i.key_pressed(egui::Key::O) && !i.modifiers.ctrl {
@@ -1548,6 +1560,9 @@ impl App {
         if help {
             self.help_open = !self.help_open;
         }
+        if settings_toggle {
+            self.settings_open = !self.settings_open;
+        }
         if esc {
             self.palette_drag = None;
             if self.picker.open {
@@ -1556,6 +1571,8 @@ impl App {
                 self.wire_color_popup = None;
             } else if self.component_props.is_some() {
                 self.component_props = None;
+            } else if self.settings_open {
+                self.settings_open = false;
             } else if self.help_open {
                 self.help_open = false;
             } else if self.wordgen.open {
@@ -2078,7 +2095,7 @@ impl App {
                     if tb_button(ui, tr(lang, "Help", "Справка"), self.help_open, tr(lang, "Quick guide and testing checklist (F1)", "Краткая справка и чек-лист (F1)")).clicked() {
                         self.help_open = !self.help_open;
                     }
-                    if tb_button(ui, tr(lang, "Settings", "Настройки"), self.settings_open, tr(lang, "Settings: language, symbol style, grid", "Настройки: язык, стиль символов, сетка")).clicked() {
+                    if tb_button(ui, tr(lang, "Settings", "Настройки"), self.settings_open, tr(lang, "Settings: language, symbol style, grid (Ctrl+,)", "Настройки: язык, стиль символов, сетка (Ctrl+,)")).clicked() {
                         self.settings_open = !self.settings_open;
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
