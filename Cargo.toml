@@ -9,10 +9,10 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.0.1"
 edition = "2021"
-license = "MIT OR Apache-2.0"
-authors = ["ElectricCraft contributors"]
+license = "MPL-2.0"
+authors = ["TurboSosiska304 <cirillaizvengerberga@proton.me>"]
 
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }

@@ -535,7 +535,7 @@ checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
 
 [[package]]
 name = "ec-app"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "anyhow",
  "ec-core",
@@ -543,11 +543,13 @@ dependencies = [
  "ec-sim",
  "eframe",
  "egui",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
 name = "ec-cli"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -560,7 +562,7 @@ dependencies = [
 
 [[package]]
 name = "ec-core"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -568,7 +570,7 @@ dependencies = [
 
 [[package]]
 name = "ec-ewb"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "ec-core",
  "serde",
@@ -578,7 +580,7 @@ dependencies = [
 
 [[package]]
 name = "ec-sim"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "ec-core",
  "ec-ewb",

@@ -1,3 +1,4 @@
+mod settings;
 mod symbols;
 
 use ec_core::edit::{snap_delta, snap_point, GRID};
@@ -15,6 +16,7 @@ use eframe::egui::{
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use settings::{tr, AppSettings, Lang, SymbolStyle};
 use symbols::{PainterCtx, Xf};
 
 // ───────────────────────────── theme ─────────────────────────────
@@ -648,6 +650,9 @@ struct App {
     help_open: bool,
     settings_open: bool,
     gost_style: bool,
+    lang: Lang,
+    grid_snap: bool,
+    settings_error: Option<String>,
     sim: SimPanel,
     wordgen: WordGenUi,
     logic_analyzer: LogicAnalyzerUi,
@@ -750,13 +755,56 @@ impl App {
     fn new(cc: &eframe::CreationContext<'_>, initial: Option<PathBuf>, start_blank: bool) -> Self {
         install_style(&cc.egui_ctx);
         let mut app = Self::fresh(initial);
-        if start_blank && app.doc.is_none() {
-            app.new_blank();
-        }
+        let saved = AppSettings::load();
+        app.apply_settings(&saved);
         if std::env::var_os("EC_GOST").is_some() {
             app.gost_style = true;
         }
+        if let Ok(l) = std::env::var("EC_LANG") {
+            if l.eq_ignore_ascii_case("ru") {
+                app.lang = Lang::Ru;
+            } else if l.eq_ignore_ascii_case("en") {
+                app.lang = Lang::En;
+            }
+        }
+        if std::env::var_os("EC_SETTINGS_OPEN").is_some() {
+            app.settings_open = true;
+        }
+        if std::env::var_os("EC_HELP_OPEN").is_some() {
+            app.help_open = true;
+        }
+        if start_blank && app.doc.is_none() {
+            app.new_blank();
+        }
         app
+    }
+
+    fn apply_settings(&mut self, s: &AppSettings) {
+        self.lang = s.language;
+        self.gost_style = s.symbol_style == SymbolStyle::Gost;
+        self.show_grid = s.show_grid;
+        self.grid_snap = s.grid_snap;
+        if self.doc.is_none() {
+            self.status = tr(
+                self.lang,
+                "Drop an .ewb / .ecsch file here or press Open",
+                "Перетащите файл .ewb / .ecsch сюда или нажмите «Открыть»",
+            )
+            .to_string();
+        }
+    }
+
+    fn current_settings(&self) -> AppSettings {
+        AppSettings {
+            language: self.lang,
+            symbol_style: if self.gost_style { SymbolStyle::Gost } else { SymbolStyle::Ewb },
+            show_grid: self.show_grid,
+            grid_snap: self.grid_snap,
+        }
+    }
+
+    fn save_settings(&mut self) {
+        self.settings_error = self.current_settings().save().err();
     }
 
     fn fresh(initial: Option<PathBuf>) -> Self {
@@ -789,6 +837,9 @@ impl App {
             help_open: false,
             settings_open: false,
             gost_style: false,
+            lang: Lang::default(),
+            grid_snap: true,
+            settings_error: None,
             sim: SimPanel::default(),
             wordgen: WordGenUi::default(),
             logic_analyzer: LogicAnalyzerUi::default(),
@@ -1674,6 +1725,23 @@ fn tb_button(ui: &mut Ui, label: &str, active: bool, hint: &str) -> egui::Respon
     .on_hover_text(hint)
 }
 
+fn part_group_title(lang: Lang, g: catalog::PartGroup) -> &'static str {
+    match lang {
+        Lang::En => g.title(),
+        Lang::Ru => match g {
+            catalog::PartGroup::Sources => "Источники",
+            catalog::PartGroup::Basic => "Базовые",
+            catalog::PartGroup::Diodes => "Диоды",
+            catalog::PartGroup::Transistors => "Транзисторы",
+            catalog::PartGroup::Analog => "Аналог. ИС",
+            catalog::PartGroup::Digital => "Цифровые",
+            catalog::PartGroup::Indicators => "Индикаторы",
+            catalog::PartGroup::Controls => "Ключи",
+            catalog::PartGroup::Instruments => "Приборы",
+        },
+    }
+}
+
 fn group_color(g: catalog::PartGroup) -> Color32 {
     match g {
         catalog::PartGroup::Sources => Color32::from_rgb(248, 113, 113),
@@ -1756,14 +1824,24 @@ fn fmt_bytes(n: usize) -> String {
     }
 }
 
-fn tool_hint(tool: Tool) -> String {
+fn tool_hint(lang: Lang, tool: Tool) -> String {
     match tool {
-        Tool::Select => "Select: click to pick, drag a component to move it or drag a wire segment to route it ({GRID}-unit grid), R rotate, Del delete, W wire, Ctrl+Z undo".to_string(),
+        Tool::Select => tr(
+            lang,
+            "Select: click to pick, drag a component to move it or drag a wire segment to route it ({GRID}-unit grid), R rotate, Del delete, W wire, Ctrl+Z undo",
+            "Выбор: клик — выбрать, перетаскивание — двигать компонент или сегмент провода ({GRID} ед.), R — поворот, Del — удалить, W — провод, Ctrl+Z — отмена",
+        ).to_string(),
         Tool::Place(item) => format!(
-            "Placing {} — click on the sheet to place, R rotate, Esc / right-click cancel",
-            palette_item_label(item)
+            "{} {} — {}",
+            tr(lang, "Placing", "Размещение"),
+            palette_item_label(item),
+            tr(lang, "click on the sheet to place, R rotate, Esc / right-click cancel", "клик по листу — поставить, R — поворот, Esc / ПКМ — отмена")
         ),
-        Tool::Wire => "Wire: click a pin of the first component, then a pin of the second; Esc / right-click cancel".to_string(),
+        Tool::Wire => tr(
+            lang,
+            "Wire: click a pin of the first component, then a pin of the second; Esc / right-click cancel",
+            "Провод: клик по выводу первого компонента, затем по выводу второго; Esc / ПКМ — отмена",
+        ).to_string(),
     }
 }
 
@@ -1922,6 +2000,7 @@ impl eframe::App for App {
 
 impl App {
     fn draw_app(&mut self, ctx: &egui::Context) {
+        let lang = self.lang;
         self.handle_shortcuts(ctx);
         self.handle_dropped(ctx);
         let mut do_open = false;
@@ -1964,42 +2043,42 @@ impl App {
                     ui.label(RichText::new("ElectricCraft").size(14.5).strong().color(TEXT));
                     ui.label(RichText::new("EWB 5.12").size(9.5).color(MUTED));
                     ui.separator();
-                    if tb_button(ui, "New", false, "Create a blank schematic").clicked() {
+                    if tb_button(ui, tr(lang, "New", "Создать"), false, tr(lang, "Create a blank schematic", "Создать пустую схему")).clicked() {
                         do_new = true;
                     }
-                    if tb_button(ui, "Open", false, "Open an .ewb / .ecsch file (O)").clicked() {
+                    if tb_button(ui, tr(lang, "Open", "Открыть"), false, tr(lang, "Open an .ewb / .ecsch file (O)", "Открыть файл .ewb / .ecsch (O)")).clicked() {
                         do_open = true;
                     }
-                    if tb_button(ui, "Save", false, "Save project (Ctrl+S)").clicked() {
+                    if tb_button(ui, tr(lang, "Save", "Сохранить"), false, tr(lang, "Save project (Ctrl+S)", "Сохранить проект (Ctrl+S)")).clicked() {
                         do_save = true;
                     }
-                    if tb_button(ui, "Export .ewb", false, "Export as Electronics Workbench 5 .ewb (Ctrl+E)").clicked() {
+                    if tb_button(ui, tr(lang, "Export .ewb", "Экспорт .ewb"), false, tr(lang, "Export as Electronics Workbench 5 .ewb (Ctrl+E)", "Экспорт в Electronics Workbench 5 .ewb (Ctrl+E)")).clicked() {
                         do_export = true;
                     }
                     ui.separator();
-                    if tb_button(ui, "Fit", false, "Zoom to fit schematic (F)").clicked() {
+                    if tb_button(ui, tr(lang, "Fit", "Вписать"), false, tr(lang, "Zoom to fit schematic (F)", "Вписать схему в окно (F)")).clicked() {
                         do_fit = true;
                     }
-                    if tb_button(ui, "Center", false, "Center view on schematic").clicked() {
+                    if tb_button(ui, tr(lang, "Center", "Центр"), false, tr(lang, "Center view on schematic", "Центрировать схему")).clicked() {
                         do_center = true;
                     }
-                    if tb_button(ui, "Grid", self.show_grid, "Toggle drafting grid (G)").clicked() {
+                    if tb_button(ui, tr(lang, "Grid", "Сетка"), self.show_grid, tr(lang, "Toggle drafting grid (G)", "Показать/скрыть сетку (G)")).clicked() {
                         do_grid = true;
                     }
-                    if tb_button(ui, "Browser", self.left_open, "Show/hide schematic browser (B)").clicked() {
+                    if tb_button(ui, tr(lang, "Browser", "Браузер"), self.left_open, tr(lang, "Show/hide schematic browser (B)", "Показать/скрыть браузер схемы (B)")).clicked() {
                         do_left = true;
                     }
                     ui.separator();
-                    if tb_button(ui, "Simulate", self.sim.open, "Run DC / transient / digital simulation").clicked() {
+                    if tb_button(ui, tr(lang, "Simulate", "Симуляция"), self.sim.open, tr(lang, "Run DC / transient / digital simulation", "Запуск DC / переходного / цифрового моделирования")).clicked() {
                         self.sim.open = !self.sim.open;
                         if self.sim.open {
                             self.refresh_sim_targets();
                         }
                     }
-                    if tb_button(ui, "Help", self.help_open, "Quick guide and testing checklist (F1)").clicked() {
+                    if tb_button(ui, tr(lang, "Help", "Справка"), self.help_open, tr(lang, "Quick guide and testing checklist (F1)", "Краткая справка и чек-лист (F1)")).clicked() {
                         self.help_open = !self.help_open;
                     }
-                    if tb_button(ui, "Settings", self.settings_open, "Symbol style: EWB (non-GOST) or GOST").clicked() {
+                    if tb_button(ui, tr(lang, "Settings", "Настройки"), self.settings_open, tr(lang, "Settings: language, symbol style, grid", "Настройки: язык, стиль символов, сетка")).clicked() {
                         self.settings_open = !self.settings_open;
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -2039,37 +2118,37 @@ impl App {
                 ui.spacing_mut().button_padding = vec2(7.0, 3.0);
                 ui.horizontal(|ui| {
                     let select_active = matches!(self.tool, Tool::Select);
-                    if tb_button(ui, "Select", select_active, "Select / move components (Esc)").clicked() {
+                    if tb_button(ui, tr(lang, "Select", "Выбор"), select_active, tr(lang, "Select / move components (Esc)", "Выбор / перемещение компонентов (Esc)")).clicked() {
                         self.tool = Tool::Select;
                         self.wire_start = None;
                     }
                     let wire_active = self.tool == Tool::Wire;
-                    if tb_button(ui, "Wire", wire_active, "Draw a wire between two pins (W)").clicked() {
+                    if tb_button(ui, tr(lang, "Wire", "Провод"), wire_active, tr(lang, "Draw a wire between two pins (W)", "Провести провод между выводами (W)")).clicked() {
                         self.tool = if wire_active { Tool::Select } else { Tool::Wire };
                         self.wire_start = None;
                     }
-                    if tb_button(ui, "Rotate", false, "Rotate placement ghost or selected component (R)").clicked() {
+                    if tb_button(ui, tr(lang, "Rotate", "Поворот"), false, tr(lang, "Rotate placement ghost or selected component (R)", "Повернуть размещаемый или выбранный компонент (R)")).clicked() {
                         if let Tool::Place(_) = self.tool {
                             self.place_rotation = (self.place_rotation + 1) % 4;
                         } else if let Some(Selection::Component(id)) = self.selection {
                             self.edit_rotate(id);
                         }
                     }
-                    if tb_button(ui, "Delete", false, "Delete selected component or wire (Del)").clicked() {
+                    if tb_button(ui, tr(lang, "Delete", "Удалить"), false, tr(lang, "Delete selected component or wire (Del)", "Удалить выбранный компонент или провод (Del)")).clicked() {
                         self.edit_delete();
                     }
                     ui.separator();
-                    if tb_button(ui, "Undo", false, "Undo (Ctrl+Z)").clicked() {
+                    if tb_button(ui, tr(lang, "Undo", "Отмена"), false, tr(lang, "Undo (Ctrl+Z)", "Отменить (Ctrl+Z)")).clicked() {
                         self.edit_undo();
                     }
-                    if tb_button(ui, "Redo", false, "Redo (Ctrl+Y)").clicked() {
+                    if tb_button(ui, tr(lang, "Redo", "Повтор"), false, tr(lang, "Redo (Ctrl+Y)", "Повторить (Ctrl+Y)")).clicked() {
                         self.edit_redo();
                     }
                     ui.separator();
                     egui::ComboBox::from_id_salt("palette_group_combo")
                         .width(104.0)
                         .selected_text(
-                            RichText::new(palette_group.title())
+                            RichText::new(part_group_title(lang, palette_group))
                                 .size(12.0)
                                 .color(group_color(palette_group)),
                         )
@@ -2078,7 +2157,7 @@ impl App {
                                 ui.selectable_value(
                                     &mut palette_group,
                                     g,
-                                    RichText::new(g.title())
+                                    RichText::new(part_group_title(lang, g))
                                         .size(12.0)
                                         .color(group_color(g)),
                                 );
@@ -2266,7 +2345,7 @@ impl App {
                 .show(ctx, |ui| {
                     if let Some(doc) = &self.doc {
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("SCHEMATIC").size(10.5).color(MUTED).strong());
+                            ui.label(RichText::new(tr(lang, "SCHEMATIC", "СХЕМА")).size(10.5).color(MUTED).strong());
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 if ui
                                     .add(
@@ -2278,7 +2357,7 @@ impl App {
                                         .corner_radius(4)
                                         .min_size(vec2(22.0, 20.0)),
                                     )
-                                    .on_hover_text("Collapse browser (B)")
+                                    .on_hover_text(tr(lang, "Collapse browser (B)", "Свернуть браузер (B)"))
                                     .clicked()
                                 {
                                     collapse_left = true;
@@ -2302,7 +2381,7 @@ impl App {
                                     .color(TEXT),
                             );
                             if doc.modified {
-                                ui.label(RichText::new("modified").size(11.0).color(AMBER));
+                                ui.label(RichText::new(tr(lang, "modified", "изменено")).size(11.0).color(AMBER));
                             }
                         });
                         if !doc.description.is_empty() {
@@ -2321,18 +2400,18 @@ impl App {
                         ui.horizontal_wrapped(|ui| {
                             match doc.encryption_type {
                                 Some(n) => badge(ui, &format!("EWB enc {n}"), MUTED),
-                                None => badge(ui, ".ecsch project", ACCENT),
+                                None => badge(ui, tr(lang, ".ecsch project", "проект .ecsch"), ACCENT),
                             }
                             if doc.doc_roundtrip {
-                                badge(ui, "doc roundtrip exact", OK_GREEN);
+                                badge(ui, tr(lang, "doc roundtrip exact", "roundtrip точен"), OK_GREEN);
                             } else {
-                                badge(ui, "doc roundtrip DIFFERS", ERR_RED);
+                                badge(ui, tr(lang, "doc roundtrip DIFFERS", "roundtrip ОТЛИЧАЕТСЯ"), ERR_RED);
                             }
                             if let Some((_, _, ok)) = doc.checksum {
                                 if ok {
                                     badge(ui, "CRC-32 OK", OK_GREEN);
                                 } else {
-                                    badge(ui, "CRC mismatch", ERR_RED);
+                                    badge(ui, tr(lang, "CRC mismatch", "CRC не совпал"), ERR_RED);
                                 }
                             }
                         });
@@ -2352,7 +2431,7 @@ impl App {
                         ui.add_space(8.0);
                         ui.separator();
                         ui.add_space(4.0);
-                        ui.label(RichText::new("COMPONENTS").size(10.5).color(MUTED).strong());
+                        ui.label(RichText::new(tr(lang, "COMPONENTS", "КОМПОНЕНТЫ")).size(10.5).color(MUTED).strong());
                         ui.add_space(2.0);
                         ScrollArea::vertical()
                             .id_salt("components_scroll")
@@ -2394,9 +2473,9 @@ impl App {
                     } else {
                         ui.vertical_centered(|ui| {
                             ui.add_space(40.0);
-                            ui.label(RichText::new("No schematic loaded").color(MUTED));
+                            ui.label(RichText::new(tr(lang, "No schematic loaded", "Схема не открыта")).color(MUTED));
                             ui.add_space(8.0);
-                            if ui.button("Open .ewb…").clicked() {
+                            if ui.button(tr(lang, "Open .ewb…", "Открыть .ewb…")).clicked() {
                                 do_open = true;
                             }
                         });
@@ -2427,7 +2506,7 @@ impl App {
                                 .corner_radius(6)
                                 .min_size(vec2(22.0, 24.0)),
                             )
-                            .on_hover_text("Show schematic browser (B)")
+                            .on_hover_text(tr(lang, "Show schematic browser (B)", "Показать браузер схемы (B)"))
                             .clicked()
                         {
                             reopen_left = true;
@@ -2466,6 +2545,7 @@ impl App {
                 last_canvas,
                 canvas_rect,
                 show_grid,
+                grid_snap: grid_snap_opt,
                 status,
                 wire_color_popup,
                 component_props,
@@ -2489,6 +2569,9 @@ impl App {
                     let rect = response.rect;
                     *canvas_rect = Some(rect);
                     painter.rect_filled(rect, CornerRadius::ZERO, PAPER);
+                    let grid_snap = *grid_snap_opt;
+                    let snap_pt = |p: Point| if grid_snap { snap_point(p) } else { p };
+                    let snap_d = |dx: i32, dy: i32| if grid_snap { snap_delta(dx, dy) } else { (dx, dy) };
 
                     if doc_opt.is_none() {
                         if palette_drag.is_some()
@@ -2497,7 +2580,7 @@ impl App {
                             *palette_drag = None;
                         }
                         if let Some(sample) =
-                            draw_empty_state(ui, &painter, rect, &self.samples, &mut open_request)
+                            draw_empty_state(ui, &painter, rect, &self.samples, &mut open_request, self.lang)
                         {
                             pending_open = Some(sample);
                         }
@@ -2607,7 +2690,7 @@ impl App {
                             let w = xf.world(p);
                             let raw_dx = (w.x - d.start_cursor.x).round() as i32;
                             let raw_dy = (w.y - d.start_cursor.y).round() as i32;
-                            let (sdx, sdy) = snap_delta(raw_dx, raw_dy);
+                            let (sdx, sdy) = snap_d(raw_dx, raw_dy);
                             let total = if d.horizontal { sdy } else { sdx };
                             if total != d.applied && d.wire < sch.wires.len() {
                                 if !d.pushed {
@@ -2643,7 +2726,7 @@ impl App {
                             let w = xf.world(p);
                             let raw_dx = (w.x - d.start_cursor.x).round() as i32;
                             let raw_dy = (w.y - d.start_cursor.y).round() as i32;
-                            let (sdx, sdy) = snap_delta(raw_dx, raw_dy);
+                            let (sdx, sdy) = snap_d(raw_dx, raw_dy);
                             let ddx = sdx - d.applied.x;
                             let ddy = sdy - d.applied.y;
                             if (ddx != 0 || ddy != 0)
@@ -2733,7 +2816,7 @@ impl App {
                             Tool::Place(item) => {
                                 if let Some(p) = response.interact_pointer_pos() {
                                     let w = xf.world(p);
-                                    let pos = snap_point(Point::new(
+                                    let pos = snap_pt(Point::new(
                                         w.x.round() as i32,
                                         w.y.round() as i32,
                                     ));
@@ -2937,7 +3020,7 @@ impl App {
                     // Ghost preview for placement.
                     if let Tool::Place(item) = *tool {
                         if let Some(w) = pointer_world {
-                            let pos = snap_point(Point::new(w.x.round() as i32, w.y.round() as i32));
+                            let pos = snap_pt(Point::new(w.x.round() as i32, w.y.round() as i32));
                             let ghost = make_ghost(sch, item, pos, *place_rotation);
                             let mut tmp = Schematic::default();
                             tmp.components.push(ghost);
@@ -2950,7 +3033,7 @@ impl App {
                         if let Some(p) = ctx.input(|i| i.pointer.interact_pos()) {
                             if rect.contains(p) {
                                 let w = xf.world(p);
-                                let pos = snap_point(Point::new(
+                                let pos = snap_pt(Point::new(
                                     w.x.round() as i32,
                                     w.y.round() as i32,
                                 ));
@@ -3018,7 +3101,7 @@ impl App {
                             if let Some(p) = drop_pos {
                                 if rect.contains(p) {
                                     let w = xf.world(p);
-                                    let pos = snap_point(Point::new(
+                                    let pos = snap_pt(Point::new(
                                         w.x.round() as i32,
                                         w.y.round() as i32,
                                     ));
@@ -3162,14 +3245,14 @@ impl App {
 
         // ── error window ──
         if let Some(err) = self.error.clone() {
-            egui::Window::new("Notice")
+            egui::Window::new(tr(lang, "Notice", "Уведомление"))
                 .collapsible(false)
                 .resizable(false)
                 .anchor(Align2::CENTER_TOP, [0.0, 84.0])
                 .show(ctx, |ui| {
                     ui.label(RichText::new(err).color(ERR_RED));
                     ui.add_space(4.0);
-                    if ui.button("Dismiss").clicked() {
+                    if ui.button(tr(lang, "Dismiss", "Закрыть")).clicked() {
                         self.error = None;
                     }
                 });
@@ -3189,27 +3272,32 @@ impl App {
         // Action/hover messages set during the canvas pass survive here only if
         // they are not the generic summary (we keep them simple: tool hints win
         // when a non-Select tool is active).
+        let lang = self.lang;
         if self.tool != Tool::Select {
-            self.status = tool_hint(self.tool);
+            self.status = tool_hint(lang, self.tool);
         } else if self.status.starts_with("Placing ")
             || self.status.starts_with("Wire:")
+            || self.status.starts_with("Размещение ")
+            || self.status.starts_with("Провод:")
             || self.status == "Drop an .ewb / .ecsch file here or press Open"
+            || self.status == "Перетащите файл .ewb / .ecsch сюда или нажмите Открыть"
         {
-            self.status = tool_hint(Tool::Select);
+            self.status = tool_hint(lang, Tool::Select);
         }
     }
 
     fn show_picker(&mut self, ctx: &egui::Context) -> Option<PathBuf> {
+        let lang = self.lang;
         let mut chosen: Option<PathBuf> = None;
         let mut close = false;
-        egui::Window::new("Open schematic")
+        egui::Window::new(tr(lang, "Open schematic", "Открыть схему"))
             .collapsible(false)
             .resizable(true)
             .default_size([680.0, 480.0])
             .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    if ui.button("Up").clicked() {
+                    if ui.button(tr(lang, "Up", "Вверх")).clicked() {
                         if let Some(parent) = self.picker.cwd.parent() {
                             let p = parent.to_path_buf();
                             self.picker.set_dir(p);
@@ -3220,7 +3308,7 @@ impl App {
                             .desired_width(470.0)
                             .font(TextStyle::Monospace),
                     );
-                    let go = ui.button("Go").clicked()
+                    let go = ui.button(tr(lang, "Go", "Перейти")).clicked()
                         || (resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
                     if go {
                         let p = PathBuf::from(self.picker.path_edit.trim());
@@ -3229,7 +3317,11 @@ impl App {
                         } else if p.is_file() {
                             chosen = Some(p);
                         } else {
-                            self.picker.error = Some(format!("No such path: {}", p.display()));
+                            self.picker.error = Some(format!(
+                                "{}: {}",
+                                tr(lang, "No such path", "Путь не найден"),
+                                p.display()
+                            ));
                         }
                     }
                 });
@@ -3246,7 +3338,7 @@ impl App {
                     .max_height(340.0)
                     .show(ui, |ui| {
                         if self.picker.entries.is_empty() {
-                            ui.label(RichText::new("No folders or .ewb/.ecsch files here").color(MUTED));
+                            ui.label(RichText::new(tr(lang, "No folders or .ewb/.ecsch files here", "Нет папок или файлов .ewb/.ecsch")).color(MUTED));
                         }
                         for (i, e) in self.picker.entries.iter().enumerate() {
                             let (tag, color) = if e.is_dir {
@@ -3301,11 +3393,11 @@ impl App {
                 }
                 ui.separator();
                 ui.horizontal(|ui| {
-                    if ui.button("Cancel").clicked() {
+                    if ui.button(tr(lang, "Cancel", "Отмена")).clicked() {
                         close = true;
                     }
                     ui.label(
-                        RichText::new("Tip: you can also drag & drop an .ewb / .ecsch file onto the window.")
+                        RichText::new(tr(lang, "Tip: you can also drag & drop an .ewb / .ecsch file onto the window.", "Совет: файл .ewb / .ecsch можно также перетащить в окно."))
                             .size(11.5)
                             .color(MUTED),
                     );
@@ -3470,6 +3562,7 @@ impl App {
         if !self.sim.open {
             return;
         }
+        let lang = self.lang;
         let App { sim, doc, .. } = self;
         let sch_opt = doc.as_ref().map(|d| &d.schematic);
         let mut open = sim.open;
@@ -3489,7 +3582,7 @@ impl App {
                 show_traces,
                 ..
             } = &mut *sim;
-            egui::Window::new("Simulation")
+            egui::Window::new(tr(lang, "Simulation", "Симуляция"))
                 .open(&mut open)
                 .collapsible(false)
                 .resizable(true)
@@ -3497,17 +3590,15 @@ impl App {
                 .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
                 .show(ctx, |ui| {
                     ui.horizontal(|ui| {
-                        ui.selectable_value(mode, SimMode::Dc, "DC operating point");
-                        ui.selectable_value(mode, SimMode::Tran, "Transient");
-                        ui.selectable_value(mode, SimMode::Digital, "Digital logic");
+                        ui.selectable_value(mode, SimMode::Dc, tr(lang, "DC operating point", "Рабочая точка DC"));
+                        ui.selectable_value(mode, SimMode::Tran, tr(lang, "Transient", "Переходный процесс"));
+                        ui.selectable_value(mode, SimMode::Digital, tr(lang, "Digital logic", "Цифровая логика"));
                     });
                     ui.add_space(4.0);
                     match *mode {
                         SimMode::Dc => {
                             ui.label(
-                                RichText::new(
-                                    "Capacitors are open, inductors are shorts, sinusoidal sources are zero at DC.",
-                                )
+                                RichText::new(tr(lang, "Capacitors are open, inductors are shorts, sinusoidal sources are zero at DC.", "На постоянном токе конденсаторы разомкнуты, катушки — короткое замыкание, синусоидальные источники равны нулю."))
                                 .size(11.5)
                                 .color(MUTED),
                             );
@@ -3530,14 +3621,12 @@ impl App {
                                         .max_decimals(9),
                                 );
                                 ui.add_space(8.0);
-                                ui.checkbox(uic, "Zero initial conditions (UIC)");
+                                ui.checkbox(uic, tr(lang, "Zero initial conditions (UIC)", "Нулевые начальные условия (UIC)"));
                             });
                         }
                         SimMode::Digital => {
                             ui.label(
-                                RichText::new(
-                                    "Combinational logic: NOT, BUF, AND/NAND, OR/NOR, XOR/XNOR gates, probes and Logic Analyzer.",
-                                )
+                                RichText::new(tr(lang, "Combinational logic: NOT, BUF, AND/NAND, OR/NOR, XOR/XNOR gates, probes and Logic Analyzer.", "Комбинационная логика: NOT, BUF, AND/NAND, OR/NOR, XOR/XNOR, пробники и Logic Analyzer."))
                                 .size(11.5)
                                 .color(MUTED),
                             );
@@ -3546,7 +3635,7 @@ impl App {
                     if !switches.is_empty() {
                         ui.add_space(4.0);
                         ui.horizontal_wrapped(|ui| {
-                            ui.label(RichText::new("Switches:").size(11.5).color(MUTED));
+                            ui.label(RichText::new(tr(lang, "Switches:", "Ключи:")).size(11.5).color(MUTED));
                             for sw in switches.iter() {
                                 let label = if sw.ref_id.is_empty() {
                                     format!("#{}", sw.comp_id)
@@ -3555,7 +3644,7 @@ impl App {
                                 };
                                 let mut is_closed = closed_switches.contains(&sw.comp_id);
                                 if ui
-                                    .checkbox(&mut is_closed, format!("{label} closed"))
+                                    .checkbox(&mut is_closed, format!("{label} {}", tr(lang, "closed", "замкнут")))
                                     .changed()
                                 {
                                     if is_closed {
@@ -3570,7 +3659,7 @@ impl App {
                     if *mode == SimMode::Digital && !input_pins.is_empty() {
                         ui.add_space(4.0);
                         ui.horizontal_wrapped(|ui| {
-                            ui.label(RichText::new("Word Generator inputs:").size(11.5).color(MUTED));
+                            ui.label(RichText::new(tr(lang, "Word Generator inputs:", "Входы Word Generator:")).size(11.5).color(MUTED));
                             for pin in input_pins.iter() {
                                 let val = digital_inputs
                                     .entry((pin.element, pin.pin))
@@ -3584,7 +3673,7 @@ impl App {
                         if ui
                             .add(
                                 egui::Button::new(
-                                    RichText::new("  Run simulation  ")
+                                    RichText::new(format!("  {}  ", tr(lang, "Run simulation", "Запустить расчёт")))
                                         .color(Color32::from_rgb(8, 22, 36)),
                                 )
                                 .fill(ACCENT)
@@ -3595,7 +3684,7 @@ impl App {
                         {
                             run_clicked = true;
                         }
-                        if result.is_some() && ui.button("Clear").clicked() {
+                        if result.is_some() && ui.button(tr(lang, "Clear", "Очистить")).clicked() {
                             *result = None;
                             show_traces.clear();
                         }
@@ -3604,12 +3693,12 @@ impl App {
                     match result {
                         None => {
                             ui.label(
-                                RichText::new("Configure options and press Run simulation.")
+                                RichText::new(tr(lang, "Configure options and press Run simulation.", "Задайте параметры и нажмите «Запустить расчёт»."))
                                     .color(MUTED),
                             );
                         }
                         Some(SimOutput::Error(e)) => {
-                            ui.label(RichText::new(format!("Simulation failed: {e}")).color(ERR_RED));
+                            ui.label(RichText::new(format!("{}: {e}", tr(lang, "Simulation failed", "Ошибка расчёта"))).color(ERR_RED));
                         }
                         Some(SimOutput::Dc(dc)) => {
                             if !dc.warnings.is_empty() {
@@ -3618,9 +3707,10 @@ impl App {
                             ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                                 ui.label(
                                     RichText::new(format!(
-                                        "Node voltages ({} Newton iteration{})",
+                                        "{} ({} {})",
+                                        tr(lang, "Node voltages", "Напряжения в узлах"),
                                         dc.iterations,
-                                        if dc.iterations == 1 { "" } else { "s" }
+                                        if lang == Lang::Ru { "итер." } else if dc.iterations == 1 { "Newton iteration" } else { "Newton iterations" }
                                     ))
                                     .strong()
                                     .color(TEXT),
@@ -3630,8 +3720,8 @@ impl App {
                                     .striped(true)
                                     .spacing([24.0, 4.0])
                                     .show(ui, |ui| {
-                                        ui.label(RichText::new("Node").color(MUTED));
-                                        ui.label(RichText::new("Voltage").color(MUTED));
+                                        ui.label(RichText::new(tr(lang, "Node", "Узел")).color(MUTED));
+                                        ui.label(RichText::new(tr(lang, "Voltage", "Напряжение")).color(MUTED));
                                         ui.end_row();
                                         for (n, v) in dc.node_voltages.iter().enumerate() {
                                             let name = node_names
@@ -3655,7 +3745,7 @@ impl App {
                                     });
                                 if !dc.meters.is_empty() {
                                     ui.add_space(8.0);
-                                    ui.label(RichText::new("Meters").strong().color(TEXT));
+                                    ui.label(RichText::new(tr(lang, "Meters", "Приборы")).strong().color(TEXT));
                                     egui::Grid::new("dc_meters")
                                         .num_columns(2)
                                         .striped(true)
@@ -3694,9 +3784,11 @@ impl App {
                             ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                                 ui.label(
                                     RichText::new(format!(
-                                        "Digital state · {} iteration(s) · {}",
+                                        "{} · {} {} · {}",
+                                        tr(lang, "Digital state", "Цифровое состояние"),
                                         d.iterations,
-                                        if d.settled { "settled" } else { "not settled" }
+                                        tr(lang, "iteration(s)", "итераций"),
+                                        if d.settled { tr(lang, "settled", "сошлось") } else { tr(lang, "not settled", "не сошлось") }
                                     ))
                                     .color(if d.settled { OK_GREEN } else { AMBER })
                                     .strong(),
@@ -3704,7 +3796,7 @@ impl App {
                                 ui.add_space(4.0);
                                 if d.inputs.is_empty() && d.probes.is_empty() {
                                     ui.label(
-                                        RichText::new("No digital inputs/probes found.")
+                                        RichText::new(tr(lang, "No digital inputs/probes found.", "Цифровые входы/пробники не найдены."))
                                             .color(MUTED),
                                     );
                                 }
@@ -3713,8 +3805,8 @@ impl App {
                                     .striped(true)
                                     .spacing([24.0, 4.0])
                                     .show(ui, |ui| {
-                                        ui.label(RichText::new("Signal").color(MUTED));
-                                        ui.label(RichText::new("Value").color(MUTED));
+                                        ui.label(RichText::new(tr(lang, "Signal", "Сигнал")).color(MUTED));
+                                        ui.label(RichText::new(tr(lang, "Value", "Значение")).color(MUTED));
                                         ui.end_row();
                                         for s in d.inputs.iter().chain(d.probes.iter()) {
                                             ui.label(
@@ -3724,9 +3816,9 @@ impl App {
                                                     .color(TEXT),
                                             );
                                             let (txt, col) = if s.value {
-                                                ("1  HIGH", OK_GREEN)
+                                                (tr(lang, "1  HIGH", "1  ВЫСОКИЙ"), OK_GREEN)
                                             } else {
-                                                ("0  low", MUTED)
+                                                (tr(lang, "0  low", "0  низкий"), MUTED)
                                             };
                                             ui.label(
                                                 RichText::new(txt)
@@ -5585,6 +5677,7 @@ impl App {
     }
 
     fn show_component_props(&mut self, ctx: &egui::Context) {
+        let lang = self.lang;
         let Some(mut props) = self.component_props.take() else { return };
         let comp = match self.doc.as_ref().and_then(|d| d.schematic.element(props.comp_id).cloned()) {
             Some(c) => c,
@@ -5592,7 +5685,7 @@ impl App {
         };
         let mut keep_open = true;
         let mut apply = false;
-        egui::Window::new("Component properties")
+        egui::Window::new(tr(lang, "Component properties", "Свойства компонента"))
             .collapsible(false)
             .resizable(false)
             .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
@@ -5611,18 +5704,18 @@ impl App {
                     .num_columns(2)
                     .spacing([12.0, 6.0])
                     .show(ui, |ui| {
-                        ui.label(RichText::new("Reference:").color(MUTED));
+                        ui.label(RichText::new(tr(lang, "Reference:", "Обозначение:")).color(MUTED));
                         ui.add(
                             egui::TextEdit::singleline(&mut props.ref_id).desired_width(150.0),
                         );
                         ui.end_row();
-                        ui.label(RichText::new("Label:").color(MUTED));
+                        ui.label(RichText::new(tr(lang, "Label:", "Подпись:")).color(MUTED));
                         ui.add(
                             egui::TextEdit::singleline(&mut props.label).desired_width(150.0),
                         );
                         ui.end_row();
                         if !matches!(comp.kind, ElementKind::Instrument(_)) {
-                            ui.label(RichText::new("Model:").color(MUTED));
+                            ui.label(RichText::new(tr(lang, "Model:", "Модель:")).color(MUTED));
                             ui.add(
                                 egui::TextEdit::singleline(&mut props.model_name)
                                     .desired_width(150.0),
@@ -5714,7 +5807,7 @@ impl App {
                 }
                 if !shown {
                     ui.label(
-                        RichText::new("No editable electrical value for this component.")
+                        RichText::new(tr(lang, "No editable electrical value for this component.", "У этого компонента нет редактируемого электрического номинала."))
                             .size(11.5)
                             .color(MUTED),
                     );
@@ -5724,7 +5817,7 @@ impl App {
                     if ui
                         .add(
                             egui::Button::new(
-                                RichText::new("  Apply  ").color(Color32::from_rgb(8, 22, 36)),
+                                RichText::new(format!("  {}  ", tr(lang, "Apply", "Применить"))).color(Color32::from_rgb(8, 22, 36)),
                             )
                             .fill(ACCENT)
                             .stroke(Stroke::NONE)
@@ -5734,7 +5827,7 @@ impl App {
                     {
                         apply = true;
                     }
-                    if ui.button("Cancel").clicked() {
+                    if ui.button(tr(lang, "Cancel", "Отмена")).clicked() {
                         keep_open = false;
                     }
                 });
@@ -5777,69 +5870,234 @@ impl App {
             return;
         }
         let mut open = self.settings_open;
-        egui::Window::new("Settings")
+        let lang = self.lang;
+        let mut changed = false;
+        let mut close_clicked = false;
+        egui::Window::new(tr(lang, "Settings", "Настройки"))
             .id(egui::Id::new("ec_settings"))
             .open(&mut open)
             .collapsible(false)
-            .resizable(false)
-            .default_size([430.0, 280.0])
+            .resizable(true)
+            .default_size([540.0, 470.0])
+            .min_size([460.0, 400.0])
             .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
-                ui.label(RichText::new("Schematic symbol style").size(13.0).strong().color(TEXT));
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    let ewb_selected = !self.gost_style;
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                RichText::new("EWB / non-GOST").size(12.5).color(if ewb_selected { ACCENT } else { TEXT }),
+                ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                    // ── General ──
+                    ui.label(
+                        RichText::new(tr(lang, "GENERAL", "ОБЩИЕ"))
+                            .size(10.0)
+                            .strong()
+                            .color(MUTED),
+                    );
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.add_sized(
+                            [170.0, 24.0],
+                            egui::Label::new(
+                                RichText::new(tr(lang, "Interface language", "Язык интерфейса"))
+                                    .size(12.5)
+                                    .color(TEXT),
+                            ),
+                        );
+                        for l in [Lang::En, Lang::Ru] {
+                            let selected = self.lang == l;
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new(l.label()).size(12.0).color(if selected { ACCENT } else { TEXT }),
+                                    )
+                                    .fill(if selected { ACCENT_DIM } else { PANEL_HI })
+                                    .stroke(Stroke::new(1.0_f32, if selected { ACCENT } else { BORDER }))
+                                    .corner_radius(6)
+                                    .min_size(vec2(86.0, 24.0)),
+                                )
+                                .clicked()
+                                && !selected
+                            {
+                                self.lang = l;
+                                changed = true;
+                            }
+                        }
+                    });
+                    ui.add_space(4.0);
+                    let hint = tr(
+                        lang,
+                        "Interface language is applied immediately and saved to the configuration file.",
+                        "Язык интерфейса применяется сразу и сохраняется в файл настроек.",
+                    );
+                    ui.label(RichText::new(hint).size(10.5).color(MUTED));
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        ui.add_sized(
+                            [170.0, 22.0],
+                            egui::Label::new(RichText::new(tr(lang, "Show drafting grid", "Показывать сетку листа")).size(12.0).color(TEXT)),
+                        );
+                        if ui.checkbox(&mut self.show_grid, "").changed() {
+                            changed = true;
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.add_sized(
+                            [170.0, 22.0],
+                            egui::Label::new(RichText::new(tr(lang, "Snap to 10-unit grid", "Привязка к сетке 10")).size(12.0).color(TEXT)),
+                        );
+                        if ui.checkbox(&mut self.grid_snap, "").changed() {
+                            changed = true;
+                        }
+                    });
+                    ui.add_space(10.0);
+                    ui.separator();
+                    ui.add_space(8.0);
+
+                    // ── Symbols ──
+                    ui.label(
+                        RichText::new(tr(lang, "SCHEMATIC SYMBOLS", "СИМВОЛЫ СХЕМЫ"))
+                            .size(10.0)
+                            .strong()
+                            .color(MUTED),
+                    );
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        let ewb_selected = !self.gost_style;
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new(tr(lang, "EWB / non-GOST", "EWB / non-GOST"))
+                                        .size(12.5)
+                                        .color(if ewb_selected { ACCENT } else { TEXT }),
+                                )
+                                .fill(if ewb_selected { ACCENT_DIM } else { PANEL_HI })
+                                .stroke(Stroke::new(1.0_f32, if ewb_selected { ACCENT } else { BORDER }))
+                                .corner_radius(7)
+                                .min_size(vec2(150.0, 28.0)),
                             )
-                            .fill(if ewb_selected { ACCENT_DIM } else { PANEL_HI })
-                            .stroke(Stroke::new(1.0_f32, if ewb_selected { ACCENT } else { BORDER }))
-                            .corner_radius(7),
-                        )
-                        .clicked()
-                    {
-                        self.gost_style = false;
-                    }
-                    let gost_selected = self.gost_style;
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                RichText::new("GOST (ГОСТ)").size(12.5).color(if gost_selected { ACCENT } else { TEXT }),
+                            .clicked()
+                            && !ewb_selected
+                        {
+                            self.gost_style = false;
+                            changed = true;
+                        }
+                        let gost_selected = self.gost_style;
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new("GOST (ГОСТ)")
+                                        .size(12.5)
+                                        .color(if gost_selected { ACCENT } else { TEXT }),
+                                )
+                                .fill(if gost_selected { ACCENT_DIM } else { PANEL_HI })
+                                .stroke(Stroke::new(1.0_f32, if gost_selected { ACCENT } else { BORDER }))
+                                .corner_radius(7)
+                                .min_size(vec2(150.0, 28.0)),
                             )
-                            .fill(if gost_selected { ACCENT_DIM } else { PANEL_HI })
-                            .stroke(Stroke::new(1.0_f32, if gost_selected { ACCENT } else { BORDER }))
-                            .corner_radius(7),
-                        )
-                        .clicked()
-                    {
-                        self.gost_style = true;
-                    }
-                });
-                ui.add_space(8.0);
-                ui.label(
-                    RichText::new(
-                        "EWB / non-GOST — классические символы Electronics Workbench: вентили D-образные/каплевидные, размер зависит от числа входов, резисторы зигзагом, приборы EWB.",
-                    )
-                    .size(11.0)
-                    .color(MUTED),
-                );
-                ui.add_space(4.0);
-                ui.label(
-                    RichText::new(
-                        "GOST (ГОСТ) — единообразные элементы одинакового размера: логические элементы прямоугольниками с обозначениями & / 1 / =1, резисторы прямоугольником, конденсаторы, катушки, источники и ключи в ГОСТ-начертании.",
-                    )
-                    .size(11.0)
-                    .color(MUTED),
-                );
-                ui.add_space(8.0);
-                ui.label(
-                    RichText::new("Стиль применяется ко всем открытым и новым схемам; переключается мгновенно.")
+                            .clicked()
+                            && !gost_selected
+                        {
+                            self.gost_style = true;
+                            changed = true;
+                        }
+                    });
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(tr(
+                            lang,
+                            "EWB / non-GOST — Electronics Workbench 5.12 symbols: D-shaped gates, zigzag resistors, silver instrument icons, EWB flip-flops and adders.",
+                            "EWB / non-GOST — классические символы Electronics Workbench 5.12: D-образные вентили, зигзаг-резисторы, приборные иконки, EWB-триггеры и сумматоры.",
+                        ))
+                        .size(11.0)
+                        .color(MUTED),
+                    );
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(tr(
+                            lang,
+                            "GOST (ГОСТ) — unified-size symbols: rectangular logic gates (&, 1, >=1, =1), rectangular resistors, coils, switches and sources in GOST style.",
+                            "GOST (ГОСТ) — элементы единого размера: прямоугольные вентили (&, 1, >=1, =1), резисторы прямоугольником, катушки, ключи и источники в ГОСТ-начертании.",
+                        ))
+                        .size(11.0)
+                        .color(MUTED),
+                    );
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(tr(
+                            lang,
+                            "The style is applied instantly to all open schematics and saved for new sessions.",
+                            "Стиль применяется мгновенно ко всем открытым схемам и сохраняется для новых запусков.",
+                        ))
                         .size(10.5)
                         .color(MUTED),
-                );
+                    );
+                    ui.add_space(10.0);
+                    ui.separator();
+                    ui.add_space(6.0);
+                    if let Some(path) = settings::config_path() {
+                        ui.label(
+                            RichText::new(format!(
+                                "{}: {}",
+                                tr(lang, "Configuration file", "Файл настроек"),
+                                path.display()
+                            ))
+                            .size(10.0)
+                            .color(MUTED),
+                        );
+                    }
+                    if let Some(err) = &self.settings_error {
+                        ui.label(
+                            RichText::new(format!(
+                                "{}: {err}",
+                                tr(lang, "Could not save settings", "Не удалось сохранить настройки")
+                            ))
+                            .size(10.5)
+                            .color(ERR_RED),
+                        );
+                    }
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new(tr(lang, "Restore defaults", "Сбросить настройки"))
+                                        .size(11.5)
+                                        .color(TEXT),
+                                )
+                                .fill(PANEL_HI)
+                                .stroke(Stroke::new(1.0_f32, BORDER))
+                                .corner_radius(6),
+                            )
+                            .clicked()
+                        {
+                            let d = AppSettings::default();
+                            self.apply_settings(&d);
+                            changed = true;
+                        }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new(tr(lang, "Close", "Закрыть"))
+                                            .size(11.5)
+                                            .color(TEXT),
+                                    )
+                                    .fill(PANEL_HI)
+                                    .stroke(Stroke::new(1.0_f32, BORDER))
+                                    .corner_radius(6),
+                                )
+                                .clicked()
+                            {
+                                close_clicked = true;
+                            }
+                        });
+                    });
+                });
             });
+        if close_clicked {
+            open = false;
+        }
+        if changed {
+            self.save_settings();
+            ctx.request_repaint();
+        }
         self.settings_open = open;
     }
 
@@ -5847,8 +6105,9 @@ impl App {
         if !self.help_open {
             return;
         }
+        let lang = self.lang;
         let mut open = self.help_open;
-        egui::Window::new("ElectricCraft — краткая справка")
+        egui::Window::new(tr(lang, "ElectricCraft — quick guide", "ElectricCraft — краткая справка"))
             .open(&mut open)
             .collapsible(false)
             .resizable(true)
@@ -5856,59 +6115,107 @@ impl App {
             .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
                 ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                    ui.label(RichText::new("Редактор").size(15.0).strong().color(TEXT));
-                    for line in [
-                        "• Палитра сверху: выбери группу, затем компонент -> клик по листу ставит его (R — поворот призрака, Esc/ПКМ — выход).",
-                        "• Select: клик — выбор; перетаскивание компонента — перемещение по сетке 10; перетаскивание сегмента провода — развести/обойти провода (шаг 10); стрелки — сдвиг на 10, R — поворот 90°, Del — удалить.",
-                        "• Wire (W): клик по выводу первого компонента, затем по выводу второго.",
-                        "• Двойной клик по компоненту в Select — свойства (Reference, номинал, единицы, Model).",
-                        "• Компактная верхняя панель: файл/вид/приборы в первой строке, инструменты и палитра во второй; группа палитры выбирается выпадающим списком. Наведи на элемент палитры — всплывает подсказка с его изображением; элемент можно перетащить мышью прямо на лист или кликнуть и поставить кликом. Левая панель Browser сворачивается кнопкой ◀ и разворачивается узкой полосой ▶ (или клавишей B).",
-                        "• Двойной клик по Word Generator или Logic Analyzer открывает современные тёмные приборные окна (перетаскиваются за заголовок, изменяются по размеру за правый нижний угол, любой край или угол). Word Generator: паттерн из .ewb загружается в список слов, двойной клик по строке списка открывает встроенное редактирование слова (ввод 10 → 0010, ABC → 0ABC, Enter/потеря фокуса подтверждают); поля Edit/Initial/Final/Frequency редактируются, LED-биты и биты в Binary/ASCII меняют слово по адресу Edit, Pattern... показывает слова диапазона и пресеты (Clear/Up/Down/Shift); Step/Burst/Cycle/Breakpoint реально прогоняют последовательность.",
-                        "• Logic Analyzer: масштаб Clocks per division редактируется (поле и стрелки) и сжимает/растягивает диаграммы; при сжатии окна показываются только подключённые каналы компактными строками (остальные скрываются, при переполнении — вертикальная прокрутка); курсоры T1/T2 перетаскиваются мышью и показывают время и слово канала; Clock Set задаёт период/канал, External/Qualifier реально управляют захватом; Trigger Set задаёт шаблон и фронт, Run/Reset/Stop работают; переключатель Scrollbar скрывает/показывает синюю горизонтальную полосу прокрутки.",
-                        "• Палитра Digital: Not, AND, NAND, OR, NOR, XOR, XNOR, ProbeR, ProbeB, Volt — по одному динамическому элементу на тип. Наведи Wire на корпус вентиля — появится призрак нового входа; клик добавляет вход (AND → AND3 → AND4…), перенумеровывает выводы и переносит провода. Вентили из импортированных .ewb поворачиваются вместе с выводами.",
-                        "• Settings: стиль символов EWB / non-GOST (классические D-образные вентили, зигзаг-резисторы, приборные иконки) или GOST (ГОСТ: все элементы единого размера — прямоугольные вентили с &/1/=1, резисторы прямоугольником, катушки, ключи и т. д.); переключается мгновенно для всех схем.",
-                        "• Выделенный компонент подсвечивается красным контуром (без заливки), как в EWB; на листе скрыты служебные NODE-маркеры. Провода рисуются поверх корпусов и входят прямо в кружки-выводы приборов.",
-                        "• Индикаторы ProbeR/ProbeB загораются только когда на входе логическая 1 (в выключенном состоянии — светлый кружок).",
-                        "• Двойной клик по проводу — палитра цветов: 10 базовых + Custom (любой цвет); перетаскивание сегмента провода — изменение трассы.",
-                        "• Ctrl+Z / Ctrl+Y — undo/redo; Ctrl+S — сохранить (.ecsch); Ctrl+E / Export .ewb — экспорт в формат EWB 5.12.",
-                        "• Open (O) — диалог файлов; можно перетаскивать .ewb/.ecsch прямо в окно.",
-                    ] { ui.label(RichText::new(line).size(12.5).color(MUTED)); }
+                    ui.label(RichText::new(tr(lang, "Editor", "Редактор")).size(15.0).strong().color(TEXT));
+                    let editor_lines: &[&str] = if lang == Lang::Ru {
+                        &[
+                            "• Палитра сверху: выбери группу, затем компонент → клик по листу ставит его (R — поворот призрака, Esc/ПКМ — выход).",
+                            "• Select: клик — выбор; перетаскивание компонента — перемещение по сетке 10; перетаскивание сегмента провода — развести/обойти провода (шаг 10); стрелки — сдвиг на 10, R — поворот 90°, Del — удалить.",
+                            "• Wire (W): клик по выводу первого компонента, затем по выводу второго.",
+                            "• Двойной клик по компоненту в Select — свойства (Reference, номинал, единицы, Model).",
+                            "• Компактная верхняя панель: файл/вид/приборы в первой строке, инструменты и палитра во второй; группа палитры выбирается выпадающим списком. Наведи на элемент палитры — всплывает подсказка с его изображением; элемент можно перетащить мышью прямо на лист или кликнуть и поставить кликом. Левая панель Browser сворачивается кнопкой ◀ и разворачивается узкой полосой ▶ (или клавишей B).",
+                            "• Двойной клик по Word Generator или Logic Analyzer открывает современные тёмные приборные окна (перетаскиваются за заголовок, изменяются по размеру за правый нижний угол, любой край или угол). Word Generator: паттерн из .ewb загружается в список слов, двойной клик по строке открывает встроенное редактирование слова (ввод 10 → 0010, ABC → 0ABC); поля Edit/Initial/Final/Frequency редактируются, LED-биты и биты в Binary/ASCII меняют слово по адресу Edit, Pattern... показывает буфер слов и пресеты (Clear/Up/Down/Shift); Step/Burst/Cycle/Breakpoint реально прогоняют последовательность.",
+                            "• Logic Analyzer: масштаб Clocks per division редактируется и сжимает/растягивает диаграммы; показываются только подключённые каналы, при переполнении — вертикальная прокрутка; курсоры T1/T2 перетаскиваются и показывают время и слово канала; Clock Set задаёт период/канал, External/Qualifier управляют захватом; Trigger Set задаёт шаблон и фронт, Run/Reset/Stop работают; переключатель Scrollbar скрывает/показывает синюю горизонтальную полосу прокрутки.",
+                            "• Палитра Digital: Not, AND, NAND, OR, NOR, XOR, XNOR, ProbeR, ProbeB, Volt — по одному динамическому элементу на тип. Наведи Wire на корпус вентиля — появится призрак нового входа; клик добавляет вход (AND → AND3 → AND4…), перенумеровывает выводы и переносит провода.",
+                            "• Settings: язык интерфейса (English / Русский), стиль символов EWB / non-GOST или GOST (ГОСТ: все элементы единого размера — прямоугольные вентили с &/1/=1, резисторы прямоугольником, катушки, ключи), сетка и привязка к сетке; сохраняется в файл настроек.",
+                            "• Выделенный компонент подсвечивается красным контуром без заливки, как в EWB; служебные NODE-маркеры скрыты. Провода рисуются поверх корпусов и входят прямо в кружки-выводы приборов.",
+                            "• Индикаторы ProbeR/ProbeB загораются только когда на входе логическая 1.",
+                            "• Двойной клик по проводу — палитра цветов: 10 базовых + Custom (любой цвет); перетаскивание сегмента провода — изменение трассы.",
+                            "• Ctrl+Z / Ctrl+Y — undo/redo; Ctrl+S — сохранить; Ctrl+E / Export .ewb — экспорт в формат EWB 5.12; Open (O) — диалог файлов.",
+                        ]
+                    } else {
+                        &[
+                            "• Palette at the top: pick a group, then a component → click the sheet to place it (R rotates the ghost, Esc/right-click cancels).",
+                            "• Select: click to pick; drag a component to move it on the 10-unit grid; drag a wire segment to reroute it (10-unit step); arrows nudge by 10, R rotates 90°, Del deletes.",
+                            "• Wire (W): click the first component pin, then the second component pin.",
+                            "• Double-click a component in Select mode for properties (Reference, value, units, Model).",
+                            "• Compact two-row toolbar: file/view/instruments in the first row, tools and palette in the second; choose the palette group from the dropdown. Hover a palette item for a rendered symbol preview; drag it onto the sheet or click to place. The left Browser panel collapses with ◀ and reopens with the narrow ▶ strip (or B).",
+                            "• Double-click Word Generator or Logic Analyzer to open modern dark instrument windows (drag by the title bar, resize from any edge/corner or the painted bottom-right grip). Word Generator: the .ewb pattern loads into the word buffer, double-click a row to edit inline (10 → 0010, ABC → 0ABC); Edit/Initial/Final/Frequency fields are editable, LED and Binary/ASCII bits change the word at Edit, Pattern... shows the 16-bit buffer and presets (Clear/Up/Down/Shift); Step/Burst/Cycle/Breakpoint actually run the sequence.",
+                            "• Logic Analyzer: Clocks per division is editable and rescales the traces; only wired channels are shown, with vertical scrolling on overflow; T1/T2 cursors are draggable and show time/channel word; Clock Set configures period/channel, External/Qualifier control capture; Trigger Set configures pattern/edge, Run/Reset/Stop work; the Scrollbar toggle shows/hides the blue horizontal scroll strip.",
+                            "• Digital palette: Not, AND, NAND, OR, NOR, XOR, XNOR, ProbeR, ProbeB, Volt — one dynamic element per type. Hover Wire over a gate body to see a new-input ghost; click to add an input (AND → AND3 → AND4…), renumbering pins and preserving wires.",
+                            "• Settings: interface language (English / Русский), symbol style EWB / non-GOST or GOST (unified-size rectangular gates with &/1/=1, rectangular resistors, coils, switches), grid and grid snapping; saved to the settings file.",
+                            "• A selected component is highlighted with a red outline, no fill, like EWB; internal NODE markers are hidden. Wires are drawn above bodies and enter instrument terminal circles directly.",
+                            "• ProbeR/ProbeB indicators light only when their input is logic 1.",
+                            "• Double-click a wire for the color palette: 10 basic colors + Custom (any RGB); drag a wire segment to reroute it.",
+                            "• Ctrl+Z / Ctrl+Y — undo/redo; Ctrl+S — save; Ctrl+E / Export .ewb — export to EWB 5.12; Open (O) — file dialog.",
+                        ]
+                    };
+                    for line in editor_lines { ui.label(RichText::new(*line).size(12.5).color(MUTED)); }
                     ui.add_space(8.0);
-                    ui.label(RichText::new("Симулятор").size(15.0).strong().color(TEXT));
-                    for line in [
-                        "• Кнопка Simulate: режимы DC operating point, Transient, Digital logic.",
-                        "• Transient: задай dt и tstop, при необходимости UIC (нулевые начальные условия); трассы включаются галочками над графиком.",
-                        "• Переключатели Switches замыкаются галочками; входы Word Generator в цифровом режиме задаются паттерном Word Generator (или галочками в панели Simulate, если прибор не открыт).",
-                        "• Поддерживаются: R, L, C, батареи/DC и синусоидальные источники, диоды/LED/стабилитроны, NPN/PNP, идеальные ОУ, лампы, предохранители, вольтметр/амперметр; цифровые NOT/NAND/AND/OR/NOR/XOR/XNOR, ProbeR/ProbeB/Volt, Logic Analyzer.",
-                        "• Пока не моделируются: макроблоки ANALOG:* (555, макромодели ОУ), MOSFET/JFET, управляемые источники, последовательностные DIGITAL-ячейки (триггеры JK/DN, счётчики) — они дают предупреждение; комбинационные сумматоры HA/FA моделируются.",
-                    ] { ui.label(RichText::new(line).size(12.5).color(MUTED)); }
+                    ui.label(RichText::new(tr(lang, "Simulator", "Симулятор")).size(15.0).strong().color(TEXT));
+                    let sim_lines: &[&str] = if lang == Lang::Ru {
+                        &[
+                            "• Кнопка Simulate: режимы DC operating point, Transient, Digital logic.",
+                            "• Transient: задай dt и tstop, при необходимости UIC (нулевые начальные условия); трассы включаются галочками над графиком.",
+                            "• Переключатели Switches замыкаются галочками; входы Word Generator в цифровом режиме задаются паттерном Word Generator (или галочками в панели Simulate, если прибор не открыт).",
+                            "• Поддерживаются: R, L, C, батареи/DC и синусоидальные источники, диоды/LED/стабилитроны, NPN/PNP, идеальные ОУ, лампы, предохранители, вольтметр/амперметр; цифровые NOT/NAND/AND/OR/NOR/XOR/XNOR, ProbeR/ProbeB/Volt, Logic Analyzer.",
+                            "• Пока не моделируются: макроблоки ANALOG:* (555, макромодели ОУ), MOSFET/JFET, управляемые источники, последовательностные DIGITAL-ячейки (триггеры JK/DN, счётчики) — они выдают предупреждение; комбинационные сумматоры HA/FA моделируются.",
+                        ]
+                    } else {
+                        &[
+                            "• Simulate button: DC operating point, Transient, and Digital logic modes.",
+                            "• Transient: set dt and tstop, optionally UIC (zero initial conditions); toggle traces above the plot.",
+                            "• Switches toggle closed/open with checkboxes; Word Generator inputs in digital mode come from its pattern (or from checkboxes in Simulate when the instrument is closed).",
+                            "• Supported: R, L, C, batteries/DC and sinusoidal sources, diodes/LED/Zeners, NPN/PNP, ideal op-amps, lamps, fuses, voltmeter/ammeter; digital NOT/NAND/AND/OR/NOR/XOR/XNOR, ProbeR/ProbeB/Volt, Logic Analyzer.",
+                            "• Not simulated yet: ANALOG:* macro blocks (555, op-amp macromodels), MOSFET/JFET, controlled sources, sequential DIGITAL cells (JK/DN flip-flops, counters) — these emit warnings; combinational HA/FA adders are simulated.",
+                        ]
+                    };
+                    for line in sim_lines { ui.label(RichText::new(*line).size(12.5).color(MUTED)); }
                     ui.add_space(8.0);
-                    ui.label(RichText::new("Что попробовать").size(15.0).strong().color(TEXT));
-                    for line in [
-                        "1) New -> поставь Battery, два Resistor и Ground, соедини Wire'ом, двойным кликом задай 10 В и 1 кОм -> Simulate -> DC: средний узел 5 В.",
-                        "2) Открой samples/rc_lowpass.ecsch -> Simulate -> Transient (dt 1e-5, tstop 0.004) -> синус на входе и сглаженный на C.",
-                        "3) Открой labs_for_tests/lr4/kn/lr_4_async_rs_i_ne.ewb -> Simulate -> Digital -> переключай входы Word Generator и смотри выходы.",
-                        "4) Открой EWB512/CIRCUITS/555-1.ewb — посмотри импорт и цвета проводов (555 — макроблок, в аналоговом режиме будет предупреждение).",
-                    ] { ui.label(RichText::new(line).size(12.5).color(MUTED)); }
+                    ui.label(RichText::new(tr(lang, "Things to try", "Что попробовать")).size(15.0).strong().color(TEXT));
+                    let try_lines: &[&str] = if lang == Lang::Ru {
+                        &[
+                            "1) New → поставь Battery, два Resistor и Ground, соедини Wire'ом, двойным кликом задай 10 В и 1 кОм → Simulate → DC: средний узел 5 В.",
+                            "2) Открой samples/rc_lowpass.ecsch → Simulate → Transient (dt 1e-5, tstop 0.004) → синус на входе и сглаженный на C.",
+                            "3) Открой labs_for_tests/lr4/kn/lr_4_async_rs_i_ne.ewb → Simulate → Digital → переключай входы Word Generator и смотри выходы.",
+                            "4) Открой EWB512/CIRCUITS/555-1.ewb — посмотри импорт и цвета проводов (555 — макроблок, в аналоговом режиме будет предупреждение).",
+                        ]
+                    } else {
+                        &[
+                            "1) New → place Battery, two Resistors and Ground, wire them, double-click to set 10 V and 1 kΩ → Simulate → DC: the middle node is 5 V.",
+                            "2) Open samples/rc_lowpass.ecsch → Simulate → Transient (dt 1e-5, tstop 0.004) → sine at the input and smoothed sine on C.",
+                            "3) Open labs_for_tests/lr4/kn/lr_4_async_rs_i_ne.ewb → Simulate → Digital → toggle Word Generator inputs and watch the outputs.",
+                            "4) Open EWB512/CIRCUITS/555-1.ewb — inspect import and wire colors (the 555 is a macro block and warns in analog mode).",
+                        ]
+                    };
+                    for line in try_lines { ui.label(RichText::new(*line).size(12.5).color(MUTED)); }
                     ui.add_space(8.0);
-                    ui.label(RichText::new("Масштаб — колесо мыши к курсору; панорама — перетаскивание пустого места или средней кнопкой; Fit/F — вписать, Grid/G — сетка, Browser/B — панель компонентов.").size(11.5).color(MUTED));
+                    ui.label(
+                        RichText::new(tr(
+                            lang,
+                            "Zoom — mouse wheel toward cursor; pan — drag empty space or middle button; Fit/F — fit, Grid/G — grid, Browser/B — component panel.",
+                            "Масштаб — колесо мыши к курсору; панорама — перетаскивание пустого места или средней кнопкой; Fit/F — вписать, Grid/G — сетка, Browser/B — панель компонентов.",
+                        ))
+                        .size(11.5)
+                        .color(MUTED),
+                    );
                 });
             });
         self.help_open = open;
     }
 
     fn show_save_dialog(&mut self, ctx: &egui::Context) {
+        let lang = self.lang;
         let Some(mut sd) = self.save_dialog.take() else { return };
         let mut keep_open = true;
         let mut save_clicked = false;
-        egui::Window::new("Save schematic")
+        egui::Window::new(tr(lang, "Save schematic", "Сохранить схему"))
             .collapsible(false)
             .resizable(true)
             .default_size([640.0, 440.0])
             .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Format:").color(MUTED));
+                    ui.label(RichText::new(tr(lang, "Format:", "Формат:")).color(MUTED));
                     let old_format = sd.format;
                     ui.radio_value(&mut sd.format, SaveFormat::Ecsch, "ElectricCraft (.ecsch)");
                     ui.radio_value(&mut sd.format, SaveFormat::Ewb, "Electronics Workbench 5 (.ewb)");
@@ -5933,7 +6240,7 @@ impl App {
                 });
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    if ui.button("Up").clicked() {
+                    if ui.button(tr(lang, "Up", "Вверх")).clicked() {
                         if let Some(parent) = sd.dir.parent() {
                             sd.dir = parent.to_path_buf();
                             sd.path_edit = sd.dir.display().to_string();
@@ -5947,7 +6254,7 @@ impl App {
                             .desired_width(430.0)
                             .font(TextStyle::Monospace),
                     );
-                    let go = ui.button("Go").clicked()
+                    let go = ui.button(tr(lang, "Go", "Перейти")).clicked()
                         || (resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
                     if go {
                         let p = PathBuf::from(sd.path_edit.trim());
@@ -5958,12 +6265,16 @@ impl App {
                             sd.entries = entries;
                             sd.error = err;
                         } else {
-                            sd.error = Some(format!("No such directory: {}", p.display()));
+                            sd.error = Some(format!(
+                                "{}: {}",
+                                tr(lang, "No such directory", "Папка не найдена"),
+                                p.display()
+                            ));
                         }
                     }
                 });
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("File:").color(MUTED));
+                    ui.label(RichText::new(tr(lang, "File:", "Файл:")).color(MUTED));
                     ui.add(
                         egui::TextEdit::singleline(&mut sd.filename)
                             .desired_width(360.0)
@@ -6020,8 +6331,8 @@ impl App {
                 ui.separator();
                 ui.horizontal(|ui| {
                     let label = match sd.format {
-                        SaveFormat::Ecsch => "Save project",
-                        SaveFormat::Ewb => "Export .ewb",
+                        SaveFormat::Ecsch => tr(lang, "Save project", "Сохранить проект"),
+                        SaveFormat::Ewb => tr(lang, "Export .ewb", "Экспорт .ewb"),
                     };
                     if ui
                         .add(
@@ -6034,7 +6345,7 @@ impl App {
                     {
                         save_clicked = true;
                     }
-                    if ui.button("Cancel").clicked() {
+                    if ui.button(tr(lang, "Cancel", "Отмена")).clicked() {
                         keep_open = false;
                     }
                 });
@@ -6971,6 +7282,7 @@ fn draw_empty_state(
     rect: Rect,
     samples: &[(String, PathBuf)],
     open_request: &mut bool,
+    lang: Lang,
 ) -> Option<PathBuf> {
     let mut chosen: Option<PathBuf> = None;
     let center = rect.center();
@@ -6997,19 +7309,19 @@ fn draw_empty_state(
             .color(Color32::from_rgb(15, 42, 74)),
     );
     child.label(
-        RichText::new("Open or create an Electronics Workbench schematic")
+        RichText::new(tr(lang, "Open or create an Electronics Workbench schematic", "Откройте или создайте схему Electronics Workbench"))
             .size(14.5)
             .color(Color32::from_rgb(80, 96, 118)),
     );
     child.add_space(6.0);
     child.label(
-        RichText::new("Drop an .ewb / .ecsch file here, click Open, or press O")
+        RichText::new(tr(lang, "Drop an .ewb / .ecsch file here, click Open, or press O", "Перетащите файл .ewb / .ecsch сюда, нажмите «Открыть» или O"))
             .size(12.5)
             .color(Color32::from_rgb(120, 134, 154)),
     );
     child.add_space(12.0);
     let btn = child.add(
-        egui::Button::new(RichText::new("  Open file…  ").size(15.0).color(Color32::from_rgb(8, 22, 36)))
+        egui::Button::new(RichText::new(tr(lang, "  Open file…  ", "  Открыть файл…  ")).size(15.0).color(Color32::from_rgb(8, 22, 36)))
             .fill(ACCENT)
             .stroke(Stroke::NONE)
             .corner_radius(8),
@@ -7020,7 +7332,7 @@ fn draw_empty_state(
     if !samples.is_empty() {
         child.add_space(16.0);
         child.label(
-            RichText::new("or try a bundled sample")
+            RichText::new(tr(lang, "or try a bundled sample", "или выберите готовый пример"))
                 .size(12.0)
                 .color(Color32::from_rgb(120, 134, 154)),
         );
@@ -8629,6 +8941,38 @@ mod tests {
         app.logic_analyzer.last_size = vec2(LA_MIN_SIZE[0], LA_MIN_SIZE[1]);
         frame_plain(&ctx, &mut app);
         app.logic_analyzer.last_size = vec2(LA_DEFAULT_SIZE[0], LA_DEFAULT_SIZE[1]);
+        frame_plain(&ctx, &mut app);
+    }
+
+    #[test]
+    fn ui_settings_apply_language_symbol_style_and_grid() {
+        let ctx = test_ctx();
+        let mut app = App::fresh(None);
+        let s = AppSettings {
+            language: Lang::Ru,
+            symbol_style: SymbolStyle::Gost,
+            show_grid: true,
+            grid_snap: false,
+        };
+        app.apply_settings(&s);
+        assert_eq!(app.lang, Lang::Ru);
+        assert!(app.gost_style);
+        assert!(app.show_grid);
+        assert!(!app.grid_snap);
+        assert!(app.status.contains("Открыть"), "status is localised: {}", app.status);
+        let cur = app.current_settings();
+        assert_eq!(cur.language, Lang::Ru);
+        assert_eq!(cur.symbol_style, SymbolStyle::Gost);
+        assert!(cur.show_grid);
+        assert!(!cur.grid_snap);
+        app.settings_open = true;
+        for _ in 0..2 {
+            frame_plain(&ctx, &mut app);
+        }
+        assert!(app.settings_open, "settings dialog stays open across repaints");
+        app.apply_settings(&AppSettings::default());
+        assert_eq!(app.lang, Lang::En);
+        assert!(!app.gost_style);
         frame_plain(&ctx, &mut app);
     }
 

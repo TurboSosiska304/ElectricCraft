@@ -5,6 +5,8 @@ use ec_ewb::{decode, encode_document, export_schematic_ewb, import_bytes, import
 use ec_sim::{build_circuit, simulate_digital, solve_dc, solve_transient, SimOptions};
 use std::path::{Path, PathBuf};
 
+mod mcp;
+
 #[derive(Parser)]
 #[command(name = "ec", version, about = "ElectricCraft command line tools")]
 struct Cli {
@@ -77,6 +79,8 @@ enum Cmd {
     },
     /// List the built-in component catalog
     Parts,
+    /// Experimental MCP server over stdio (agent mode; unstable preview)
+    Mcp,
 }
 
 fn main() -> Result<()> {
@@ -177,6 +181,7 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
+        Cmd::Mcp => mcp::serve_stdio().context("MCP stdio loop"),
     }
 }
 
