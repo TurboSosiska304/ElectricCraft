@@ -440,10 +440,10 @@ pub fn build_circuit(sch: &Schematic, opts: &SimOptions) -> Circuit {
                     1,
                 ),
                 5 | 11 => {
-                    // pins: 0 = base, 1 = emitter, 2 = collector
+                    // EWB pins (y-up geometry): 0 = base, 1 = collector, 2 = emitter
                     let b = node_of(&pin_node, c.id, 0);
-                    let e = node_of(&pin_node, c.id, 1);
-                    let col = node_of(&pin_node, c.id, 2);
+                    let col = node_of(&pin_node, c.id, 1);
+                    let e = node_of(&pin_node, c.id, 2);
                     match (b, col, e) {
                         (Some(b), Some(col), Some(e)) => elements.push(Element {
                             comp_id: c.id,

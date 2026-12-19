@@ -197,14 +197,14 @@ fn dc_bjt_common_emitter_bias() {
     sch.components[rc].values[0] = 1.0; // 1 kΩ
     let q = sch.add_builtin(5, Point::new(250, 250), 0); // NPN
     let gnd = sch.add_builtin(8, Point::new(250, 450), 0);
-    // Vcc+ -> Rc -> collector (pin2)
+    // Vcc+ -> Rc -> collector (pin1)
     wire(&mut sch, (vcc, 0), (rc, 0));
-    wire(&mut sch, (rc, 1), (q, 2));
+    wire(&mut sch, (rc, 1), (q, 1));
     // Vbb+ -> Rb -> base (pin0)
     wire(&mut sch, (vbb, 0), (rb, 0));
     wire(&mut sch, (rb, 1), (q, 0));
-    // emitter (pin1) and all negatives to ground
-    wire(&mut sch, (q, 1), (gnd, 0));
+    // emitter (pin2) and all negatives to ground
+    wire(&mut sch, (q, 2), (gnd, 0));
     wire(&mut sch, (vcc, 1), (gnd, 0));
     wire(&mut sch, (vbb, 1), (gnd, 0));
 

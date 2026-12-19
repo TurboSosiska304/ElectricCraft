@@ -25,11 +25,18 @@ impl Xf {
     pub fn p(&self, w: Point) -> Pos2 {
         self.w(Vec2::new(w.x as f32, w.y as f32))
     }
+    /// EWB files store schematic coordinates with Y increasing upward; the
+    /// screen has Y downward, so the Y axis is flipped here.
     pub fn w(&self, v: Vec2) -> Pos2 {
-        self.origin + (v - self.center) * self.zoom
+        let d = v - self.center;
+        self.origin + Vec2::new(d.x * self.zoom, -d.y * self.zoom)
     }
     pub fn world(&self, s: Pos2) -> Vec2 {
-        self.center + (s - self.origin) / self.zoom
+        let d = s - self.origin;
+        self.center + Vec2::new(d.x / self.zoom, -d.y / self.zoom)
+    }
+    pub fn rect(&self, min: Vec2, max: Vec2) -> egui::Rect {
+        egui::Rect::from_two_pos(self.w(min), self.w(max))
     }
     pub fn len(&self, v: f32) -> f32 {
         v * self.zoom
@@ -148,8 +155,8 @@ fn instrument_box(comp: &Component, pn: u32) -> (Vec2, Vec2) {
         3 => (pos + Vec2::new(-32.0, -18.0), pos + Vec2::new(38.0, 16.0)), // Bode plotter
         4 => (pos + Vec2::new(-18.0, -18.0), pos + Vec2::new(30.0, 18.0)), // multimeter
         5 => (pos + Vec2::new(-34.0, -20.0), pos + Vec2::new(34.0, 18.0)), // function generator
-        6 => (pos + Vec2::new(-8.0, -38.0), pos + Vec2::new(170.0, -17.0)), // word generator
-        7 => (pos + Vec2::new(-18.0, -24.0), pos + Vec2::new(50.0, 164.0)), // logic analyzer
+        6 => (pos + Vec2::new(-4.0, -19.0), pos + Vec2::new(154.0, 22.0)), // word generator
+        7 => (pos + Vec2::new(-18.0, -24.0), pos + Vec2::new(50.0, 158.0)), // logic analyzer
         _ => (pos + Vec2::new(-30.0, -20.0), pos + Vec2::new(36.0, 18.0)),
     }
 }
@@ -173,7 +180,7 @@ fn special_bounds(sch: &Schematic, comp: &Component) -> Option<(Vec2, Vec2)> {
         ElementKind::External { library, name } if library.eq_ignore_ascii_case("ANALOG") => {
             let up = name.to_ascii_uppercase();
             if up == "555" {
-                return Some((pos + Vec2::new(-22.0, -16.0), pos + Vec2::new(72.0, 40.0)));
+                return Some((pos + Vec2::new(-22.0, -7.0), pos + Vec2::new(72.0, 42.0)));
             }
             if up == "POT" {
                 let pins = wire_pin_points(sch, comp);
@@ -292,13 +299,18 @@ pub fn component_bounds(sch: &Schematic, comp: &Component) -> (Vec2, Vec2) {
                     max += Vec2::splat(4.0);
                 }
                 8 => {
-                    max.y += 28.0;
+                    min.y -= 28.0;
                     min.x -= 16.0;
                     max.x += 16.0;
                 }
-                9 | 39 => {
-                    min = pos - Vec2::new(24.0, 20.0);
-                    max = pos + Vec2::new(12.0, 6.0);
+                9 => {
+                    min = pos + Vec2::new(-22.0, -16.0);
+                    max = pos + Vec2::new(-8.0, -4.0);
+                    any = true;
+                }
+                39 => {
+                    min = pos - Vec2::new(5.0, 5.0);
+                    max = pos + Vec2::new(5.0, 5.0);
                     any = true;
                 }
                 14 | 19 | 20 | 21 | 22..=37 => {
@@ -335,11 +347,13 @@ pub struct PainterCtx<'a> {
     pub p: &'a Painter,
     pub xf: Xf,
     pub zoom: f32,
+    /// Color of symbol outlines (black normally, red for selected).
+    pub ink: Color32,
 }
 
 impl<'a> PainterCtx<'a> {
     fn stroke(&self, w: f32) -> Stroke {
-        Stroke::new((self.xf.zoom * w).clamp(1.0, 2.6), INK)
+        Stroke::new((self.xf.zoom * w).clamp(1.0, 2.6), self.ink)
     }
     fn line(&self, a: Vec2, b: Vec2, stroke: Stroke) {
         self.p.line_segment([self.xf.w(a), self.xf.w(b)], stroke);
@@ -359,7 +373,7 @@ impl<'a> PainterCtx<'a> {
         self.p.circle(self.xf.w(c), self.xf.len(r), fill, stroke);
     }
     fn rect(&self, min: Vec2, max: Vec2, fill: Color32, stroke: Stroke) {
-        let r = egui::Rect::from_min_max(self.xf.w(min), self.xf.w(max));
+        let r = self.xf.rect(min, max);
         self.p.rect_filled(r, egui::CornerRadius::ZERO, fill);
         if stroke.width > 0.0 {
             self.p.rect_stroke(
@@ -413,38 +427,13 @@ pub fn draw_component(
         return;
     }
     let (min, max) = component_bounds(sch, comp);
-
-    // EWB-like selection highlight: red translucent box, thin red outline.
-    if selected {
-        let pad = 3.0;
-        let r = egui::Rect::from_min_max(
-            ctx.xf.w(min - Vec2::splat(pad)),
-            ctx.xf.w(max + Vec2::splat(pad)),
-        );
-        ctx.p.rect_filled(
-            r,
-            egui::CornerRadius::ZERO,
-            Color32::from_rgba_unmultiplied(255, 0, 0, 80),
-        );
-        ctx.p.rect_stroke(
-            r,
-            egui::CornerRadius::ZERO,
-            Stroke::new(1.2_f32, SELECT),
-            egui::StrokeKind::Inside,
-        );
-    } else if hovered {
-        let pad = 3.0;
-        let r = egui::Rect::from_min_max(
-            ctx.xf.w(min - Vec2::splat(pad)),
-            ctx.xf.w(max + Vec2::splat(pad)),
-        );
-        ctx.p.rect_stroke(
-            r,
-            egui::CornerRadius::ZERO,
-            Stroke::new(1.0_f32, HOVER),
-            egui::StrokeKind::Inside,
-        );
-    }
+    let ctx = &PainterCtx {
+        p: ctx.p,
+        xf: ctx.xf,
+        zoom: ctx.zoom,
+        ink: if selected { SELECT } else { INK },
+    };
+    let _ = hovered;
 
     match &comp.kind {
         ElementKind::Builtin(pn) => draw_builtin(ctx, sch, comp, *pn),
@@ -457,60 +446,101 @@ pub fn draw_component(
     draw_labels(ctx, sch, comp, min, max, selected);
 }
 
-fn draw_labels(ctx: &PainterCtx, sch: &Schematic, comp: &Component, min: Vec2, max: Vec2, selected: bool) {
-    let is_node = comp.is_node_marker();
-    let is_conn = comp.is_connector();
-    let is_ground = comp.is_ground();
-    if is_node || is_conn || is_ground {
+fn draw_labels(
+    ctx: &PainterCtx,
+    _sch: &Schematic,
+    comp: &Component,
+    min: Vec2,
+    max: Vec2,
+    selected: bool,
+) {
+    if comp.is_node_marker() || comp.is_connector() || comp.is_ground() {
         return;
     }
-    // EWB instruments and library macros draw their own internal labels.
     if matches!(comp.kind, ElementKind::Instrument(_)) {
         return;
     }
     let is_external = matches!(comp.kind, ElementKind::External { .. });
     let fs = (9.6 * ctx.zoom).clamp(8.5, 20.0);
     let ref_txt = comp.ref_id.trim();
-    let val_txt = comp.value_label().or_else(|| comp.label.clone()).unwrap_or_default();
-    let show_ref = selected && !ref_txt.is_empty() && !is_external;
+    let val_txt = comp
+        .value_label()
+        .or_else(|| comp.label.clone())
+        .unwrap_or_default();
+    let r = ctx.xf.rect(min, max);
     if is_external {
-        // Only macros with explicit values print a label in EWB-like style.
         if !val_txt.is_empty() {
-            ctx.text(
-                Vec2::new((min.x + max.x) / 2.0, max.y + 3.0),
+            ctx.p.text(
+                Pos2::new(r.center().x, r.bottom() + 3.0),
                 Align2::CENTER_TOP,
                 &val_txt,
-                fs,
+                FontId::proportional(fs),
                 BLUE,
             );
         }
         return;
     }
+    let show_ref = selected && !ref_txt.is_empty();
     let vertical = (max.y - min.y) > (max.x - min.x) * 1.15
         && matches!(comp.kind, ElementKind::Builtin(1 | 2 | 3 | 6 | 16 | 17 | 14));
     if vertical {
-        let x = max.x + 4.0;
-        let cy = (min.y + max.y) / 2.0;
+        let x = r.right() + 5.0;
+        let cy = r.center().y;
         if show_ref && !val_txt.is_empty() {
-            ctx.text(Vec2::new(x, cy - fs * 0.05), Align2::LEFT_BOTTOM, ref_txt, fs, BLUE);
-            ctx.text(Vec2::new(x, cy + fs * 0.05), Align2::LEFT_TOP, &val_txt, fs, BLUE);
+            ctx.p.text(
+                Pos2::new(x, cy - 1.0),
+                Align2::LEFT_BOTTOM,
+                ref_txt,
+                FontId::proportional(fs),
+                BLUE,
+            );
+            ctx.p.text(
+                Pos2::new(x, cy + 1.0),
+                Align2::LEFT_TOP,
+                &val_txt,
+                FontId::proportional(fs),
+                BLUE,
+            );
         } else if show_ref {
-            ctx.text(Vec2::new(x, cy), Align2::LEFT_CENTER, ref_txt, fs, BLUE);
+            ctx.p.text(
+                Pos2::new(x, cy),
+                Align2::LEFT_CENTER,
+                ref_txt,
+                FontId::proportional(fs),
+                BLUE,
+            );
         } else if !val_txt.is_empty() {
-            ctx.text(Vec2::new(x, cy), Align2::LEFT_CENTER, &val_txt, fs, BLUE);
+            ctx.p.text(
+                Pos2::new(x, cy),
+                Align2::LEFT_CENTER,
+                &val_txt,
+                FontId::proportional(fs),
+                BLUE,
+            );
         }
     } else {
-        let cx = (min.x + max.x) / 2.0;
-        let mut y = min.y - 3.0;
-        if show_ref {
-            ctx.text(Vec2::new(cx, y), Align2::CENTER_BOTTOM, ref_txt, fs, BLUE);
-            y -= fs * ctx.zoom + 1.0;
-        }
+        let cx = r.center().x;
+        let mut y = r.top() - 3.0;
         if !val_txt.is_empty() {
-            ctx.text(Vec2::new(cx, y), Align2::CENTER_BOTTOM, &val_txt, fs, BLUE);
+            ctx.p.text(
+                Pos2::new(cx, y),
+                Align2::CENTER_BOTTOM,
+                &val_txt,
+                FontId::proportional(fs),
+                BLUE,
+            );
+            y -= fs + 1.0;
+        }
+        if show_ref {
+            ctx.p.text(
+                Pos2::new(cx, y),
+                Align2::CENTER_BOTTOM,
+                ref_txt,
+                FontId::proportional(fs),
+                BLUE,
+            );
         }
     }
-    let _ = sch;
 }
 
 fn draw_builtin(ctx: &PainterCtx, sch: &Schematic, comp: &Component, pn: u32) {
@@ -658,7 +688,7 @@ fn draw_builtin(ctx: &PainterCtx, sch: &Schematic, comp: &Component, pn: u32) {
                 pin(sch, comp, 1),
                 pin(sch, comp, 2),
             ) {
-                let (col, em) = if c.y <= e.y { (c, e) } else { (e, c) };
+                let (col, em) = if c.y >= e.y { (c, e) } else { (e, c) };
                 let side = if col.x >= base.x { 1.0 } else { -1.0 };
                 let bar_x = base.x + side * ((col.x - base.x).abs() * 0.42).max(10.0);
                 let bar_top = Vec2::new(bar_x, base.y - 10.0);
@@ -734,10 +764,10 @@ fn draw_builtin(ctx: &PainterCtx, sch: &Schematic, comp: &Component, pn: u32) {
         }
         8 => {
             if let Some(p) = pin(sch, comp, 0) {
-                ctx.line(p, p + Vec2::new(0.0, 9.0), stroke);
-                ctx.line(p + Vec2::new(-16.0, 9.0), p + Vec2::new(16.0, 9.0), stroke);
-                ctx.line(p + Vec2::new(-10.0, 15.0), p + Vec2::new(10.0, 15.0), stroke);
-                ctx.line(p + Vec2::new(-4.5, 21.0), p + Vec2::new(4.5, 21.0), stroke);
+                ctx.line(p, p - Vec2::new(0.0, 9.0), stroke);
+                ctx.line(p - Vec2::new(-16.0, 9.0), p - Vec2::new(16.0, 9.0), stroke);
+                ctx.line(p - Vec2::new(-10.0, 15.0), p - Vec2::new(10.0, 15.0), stroke);
+                ctx.line(p - Vec2::new(-4.5, 21.0), p - Vec2::new(4.5, 21.0), stroke);
             }
         }
         39 => {
@@ -1261,22 +1291,23 @@ fn draw_digital_cell(ctx: &PainterCtx, sch: &Schematic, comp: &Component, name: 
 
 fn draw_ic_555(ctx: &PainterCtx, sch: &Schematic, comp: &Component) {
     let pos = pos_of(comp);
-    let min = pos + Vec2::new(-20.0, -17.0);
-    let max = pos + Vec2::new(70.0, 37.0);
+    let min = pos + Vec2::new(-20.0, -8.0);
+    let max = pos + Vec2::new(70.0, 40.0);
     ctx.rect(min, max, Color32::WHITE, ctx.stroke(1.2));
     let fs = (7.8 * ctx.zoom).clamp(7.2, 14.0);
-    ctx.text(pos + Vec2::new(25.0, -10.0), Align2::CENTER_CENTER, "555", fs, INK);
-    let rows_left = ["RES", "OUT", "TRI", "GND"];
-    let rows_right = ["VCC", "DIS", "THR", "CON"];
-    for (i, lbl) in rows_left.iter().enumerate() {
+    ctx.text(pos + Vec2::new(25.0, 34.0), Align2::CENTER_CENTER, "555", fs, INK);
+    // Stored pin coordinates (y-up): left pins 0..3 bottom→top? In EWB display
+    // the top row is GND/VCC, bottom row RES/CON.
+    let left_labels = ["GND", "TRI", "OUT", "RES"];
+    let right_labels = ["VCC", "DIS", "THR", "CON"];
+    for (i, lbl) in left_labels.iter().enumerate() {
         let y = 30.0 - i as f32 * 10.0;
         ctx.text(pos + Vec2::new(-16.0, y), Align2::LEFT_CENTER, lbl, fs, INK);
     }
-    for (i, lbl) in rows_right.iter().enumerate() {
-        let y = 0.0 + i as f32 * 10.0;
+    for (i, lbl) in right_labels.iter().enumerate() {
+        let y = 30.0 - i as f32 * 10.0;
         ctx.text(pos + Vec2::new(66.0, y), Align2::RIGHT_CENTER, lbl, fs, INK);
     }
-    // tiny pin connection dots on the box border
     for (_, p) in wire_pin_points(sch, comp) {
         ctx.circle(p, 1.5, INK, Stroke::NONE);
     }
@@ -1390,50 +1421,50 @@ fn draw_instrument(ctx: &PainterCtx, sch: &Schematic, comp: &Component, pn: u32)
             let _ = fs;
         }
         6 => {
-            // Word Generator: "0000 XXXX" display box with a row of pin circles
-            ctx.rect(min, max, EWB_SILVER, st);
-            let fs = (8.8 * ctx.zoom).clamp(8.0, 16.0);
+            // Word Generator: light box with "0000 XXXX" and 16 pin circles below.
+            let box_min = pos + Vec2::new(-4.0, -9.0);
+            let box_max = pos + Vec2::new(154.0, 20.0);
+            ctx.rect(box_min, box_max, EWB_SILVER, st);
+            let fs = (9.2 * ctx.zoom).clamp(8.0, 16.0);
             ctx.text(
-                pos + Vec2::new(32.0, -27.0),
+                pos + Vec2::new(30.0, 6.0),
                 Align2::CENTER_CENTER,
                 "0000",
                 fs,
                 INK,
             );
             ctx.text(
-                pos + Vec2::new(112.0, -27.0),
+                pos + Vec2::new(112.0, 6.0),
                 Align2::CENTER_CENTER,
                 "XXXX",
                 fs,
                 INK,
             );
             for pin_i in 0..16u32 {
-                if let Some((_, p)) = wire_pin_points(sch, comp)
-                    .into_iter()
-                    .find(|(p, _)| *p == pin_i)
-                {
-                    ctx.circle(p, 2.3, Color32::WHITE, ctx.stroke(1.0));
-                }
+                let px = pos.x + 150.0 - pin_i as f32 * 10.0;
+                let pp = Vec2::new(px, pos.y - 15.0);
+                ctx.line(Vec2::new(px, pos.y - 9.0), pp + Vec2::new(0.0, 2.3), ctx.stroke(1.0));
+                ctx.circle(pp, 2.3, EWB_SILVER, ctx.stroke(1.0));
             }
         }
         7 => {
-            // Logic Analyzer: tall box with channel circles and tiny waveforms
-            ctx.rect(min, max, EWB_SILVER, st);
+            // Logic Analyzer: tall box with channel circles on the left and tiny waveforms.
+            let box_min = pos + Vec2::new(-18.0, -22.0);
+            let box_max = pos + Vec2::new(46.0, 158.0);
+            ctx.rect(box_min, box_max, EWB_SILVER, st);
             for pin_i in 0..16u32 {
                 let y = pos.y + 145.0 - pin_i as f32 * 10.0;
-                if y < max.y - 2.0 && y > min.y + 2.0 {
-                    ctx.circle(Vec2::new(pos.x - 10.0, y), 2.3, Color32::WHITE, ctx.stroke(1.0));
-                }
+                ctx.circle(Vec2::new(pos.x - 10.0, y), 2.4, EWB_SILVER, ctx.stroke(1.0));
             }
-            let mut y = min.y + 8.0;
-            while y < max.y - 6.0 {
+            let mut y = pos.y - 12.0;
+            while y < pos.y + 148.0 {
                 let pts = vec![
-                    Vec2::new(min.x + 8.0, y),
-                    Vec2::new(min.x + 14.0, y),
-                    Vec2::new(min.x + 14.0, y + 3.0),
-                    Vec2::new(min.x + 20.0, y + 3.0),
-                    Vec2::new(min.x + 20.0, y),
-                    Vec2::new(min.x + 28.0, y),
+                    Vec2::new(pos.x + 4.0, y),
+                    Vec2::new(pos.x + 10.0, y),
+                    Vec2::new(pos.x + 10.0, y + 3.0),
+                    Vec2::new(pos.x + 16.0, y + 3.0),
+                    Vec2::new(pos.x + 16.0, y),
+                    Vec2::new(pos.x + 24.0, y),
                 ];
                 ctx.polyline(&pts, ctx.stroke(0.9), false);
                 y += 10.0;
