@@ -14,8 +14,8 @@
              Comments="MPL-2.0, Copyright (c) 2026 TurboSosiska304" />
     <MajorUpgrade DowngradeErrorMessage="A newer version of ElectricCraft is already installed." />
     <MediaTemplate EmbedCab="yes" />
-    <Icon Id="ElectricCraftIcon" SourceFile="$(var.IconFile)" />
-    <Property Id="ARPPRODUCTICON" Value="ElectricCraftIcon" />
+    <Icon Id="electriccraft.exe" SourceFile="$(var.IconFile)" />
+    <Property Id="ARPPRODUCTICON" Value="electriccraft.exe" />
     <Property Id="ARPNOMODIFY" Value="1" />
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/TurboSosiska304/ElectricCraft" />
     <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER" />
@@ -24,23 +24,30 @@
         <Directory Id="ProgramsFolder" Name="Programs">
           <Directory Id="INSTALLFOLDER" Name="ElectricCraft">
             <Component Id="MainExecutable" Guid="E9B0C2A1-7C34-4D5F-8A11-3F0D6E9B2C11">
-              <File Id="ElectricCraftExe" Name="electriccraft.exe" Source="$(var.AppExe)" KeyPath="yes">
-                <Shortcut Id="StartMenuShortcut" Directory="ProgramMenuFolder" Name="ElectricCraft" Description="ElectricCraft schematic editor and simulator" WorkingDirectory="INSTALLFOLDER" Icon="ElectricCraftIcon" Advertise="yes" />
-                <Shortcut Id="DesktopShortcut" Directory="DesktopFolder" Name="ElectricCraft" Description="ElectricCraft schematic editor and simulator" WorkingDirectory="INSTALLFOLDER" Icon="ElectricCraftIcon" Advertise="yes" />
+              <File Id="ElectricCraftExe" Name="electriccraft.exe" Source="$(var.AppExe)">
+                <Shortcut Id="StartMenuShortcut" Directory="ProgramMenuFolder" Name="ElectricCraft" Description="ElectricCraft schematic editor and simulator" WorkingDirectory="INSTALLFOLDER" Icon="electriccraft.exe" />
+                <Shortcut Id="DesktopShortcut" Directory="DesktopFolder" Name="ElectricCraft" Description="ElectricCraft schematic editor and simulator" WorkingDirectory="INSTALLFOLDER" Icon="electriccraft.exe" />
               </File>
+              <RegistryValue Root="HKCU" Key="Software\ElectricCraft" Name="InstallDir" Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
+              <RemoveFolder Id="RemoveInstallFolder" Directory="INSTALLFOLDER" On="uninstall" />
+              <RemoveFolder Id="RemoveProgramsFolder" Directory="ProgramsFolder" On="uninstall" />
             </Component>
             <Component Id="CliExecutable" Guid="A4F7D3B2-1E55-4C6A-9B22-6D8E0F1A3C22">
-              <File Id="EcExe" Name="ec.exe" Source="$(var.CliExe)" KeyPath="yes" />
+              <File Id="EcExe" Name="ec.exe" Source="$(var.CliExe)" />
+              <RegistryValue Root="HKCU" Key="Software\ElectricCraft" Name="CliExe" Type="string" Value="[INSTALLFOLDER]ec.exe" KeyPath="yes" />
             </Component>
             <Component Id="ReadmeFile" Guid="B5C8E4D3-2F66-4D7B-AC33-7E9F1A2B4D33">
-              <File Id="ReadmeFile" Name="README.md" Source="$(var.Readme)" KeyPath="yes" />
+              <File Id="ReadmeFile" Name="README.md" Source="$(var.Readme)" />
+              <RegistryValue Root="HKCU" Key="Software\ElectricCraft" Name="Readme" Type="integer" Value="1" KeyPath="yes" />
             </Component>
             <Component Id="LicenseFile" Guid="C6D9F5E4-3A77-4E8C-BD44-8FA02B3C5E44">
-              <File Id="LicenseFile" Name="LICENSE" Source="$(var.License)" KeyPath="yes" />
+              <File Id="LicenseFile" Name="LICENSE" Source="$(var.License)" />
+              <RegistryValue Root="HKCU" Key="Software\ElectricCraft" Name="License" Type="integer" Value="1" KeyPath="yes" />
             </Component>
             <Component Id="SamplesComponent" Guid="D7EAF6F5-4B88-4F9D-CE55-90B13C4D6F55">
-              <File Id="DividerSample" Name="divider.ecsch" Source="$(var.SamplesDir)\divider.ecsch" KeyPath="yes" />
+              <File Id="DividerSample" Name="divider.ecsch" Source="$(var.SamplesDir)\divider.ecsch" />
               <File Id="RcSample" Name="rc_lowpass.ecsch" Source="$(var.SamplesDir)\rc_lowpass.ecsch" />
+              <RegistryValue Root="HKCU" Key="Software\ElectricCraft" Name="Samples" Type="integer" Value="1" KeyPath="yes" />
             </Component>
           </Directory>
         </Directory>
