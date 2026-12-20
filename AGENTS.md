@@ -82,6 +82,9 @@ dist/       собранные релизные бинарники
   рендерер переворачивает её через `Xf`.
 - `.ecsch` — JSON `electriccraft-schematic` v1; `pins` хранит явные смещения
   выводов после редактирования/поворота, `custom_color` — необязательный RGB.
+  `Wire` может иметь `free_from`/`free_to: Option<Point>` — отсоединённый конец
+  провода (провод остаётся, но не даёт соединения в `nets()`/симуляторе;
+  `.ewb`-экспорт такие провода пропускает).
 - Инструменты EWB: `2` Function Generator, `3` MultiMeter, `4` Oscilloscope,
   `5` Bode Plotter, `6` Word Generator, `7` Logic Analyzer.
 - Цвета пробников: `ProbeR` красный, `Probe` зелёный, `ProbeB` синий.

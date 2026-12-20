@@ -253,6 +253,11 @@ pub fn schematic_to_document(sch: &Schematic) -> Document {
     }
     let mut wires_children: Vec<Node> = Vec::new();
     for w in &sch.wires {
+        // The legacy .ewb container only represents wires pinned at both ends;
+        // detached wires are preserved in .ecsch and omitted from .ewb export.
+        if w.is_detached() {
+            continue;
+        }
         wires_children.push(Node::Block(wire_block(w)));
     }
 

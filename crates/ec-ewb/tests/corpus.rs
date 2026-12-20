@@ -451,3 +451,24 @@ fn macro_icons_arithmetic_blocks_and_switch_geometry_resolve() {
         assert!(sch.component_pins(wg.id).iter().any(|(p, _)| *p == 16));
     }
 }
+
+
+#[test]
+fn detached_wire_is_ignored_by_ewb_export_and_simulation_nets() {
+    use ec_core::{Endpoint, Point, Schematic};
+    use ec_ewb::export_schematic_ewb;
+    let mut sch = Schematic::default();
+    let a = sch.add_builtin(1, Point::new(100, 100), 0);
+    let b = sch.add_builtin(1, Point::new(200, 100), 0);
+    let w = sch.add_wire(
+        Endpoint { element: a, pin: 1 },
+        Endpoint { element: b, pin: 0 },
+    );
+    assert!(sch.set_wire_end_free(w, true, Point::new(80, 140)));
+    assert!(sch.nets().is_empty());
+    let bytes = export_schematic_ewb(&sch, &Header::canonical("detached", 2)).unwrap();
+    let imp = import_bytes(&bytes, "detached").unwrap();
+    assert_eq!(imp.schematic.components.len(), 2);
+    assert_eq!(imp.schematic.wires.len(), 0, ".ewb export omits detached wires");
+    assert!(imp.decoded.checksum_valid == Some(true));
+}

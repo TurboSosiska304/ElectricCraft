@@ -726,8 +726,12 @@ impl Schematic {
         let mut updates: Vec<(usize, Option<Vec<(u8, i32)>>)> = Vec::new();
         for (i, w) in self.wires.iter().enumerate() {
             if ids.contains(&w.from.element) || ids.contains(&w.to.element) {
-                let pa = self.pin_position(w.from.element, w.from.pin);
-                let pb = self.pin_position(w.to.element, w.to.pin);
+                let pa = w
+                    .free_from
+                    .or_else(|| self.pin_position(w.from.element, w.from.pin));
+                let pb = w
+                    .free_to
+                    .or_else(|| self.pin_position(w.to.element, w.to.pin));
                 let segs = match (pa, pb) {
                     (Some(a), Some(b)) if a != b => Some(auto_route(a, b)),
                     _ => w.segments.clone(),
@@ -836,7 +840,10 @@ impl Schematic {
         let Some(wire) = self.wires.get(index) else {
             return false;
         };
-        let Some(start) = self.pin_position(wire.from.element, wire.from.pin) else {
+        let Some(start) = wire
+            .free_from
+            .or_else(|| self.pin_position(wire.from.element, wire.from.pin))
+        else {
             return false;
         };
         let mut pts: Vec<Point> = points.to_vec();
@@ -873,8 +880,16 @@ impl Schematic {
         if segs.is_empty() {
             return false;
         }
+        let last = pts.last().copied();
         let w = &mut self.wires[index];
         w.segments = Some(segs);
+        if w.free_to.is_some() {
+            // Dragging a segment of a wire with a detached far end keeps that
+            // free endpoint attached to the moved route's last point.
+            if let Some(p) = last {
+                w.free_to = Some(p);
+            }
+        }
         true
     }
 
@@ -894,6 +909,145 @@ impl Schematic {
         self.set_wire_points(index, &moved)
     }
 
+    /// Recompute a wire's route from its two current ends (pins or free points).
+    fn recompute_wire_route(&mut self, index: usize) {
+        let Some(w) = self.wires.get(index).cloned() else {
+            return;
+        };
+        let pa = w
+            .free_from
+            .or_else(|| self.pin_position(w.from.element, w.from.pin));
+        let pb = w
+            .free_to
+            .or_else(|| self.pin_position(w.to.element, w.to.pin));
+        let segs = match (pa, pb) {
+            (Some(a), Some(b)) if a != b => Some(auto_route(a, b)),
+            _ => None,
+        };
+        if let Some(wm) = self.wires.get_mut(index) {
+            wm.segments = segs;
+        }
+    }
+
+    /// Detach one side of a wire and move its free end to `pos` (keeping the
+    /// wire itself). `from_side` selects the `from` end, otherwise the `to` end.
+    pub fn set_wire_end_free(&mut self, index: usize, from_side: bool, pos: Point) -> bool {
+        if index >= self.wires.len() {
+            return false;
+        }
+        let wm = &mut self.wires[index];
+        if from_side {
+            wm.free_from = Some(pos);
+        } else {
+            wm.free_to = Some(pos);
+        }
+        self.recompute_wire_route(index);
+        true
+    }
+
+    /// Attach a free wire end back to a component pin (and route to it).
+    pub fn set_wire_end_pin(&mut self, index: usize, from_side: bool, ep: Endpoint) -> bool {
+        if self.pin_position(ep.element, ep.pin).is_none() {
+            return false;
+        }
+        let Some(w) = self.wires.get(index) else {
+            return false;
+        };
+        // Do not connect a wire end to the pin already used by its other end.
+        if from_side && w.free_to.is_none() && w.to == ep {
+            return false;
+        }
+        if !from_side && w.free_from.is_none() && w.from == ep {
+            return false;
+        }
+        let Some(wm) = self.wires.get_mut(index) else {
+            return false;
+        };
+        if from_side {
+            wm.from = ep;
+            wm.free_from = None;
+        } else {
+            wm.to = ep;
+            wm.free_to = None;
+        }
+        self.recompute_wire_route(index);
+        true
+    }
+
+    /// Remove a component but keep every attached wire as a dangling wire
+    /// (the side(s) that touched the component become free endpoints at their
+    /// old pin coordinates). Returns the number of detached wire ends.
+    pub fn remove_component_detach_wires(&mut self, id: usize) -> usize {
+        if id >= self.components.len() {
+            return 0;
+        }
+        let mut detached = 0usize;
+        let all_points: Vec<Vec<Point>> = self
+            .wires
+            .iter()
+            .map(|w| self.wire_points(w))
+            .collect();
+        let comp = self.components.get(id).cloned();
+        let pin_pos = |pin: u32| comp.as_ref().and_then(|c| c.pin_position(pin));
+        for (wi, w) in self.wires.iter_mut().enumerate() {
+            let from_hit = w.free_from.is_none() && w.from.element == id;
+            let to_hit = w.free_to.is_none() && w.to.element == id;
+            if !from_hit && !to_hit {
+                continue;
+            }
+            let pts = &all_points[wi];
+            if from_hit {
+                let p = pts.first().copied().or_else(|| pin_pos(w.from.pin));
+                if let Some(p) = p {
+                    w.free_from = Some(p);
+                    detached += 1;
+                }
+            }
+            if to_hit {
+                let p = pts.last().copied().or_else(|| pin_pos(w.to.pin));
+                if let Some(p) = p {
+                    w.free_to = Some(p);
+                    detached += 1;
+                }
+            }
+        }
+        // Rebuild endpoint indices and derived pins while detaching hits.
+        for w in &mut self.wires {
+            if w.free_from.is_none() {
+                if w.from.element > id {
+                    w.from.element -= 1;
+                }
+            }
+            if w.free_to.is_none() {
+                if w.to.element > id {
+                    w.to.element -= 1;
+                }
+            }
+            // Free ends no longer reference a component; keep a harmless stub.
+            if w.free_from.is_some() {
+                w.from = Endpoint { element: 0, pin: 0 };
+            }
+            if w.free_to.is_some() {
+                w.to = Endpoint { element: 0, pin: 0 };
+            }
+        }
+        self.components.remove(id);
+        for (i, c) in self.components.iter_mut().enumerate() {
+            c.id = i;
+        }
+        let old = std::mem::take(&mut self.derived_pins);
+        let mut new_map = HashMap::new();
+        for ((el, pin), p) in old {
+            if el == id {
+                continue;
+            }
+            let e = if el > id { el - 1 } else { el };
+            new_map.insert((e, pin), p);
+        }
+        self.derived_pins = new_map;
+        detached
+    }
+
     /// Create a wire between two pins, auto-routing it if both pins are known.
     pub fn add_wire(&mut self, from: Endpoint, to: Endpoint) -> usize {
         let pa = self.pin_position(from.element, from.pin);
@@ -906,6 +1060,8 @@ impl Schematic {
         self.wires.push(Wire {
             from,
             to,
+            free_from: None,
+            free_to: None,
             segments,
             color: 0,
             custom_color: None,

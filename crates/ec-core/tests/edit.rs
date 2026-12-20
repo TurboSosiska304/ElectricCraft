@@ -484,3 +484,79 @@ fn builtin_next_wave_geometry_labels_and_switch_pins() {
         Some("0.001 s")
     );
 }
+
+
+#[test]
+fn wire_detach_reattach_preserves_wire_and_json() {
+    let mut sch = Schematic::default();
+    let a = sch.add_builtin(1, Point::new(100, 100), 0);
+    let b = sch.add_builtin(1, Point::new(200, 100), 0);
+    let pa1 = sch.pin_position(a, 1).unwrap();
+    let pb0 = sch.pin_position(b, 0).unwrap();
+    let wi = sch.add_wire(
+        Endpoint { element: a, pin: 1 },
+        Endpoint { element: b, pin: 0 },
+    );
+    assert!(!sch.wires[wi].is_detached());
+    assert!(!sch.nets().is_empty());
+
+    // Detach the start end somewhere else: wire survives and becomes dangling.
+    let free = Point::new(90, 170);
+    assert!(sch.set_wire_end_free(wi, true, free));
+    assert_eq!(sch.wires.len(), 1);
+    assert!(sch.wires[wi].is_detached());
+    assert_eq!(sch.wires[wi].free_from, Some(free));
+    let pts = sch.wire_points(&sch.wires[wi]);
+    assert_eq!(pts.first().copied(), Some(free));
+    assert_eq!(pts.last().copied(), Some(pb0));
+    assert!(sch.nets().is_empty(), "detached wire joins no pins");
+
+    // The free endpoint survives .ecsch JSON roundtrip.
+    let json = ec_core::project::to_json(&sch, "detached").unwrap();
+    let (sch2, _) = ec_core::project::from_json(&json).unwrap();
+    assert_eq!(sch2.wires.len(), 1);
+    assert_eq!(sch2.wires[0].free_from, Some(free));
+    assert_eq!(sch2.wire_points(&sch2.wires[0]).first().copied(), Some(free));
+
+    // Attach the free end to another pin: connectivity returns.
+    assert!(sch.set_wire_end_pin(wi, true, Endpoint { element: a, pin: 1 }));
+    assert!(!sch.wires[wi].is_detached());
+    let pts = sch.wire_points(&sch.wires[wi]);
+    assert_eq!(pts.first().copied(), Some(pa1));
+    assert_eq!(pts.last().copied(), Some(pb0));
+    assert!(!sch.nets().is_empty());
+
+    // Detach both ends: still one wire, no nets.
+    assert!(sch.set_wire_end_free(wi, true, pa1));
+    assert!(sch.set_wire_end_free(wi, false, pb0));
+    assert_eq!(sch.wires.len(), 1);
+    assert_eq!(sch.wires[wi].free_from, Some(pa1));
+    assert_eq!(sch.wires[wi].free_to, Some(pb0));
+    assert!(sch.nets().is_empty());
+}
+
+#[test]
+fn deleting_component_can_keep_detached_wires() {
+    let mut sch = Schematic::default();
+    let a = sch.add_builtin(1, Point::new(100, 100), 0);
+    let b = sch.add_builtin(1, Point::new(200, 100), 0);
+    let old_a_pin = sch.pin_position(a, 1).unwrap();
+    let old_b_pin = sch.pin_position(b, 0).unwrap();
+    sch.add_wire(
+        Endpoint { element: a, pin: 1 },
+        Endpoint { element: b, pin: 0 },
+    );
+    let detached = sch.remove_component_detach_wires(a);
+    assert_eq!(detached, 1);
+    assert_eq!(sch.components.len(), 1);
+    assert_eq!(sch.components[0].id, 0);
+    assert_eq!(sch.wires.len(), 1, "wire kept after component deletion");
+    assert!(sch.wires[0].is_detached());
+    assert_eq!(sch.wires[0].free_from, Some(old_a_pin));
+    assert_eq!(sch.wires[0].free_to, None);
+    assert_eq!(sch.wires[0].to, Endpoint { element: 0, pin: 0 });
+    let pts = sch.wire_points(&sch.wires[0]);
+    assert_eq!(pts.first().copied(), Some(old_a_pin));
+    assert_eq!(pts.last().copied(), Some(old_b_pin));
+    assert!(sch.nets().is_empty());
+}

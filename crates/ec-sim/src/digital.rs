@@ -163,6 +163,9 @@ pub fn digital_input_pins(sch: &Schematic) -> Vec<DigitalInputPin> {
     // component geometry now knows every physical pin (0..15 plus trigger 16).
     let mut wired: std::collections::HashSet<(usize, u32)> = std::collections::HashSet::new();
     for w in &sch.wires {
+        if w.is_detached() {
+            continue;
+        }
         wired.insert((w.from.element, w.from.pin));
         wired.insert((w.to.element, w.to.pin));
     }
@@ -226,6 +229,9 @@ pub fn simulate_digital(sch: &Schematic, opts: &SimOptions) -> Result<DigitalRes
     // Only pins that are actually wired act as external digital inputs.
     let mut wired_pins: std::collections::HashSet<(usize, u32)> = std::collections::HashSet::new();
     for w in &sch.wires {
+        if w.is_detached() {
+            continue;
+        }
         wired_pins.insert((w.from.element, w.from.pin));
         wired_pins.insert((w.to.element, w.to.pin));
     }

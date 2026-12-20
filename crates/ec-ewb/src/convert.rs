@@ -233,6 +233,8 @@ fn parse_wire(block: &Block) -> Option<Wire> {
             element: pos[2] as usize,
             pin: pos[3] as u32,
         },
+        free_from: None,
+        free_to: None,
         segments,
         color: block.field_i64("colour").unwrap_or(0) as u32,
         custom_color: None,

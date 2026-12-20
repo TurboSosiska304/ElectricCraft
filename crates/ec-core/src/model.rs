@@ -341,7 +341,15 @@ pub struct Endpoint {
 pub struct Wire {
     pub from: Endpoint,
     pub to: Endpoint,
-    /// Stored route segments `(direction_code, length)` relative to `from`.
+    /// Detached `from` endpoint position (when set, `from` is ignored and this
+    /// wire end is free). Lets a wire be detached without deleting it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub free_from: Option<Point>,
+    /// Detached `to` endpoint position.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub free_to: Option<Point>,
+    /// Stored route segments `(direction_code, length)` relative to `from`
+    /// (or to `free_from` when the start side is detached).
     pub segments: Option<Vec<(u8, i32)>>,
     pub color: u32,
     /// Arbitrary custom color as `0xRRGGBB` (the 11th, custom palette entry).
@@ -351,6 +359,13 @@ pub struct Wire {
     pub node: String,
     pub x_factor: f64,
     pub y_factor: f64,
+}
+
+impl Wire {
+    /// True when at least one end is detached from its pin.
+    pub fn is_detached(&self) -> bool {
+        self.free_from.is_some() || self.free_to.is_some()
+    }
 }
 
 /// Direction code helpers. Codes: 1=+x, 2=+y, 4=-x, 8=-y, diagonals 3,6,9,12.
@@ -478,8 +493,8 @@ impl Schematic {
         wire: &Wire,
         pin: impl Fn(usize, u32) -> Option<Point>,
     ) -> Vec<Point> {
-        let pa = pin(wire.from.element, wire.from.pin);
-        let pb = pin(wire.to.element, wire.to.pin);
+        let pa = wire.free_from.or_else(|| pin(wire.from.element, wire.from.pin));
+        let pb = wire.free_to.or_else(|| pin(wire.to.element, wire.to.pin));
         match &wire.segments {
             Some(segs) if !segs.is_empty() => {
                 if let Some(start) = pa {
@@ -544,8 +559,12 @@ impl Schematic {
                     }
                     self.derived_pins.get(&(el, pin)).copied()
                 };
-                let pa = pin_of(wire.from.element, wire.from.pin);
-                let pb = pin_of(wire.to.element, wire.to.pin);
+                let pa = wire
+                    .free_from
+                    .or_else(|| pin_of(wire.from.element, wire.from.pin));
+                let pb = wire
+                    .free_to
+                    .or_else(|| pin_of(wire.to.element, wire.to.pin));
                 match (pa, pb) {
                     (Some(start), None) => {
                         let mut cur = start;
@@ -606,6 +625,10 @@ impl Schematic {
             i
         };
         for w in &self.wires {
+            // A detached wire end connects no pins; dangling wires do not join nets.
+            if w.is_detached() {
+                continue;
+            }
             let a = intern(w.from, &mut ids, &mut parent);
             let b = intern(w.to, &mut ids, &mut parent);
             let ra = find(a, &mut parent);

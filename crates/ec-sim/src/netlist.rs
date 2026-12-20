@@ -212,8 +212,11 @@ pub fn build_circuit(sch: &Schematic, opts: &SimOptions) -> Circuit {
             key(&mut dsu, &mut key_idx, &mut key_order, c.id, pin);
         }
     }
-    // Wires join pins.
+    // Wires join pins (detached wires are electrically open).
     for w in &sch.wires {
+        if w.is_detached() {
+            continue;
+        }
         let a = key(&mut dsu, &mut key_idx, &mut key_order, w.from.element, w.from.pin);
         let b = key(&mut dsu, &mut key_idx, &mut key_order, w.to.element, w.to.pin);
         dsu.union(a, b);

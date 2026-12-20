@@ -620,6 +620,18 @@ struct WireDrag {
     pushed: bool,
 }
 
+/// Dragging a wire endpoint off its pin (or onto another pin).
+struct WireEndDrag {
+    wire: usize,
+    from_side: bool,
+}
+
+/// Right-click menu on a wire with explicit detach/delete actions.
+struct WireContextMenu {
+    wire: usize,
+    screen_pos: Pos2,
+}
+
 struct App {
     doc: Option<LoadedDoc>,
     error: Option<String>,
@@ -643,6 +655,9 @@ struct App {
     redo_stack: Vec<Schematic>,
     drag: Option<DragState>,
     wire_drag: Option<WireDrag>,
+    wire_end_drag: Option<WireEndDrag>,
+    wire_context_menu: Option<WireContextMenu>,
+    wire_drag_pin: bool,
     palette_drag: Option<PaletteItem>,
     save_dialog: Option<SaveDialog>,
     wire_color_popup: Option<WireColorPopup>,
@@ -849,6 +864,9 @@ impl App {
             redo_stack: Vec::new(),
             drag: None,
             wire_drag: None,
+            wire_end_drag: None,
+            wire_context_menu: None,
+            wire_drag_pin: false,
             palette_drag: None,
             save_dialog: None,
             wire_color_popup: None,
@@ -933,8 +951,11 @@ impl App {
                 self.selection = None;
                 self.tool = Tool::Select;
                 self.wire_start = None;
+                self.wire_drag_pin = false;
                 self.drag = None;
                 self.wire_drag = None;
+                self.wire_end_drag = None;
+                self.wire_context_menu = None;
                 self.wire_color_popup = None;
                 self.component_props = None;
                 self.undo_stack.clear();
@@ -1046,6 +1067,9 @@ impl App {
         let mut mask = [false; 16];
         if let (Some(id), Some(doc)) = (self.logic_analyzer.element, self.doc.as_ref()) {
             for w in &doc.schematic.wires {
+                if w.is_detached() {
+                    continue;
+                }
                 for ep in [&w.from, &w.to] {
                     if ep.element == id && ep.pin < 16 {
                         mask[ep.pin as usize] = true;
@@ -1268,8 +1292,11 @@ impl App {
         self.selection = None;
         self.tool = Tool::Select;
         self.wire_start = None;
+        self.wire_drag_pin = false;
         self.drag = None;
         self.wire_drag = None;
+        self.wire_end_drag = None;
+        self.wire_context_menu = None;
         self.wire_color_popup = None;
         self.component_props = None;
         self.undo_stack.clear();
@@ -1328,6 +1355,9 @@ impl App {
         self.selection = None;
         self.drag = None;
         self.wire_drag = None;
+        self.wire_end_drag = None;
+        self.wire_drag_pin = false;
+        self.wire_context_menu = None;
         self.wire_start = None;
         self.wire_color_popup = None;
         self.component_props = None;
@@ -1345,6 +1375,9 @@ impl App {
         self.selection = None;
         self.drag = None;
         self.wire_drag = None;
+        self.wire_end_drag = None;
+        self.wire_drag_pin = false;
+        self.wire_context_menu = None;
         self.wire_start = None;
         self.wire_color_popup = None;
         self.component_props = None;
@@ -1385,6 +1418,53 @@ impl App {
         }
         self.selection = None;
         self.wire_start = None;
+        self.wire_drag_pin = false;
+        self.wire_end_drag = None;
+        self.wire_context_menu = None;
+        self.wire_color_popup = None;
+        self.component_props = None;
+        self.mark_changed();
+        self.status = msg;
+    }
+
+    /// Delete the selected component but keep its wires as dangling wires
+    /// (their former pin ends become free endpoints at the old pin positions).
+    fn edit_delete_preserve_wires(&mut self) {
+        let Some(Selection::Component(id)) = self.selection else {
+            self.edit_delete();
+            return;
+        };
+        if self.doc.is_none() {
+            return;
+        }
+        self.push_undo();
+        let msg;
+        if let Some(doc) = &mut self.doc {
+            let name = doc
+                .schematic
+                .element(id)
+                .map(|c| {
+                    if c.ref_id.is_empty() {
+                        format!("#{id}")
+                    } else {
+                        c.ref_id.clone()
+                    }
+                })
+                .unwrap_or_default();
+            let detached = doc.schematic.remove_component_detach_wires(id);
+            msg = format!(
+                "{} {name} — {} {detached}",
+                tr(self.lang, "Deleted", "Удалён"),
+                tr(self.lang, "wires detached:", "проводов отсоединено:"),
+            );
+        } else {
+            return;
+        }
+        self.selection = None;
+        self.wire_start = None;
+        self.wire_drag_pin = false;
+        self.wire_end_drag = None;
+        self.wire_context_menu = None;
         self.wire_color_popup = None;
         self.component_props = None;
         self.mark_changed();
@@ -1560,6 +1640,7 @@ impl App {
         let mut r_key = false;
         let mut w_key = false;
         let mut delete = false;
+        let mut delete_keep_wires = false;
         let mut undo = false;
         let mut redo = false;
         let mut save = false;
@@ -1599,6 +1680,7 @@ impl App {
                 }
                 if i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace) {
                     delete = true;
+                    delete_keep_wires = i.modifiers.shift;
                 }
                 if i.key_pressed(egui::Key::ArrowLeft) {
                     nudge.0 -= GRID;
@@ -1690,6 +1772,8 @@ impl App {
                 self.picker.open = false;
             } else if self.wire_color_popup.is_some() {
                 self.wire_color_popup = None;
+            } else if self.wire_context_menu.is_some() {
+                self.wire_context_menu = None;
             } else if self.component_props.is_some() {
                 self.component_props = None;
             } else if self.settings_open {
@@ -1746,7 +1830,11 @@ impl App {
             }
         }
         if delete {
-            self.edit_delete();
+            if delete_keep_wires {
+                self.edit_delete_preserve_wires();
+            } else {
+                self.edit_delete();
+            }
         }
         if nudge != (0, 0) {
             self.edit_nudge(nudge.0, nudge.1);
@@ -1799,18 +1887,21 @@ impl App {
             }
             Selection::Wire(i) => {
                 let w = doc.schematic.wires.get(i)?;
-                let names: Vec<String> = [w.from, w.to]
-                    .iter()
-                    .map(|ep| {
+                let end_name = |ep: Endpoint, free: bool| -> String {
+                    if free {
+                        "free".to_string()
+                    } else {
                         let r = doc
                             .schematic
                             .element(ep.element)
                             .map(|c| c.ref_id.clone())
                             .unwrap_or_default();
                         format!("{r}[{}].{}", ep.element, ep.pin)
-                    })
-                    .collect();
-                Some(format!("Selected wire: {} -> {}", names[0], names[1]))
+                    }
+                };
+                let a = end_name(w.from, w.free_from.is_some());
+                let b = end_name(w.to, w.free_to.is_some());
+                Some(format!("Selected wire: {a} -> {b}"))
             }
         }
     }
@@ -2081,13 +2172,13 @@ fn tool_hint(lang: Lang, mode: ControlMode, tool: Tool) -> String {
     match tool {
         Tool::Select if mode == ControlMode::Combined => tr(
             lang,
-            "Combined: drag a component body to move it, click a pin then another pin to connect a wire, drag wire segments to reroute; Esc / right-click cancels wire; R rotate, Del delete, Ctrl+Z undo",
-            "Комбинированный: перетаскивайте корпус компонента, кликайте по выводу → другому выводу для провода, тяните сегменты проводов; Esc / ПКМ — отмена провода; R — поворот, Del — удалить, Ctrl+Z — отмена",
+            "Combined: drag a body to move it; connect pins by click→click or press-hold-drag; select a wire and drag its end circle (or Alt+drag any end) to detach/reattach; right-click a wire for Detach; drag segments to reroute; Shift+Del deletes a part but keeps wires detached; R rotate, Ctrl+Z undo",
+            "Комбинированный: перетаскивайте корпус; выводы соединяйте клик→клик или нажмите-удерживайте-тяните; выделите провод и тяните кружок конца (или Alt+тяните любой конец) чтобы отсоединить/переприсоединить; ПКМ по проводу → Отсоединить; тяните сегменты; Shift+Del удаляет элемент, оставляя провода отсоединёнными; R — поворот, Ctrl+Z — отмена",
         ).to_string(),
         Tool::Select => tr(
             lang,
-            "Select: click to pick, drag a component to move it or drag a wire segment to route it ({GRID}-unit grid), R rotate, Del delete, W wire, Ctrl+Z undo",
-            "Выбор: клик — выбрать, перетаскивание — двигать компонент или сегмент провода ({GRID} ед.), R — поворот, Del — удалить, W — провод, Ctrl+Z — отмена",
+            "Select: click to pick; drag a component or wire segment ({GRID} grid); select a wire and drag its end circle (or Alt+drag an end) to detach/reattach; right-click wire to detach/delete; R rotate, Del delete, Shift+Del keep wires, W wire, Ctrl+Z undo",
+            "Выбор: клик — выбрать; перетаскивание — компонент или сегмент провода ({GRID} ед.); выделите провод и тяните кружок конца (или Alt+тяните конец) для отсоединения/переприсоединения; ПКМ по проводу — отсоединить/удалить; R — поворот, Del — удалить, Shift+Del — оставить провода, W — провод, Ctrl+Z — отмена",
         ).to_string(),
         Tool::Place(item) => format!(
             "{} {} — {}",
@@ -2097,8 +2188,8 @@ fn tool_hint(lang: Lang, mode: ControlMode, tool: Tool) -> String {
         ),
         Tool::Wire => tr(
             lang,
-            "Wire: click a pin of the first component, then a pin of the second; Esc / right-click cancel",
-            "Провод: клик по выводу первого компонента, затем по выводу второго; Esc / ПКМ — отмена",
+            "Wire: click pin→pin OR press and hold on a pin, drag to the second pin and release; Esc / right-click cancel",
+            "Провод: клик по выводу → второму выводу ИЛИ нажмите на вывод, удерживайте, протяните ко второму выводу и отпустите; Esc / ПКМ — отмена",
         ).to_string(),
     }
 }
@@ -2155,6 +2246,41 @@ fn hit_wire_at(sch: &Schematic, w: Vec2, tol: f32) -> Option<usize> {
         }
     }
     None
+}
+
+/// Find the nearest wire endpoint (within `tol`). Returns `(wire, from_side)`.
+fn wire_endpoint_at(
+    sch: &Schematic,
+    w: Vec2,
+    tol: f32,
+    only_wire: Option<usize>,
+) -> Option<(usize, bool)> {
+    let mut best: Option<(usize, bool, f32)> = None;
+    for (i, wire) in sch.wires.iter().enumerate() {
+        if only_wire.is_some() && only_wire != Some(i) {
+            continue;
+        }
+        let pts = sch.wire_points(wire);
+        if pts.len() < 2 {
+            continue;
+        }
+        let ends = [(true, pts[0]), (false, *pts.last().unwrap())];
+        for (from_side, p) in ends {
+            let d = (Vec2::new(p.x as f32, p.y as f32) - w).length();
+            if d <= tol && best.as_ref().map_or(true, |b| d < b.2) {
+                best = Some((i, from_side, d));
+            }
+        }
+    }
+    best.map(|(i, side, _)| (i, side))
+}
+
+fn pin_label(sch: &Schematic, ep: Endpoint) -> String {
+    match sch.element(ep.element) {
+        Some(c) if !c.ref_id.is_empty() => format!("{}.{}", c.ref_id, ep.pin),
+        Some(c) => format!("#{}.{}", c.id, ep.pin),
+        None => format!("?{}.{}", ep.element, ep.pin),
+    }
 }
 
 fn hit_pin_at(sch: &Schematic, w: Vec2, tol: f32) -> Option<(Endpoint, Vec2)> {
@@ -2421,8 +2547,12 @@ impl App {
                             self.edit_rotate(id);
                         }
                     }
-                    if tb_button(ui, tr(lang, "Delete", "Удалить"), false, tr(lang, "Delete selected component or wire (Del)", "Удалить выбранный компонент или провод (Del)")).clicked() {
-                        self.edit_delete();
+                    if tb_button(ui, tr(lang, "Delete", "Удалить"), false, tr(lang, "Delete selected component or wire (Del); Shift+Del keeps attached wires as detached", "Удалить выбранный компонент или провод (Del); Shift+Del оставляет подключённые провода отсоединёнными")).clicked() {
+                        if ui.input(|i| i.modifiers.shift) {
+                            self.edit_delete_preserve_wires();
+                        } else {
+                            self.edit_delete();
+                        }
                     }
                     ui.separator();
                     if tb_button(ui, tr(lang, "Undo", "Отмена"), false, tr(lang, "Undo (Ctrl+Z)", "Отменить (Ctrl+Z)")).clicked() {
@@ -2568,6 +2698,8 @@ impl App {
                         self.palette_drag = Some(item);
                         self.tool = Tool::Select;
                         self.wire_start = None;
+                        self.wire_drag_pin = false;
+                        self.wire_end_drag = None;
                         self.drag = None;
                         self.wire_drag = None;
                     }
@@ -2814,6 +2946,7 @@ impl App {
         let mut open_request = false;
         let mut open_wordgen_req: Option<usize> = None;
         let mut open_la_req: Option<usize> = None;
+        let mut open_wire_menu: Option<(usize, Pos2)> = None;
         {
             let App {
                 doc: doc_opt,
@@ -2826,6 +2959,9 @@ impl App {
                 redo_stack,
                 drag,
                 wire_drag,
+                wire_end_drag,
+                wire_context_menu,
+                wire_drag_pin,
                 palette_drag,
                 cursor_world,
                 auto_fit,
@@ -2931,50 +3067,142 @@ impl App {
                         }
                     }
 
-                    // Start dragging a component (Select tool).
-                    if response.drag_started_by(egui::PointerButton::Primary)
-                        && *tool == Tool::Select
-                    {
-                        // Use the press origin (not the already-moved pointer) so
-                        // thin symbols are still grabbed reliably.
+                    // Start dragging: selected wire endpoint (detach/reattach) or Alt+drag
+                    // any wire endpoint, component body, wire segment, or pin-drag wiring.
+                    if response.drag_started_by(egui::PointerButton::Primary) {
+                        *wire_context_menu = None;
                         let origin = ui
                             .input(|i| i.pointer.press_origin())
                             .or(pointer);
                         if let Some(p) = origin {
                             let w = xf.world(p);
-                            let pin_grabbed = combined_mode
-                                && hit_pin_at(sch, w, 10.0 / xf.zoom).is_some();
-                            if !pin_grabbed {
-                            if let Some(id) = hit_component_at(sch, w) {
-                                if let Some(c) = sch.element(id) {
-                                    let _ = c;
-                                    *drag = Some(DragState {
-                                        id,
-                                        start_cursor: w,
-                                        applied: Point::new(0, 0),
-                                        pushed: false,
+                            let started_endpoint = if *tool == Tool::Select {
+                                let alt_down = ui.input(|i| i.modifiers.alt);
+                                let selected_wire = match *selection {
+                                    Some(Selection::Wire(i)) => Some(i),
+                                    _ => None,
+                                };
+                                let ep_hit = if alt_down {
+                                    wire_endpoint_at(sch, w, 12.0 / xf.zoom, None)
+                                } else if let Some(sw) = selected_wire {
+                                    wire_endpoint_at(sch, w, 12.0 / xf.zoom, Some(sw))
+                                } else {
+                                    None
+                                };
+                                if let Some((wi, from_side)) = ep_hit {
+                                    let pos = snap_pt(Point::new(
+                                        w.x.round() as i32,
+                                        w.y.round() as i32,
+                                    ));
+                                    undo_stack.push(sch.clone());
+                                    redo_stack.clear();
+                                    doc.modified = true;
+                                    sch.set_wire_end_free(wi, from_side, pos);
+                                    *selection = Some(Selection::Wire(wi));
+                                    *wire_end_drag = Some(WireEndDrag {
+                                        wire: wi,
+                                        from_side,
                                     });
+                                    *drag = None;
+                                    *wire_drag = None;
+                                    *wire_start = None;
+                                    *wire_drag_pin = false;
+                                    *auto_fit = false;
+                                    status_override =
+                                        Some("Dragging wire end — release on a pin to attach, elsewhere to detach".to_string());
+                                    true
+                                } else {
+                                    false
                                 }
-                            } else if let Some(wi) = hit_wire_at(sch, w, 8.0 / xf.zoom) {
-                                let pts = sch.wire_points(&sch.wires[wi]);
-                                if let Some((seg, _)) = nearest_wire_segment(&pts, w) {
-                                    let horizontal = pts[seg].y == pts[seg + 1].y;
-                                    let vertical = pts[seg].x == pts[seg + 1].x;
-                                    if horizontal || vertical {
-                                        *selection = Some(Selection::Wire(wi));
-                                        *wire_drag = Some(WireDrag {
-                                            wire: wi,
-                                            seg,
-                                            horizontal,
-                                            start_points: pts,
-                                            start_cursor: w,
-                                            applied: 0,
-                                            pushed: false,
-                                        });
+                            } else {
+                                false
+                            };
+                            if !started_endpoint && *tool == Tool::Select {
+                                let pin_grabbed = combined_mode
+                                    && hit_pin_at(sch, w, 10.0 / xf.zoom).is_some();
+                                if !pin_grabbed {
+                                    if let Some(id) = hit_component_at(sch, w) {
+                                        if let Some(c) = sch.element(id) {
+                                            let _ = c;
+                                            *drag = Some(DragState {
+                                                id,
+                                                start_cursor: w,
+                                                applied: Point::new(0, 0),
+                                                pushed: false,
+                                            });
+                                        }
+                                    } else if let Some(wi) = hit_wire_at(sch, w, 8.0 / xf.zoom) {
+                                        let pts = sch.wire_points(&sch.wires[wi]);
+                                        if let Some((seg, _)) = nearest_wire_segment(&pts, w) {
+                                            let horizontal = pts[seg].y == pts[seg + 1].y;
+                                            let vertical = pts[seg].x == pts[seg + 1].x;
+                                            if horizontal || vertical {
+                                                *selection = Some(Selection::Wire(wi));
+                                                *wire_drag = Some(WireDrag {
+                                                    wire: wi,
+                                                    seg,
+                                                    horizontal,
+                                                    start_points: pts,
+                                                    start_cursor: w,
+                                                    applied: 0,
+                                                    pushed: false,
+                                                });
+                                            }
+                                        }
                                     }
                                 }
                             }
+                            if !started_endpoint
+                                && (*tool == Tool::Wire
+                                    || (combined_mode && *tool == Tool::Select))
+                                && wire_end_drag.is_none()
+                            {
+                                // Press-and-hold on a pin: drag to another pin and release
+                                // to complete the wire (click-click still works too).
+                                if let Some((ep, _)) = hit_pin_at(sch, w, 10.0 / xf.zoom) {
+                                    *wire_start = Some(ep);
+                                    *wire_drag_pin = true;
+                                    *drag = None;
+                                    *wire_drag = None;
+                                }
                             }
+                        }
+                    }
+
+                    // Live update / release of a wire-endpoint drag.
+                    if let Some((wi, from_side)) = wire_end_drag.as_ref().map(|d| (d.wire, d.from_side)) {
+                        if wi < sch.wires.len() {
+                            if let Some(p) = response.interact_pointer_pos().or(pointer) {
+                                let w = xf.world(p);
+                                let pos = snap_pt(Point::new(
+                                    w.x.round() as i32,
+                                    w.y.round() as i32,
+                                ));
+                                sch.set_wire_end_free(wi, from_side, pos);
+                                *auto_fit = false;
+                            }
+                            if response.drag_stopped_by(egui::PointerButton::Primary)
+                                || !response.dragged_by(egui::PointerButton::Primary)
+                            {
+                                let rel = ui.input(|i| i.pointer.latest_pos()).or(pointer);
+                                let mut attached = false;
+                                if let Some(p) = rel {
+                                    let w = xf.world(p);
+                                    if let Some((ep, _)) = hit_pin_at(sch, w, 12.0 / xf.zoom) {
+                                        attached = sch.set_wire_end_pin(wi, from_side, ep);
+                                    }
+                                }
+                                doc.nets = sch.nets();
+                                doc.modified = true;
+                                status_override = Some(if attached {
+                                    "Wire end attached".to_string()
+                                } else {
+                                    "Wire end detached".to_string()
+                                });
+                                *wire_end_drag = None;
+                            }
+                        } else {
+                            *wire_end_drag = None;
                         }
                     }
 
@@ -3062,6 +3290,7 @@ impl App {
                         || (response.dragged_by(egui::PointerButton::Primary)
                             && drag.is_none()
                             && wire_drag.is_none()
+                            && wire_end_drag.is_none()
                             && !press_on_pin
                             && *tool == Tool::Select)
                     {
@@ -3099,16 +3328,55 @@ impl App {
                         }
                     }
 
+                    // Release of a press-and-hold pin→pin wire drag.
+                    if response.drag_stopped_by(egui::PointerButton::Primary)
+                        && *wire_drag_pin
+                    {
+                        if let Some(start) = *wire_start {
+                            let rel = ui.input(|i| i.pointer.latest_pos()).or(pointer);
+                            if let Some(p) = rel {
+                                let w = xf.world(p);
+                                if let Some((ep, _)) = hit_pin_at(sch, w, 10.0 / xf.zoom) {
+                                    if ep != start {
+                                        undo_stack.push(sch.clone());
+                                        redo_stack.clear();
+                                        doc.modified = true;
+                                        let wi = sch.add_wire(start, ep);
+                                        doc.nets = sch.nets();
+                                        *selection = Some(Selection::Wire(wi));
+                                        status_override = Some("Wire added".to_string());
+                                    }
+                                }
+                            }
+                        }
+                        *wire_start = None;
+                        *wire_drag_pin = false;
+                    }
+
                     // Clicks: selection, placement and wiring.
                     if response.clicked_by(egui::PointerButton::Secondary) {
+                        *wire_context_menu = None;
                         if *tool != Tool::Select {
                             *tool = Tool::Select;
                             *wire_start = None;
+                            *wire_drag_pin = false;
                         } else if (*wire_start).is_some() {
                             *wire_start = None;
+                            *wire_drag_pin = false;
+                        } else if let Some(p) = response
+                            .interact_pointer_pos()
+                            .or(response.hover_pos())
+                            .or(pointer)
+                        {
+                            let w = xf.world(p);
+                            if let Some(wi) = hit_wire_at(sch, w, 6.0 / xf.zoom) {
+                                *selection = Some(Selection::Wire(wi));
+                                open_wire_menu = Some((wi, p));
+                            }
                         }
                     }
                     if response.clicked_by(egui::PointerButton::Primary) {
+                        *wire_context_menu = None;
                         let combined_wire = combined_mode
                             && *tool == Tool::Select
                             && (hovered_pin.is_some()
@@ -3119,9 +3387,11 @@ impl App {
                                 match *wire_start {
                                     None => {
                                         *wire_start = Some(ep);
+                                        *wire_drag_pin = false;
                                     }
                                     Some(start) if start == ep => {
                                         *wire_start = None;
+                                        *wire_drag_pin = false;
                                     }
                                     Some(start) => {
                                         undo_stack.push(sch.clone());
@@ -3131,6 +3401,7 @@ impl App {
                                         doc.nets = sch.nets();
                                         *selection = Some(Selection::Wire(wi));
                                         *wire_start = None;
+                                        *wire_drag_pin = false;
                                         status_override = Some("Wire added".to_string());
                                     }
                                 }
@@ -3144,6 +3415,7 @@ impl App {
                                     match *wire_start {
                                         None => {
                                             *wire_start = Some(ep);
+                                            *wire_drag_pin = false;
                                             status_override = Some(format!(
                                                 "Added input pin {} to dynamic gate — click the other pin",
                                                 new_pin
@@ -3151,12 +3423,14 @@ impl App {
                                         }
                                         Some(start) if start == ep => {
                                             *wire_start = None;
+                                            *wire_drag_pin = false;
                                         }
                                         Some(start) => {
                                             let wi = sch.add_wire(start, ep);
                                             doc.nets = sch.nets();
                                             *selection = Some(Selection::Wire(wi));
                                             *wire_start = None;
+                                            *wire_drag_pin = false;
                                             status_override = Some(
                                                 "Wired to new gate input".to_string(),
                                             );
@@ -3165,6 +3439,7 @@ impl App {
                                 }
                             } else if wire_start.is_some() {
                                 *wire_start = None;
+                                *wire_drag_pin = false;
                             }
                         } else {
                             match *tool {
@@ -3331,6 +3606,16 @@ impl App {
                             screen.clone(),
                             Stroke::new(w_base, if selected { symbols::SELECT } else { base }),
                         ));
+                        if selected {
+                            for sp in [*screen.first().unwrap(), *screen.last().unwrap()] {
+                                painter.circle_filled(sp, 4.2, Color32::from_rgb(250, 250, 252));
+                                painter.circle_stroke(
+                                    sp,
+                                    4.6,
+                                    Stroke::new(1.7_f32, symbols::SELECT),
+                                );
+                            }
+                        }
                     }
 
                     // Ghost preview for placement.
@@ -3470,6 +3755,10 @@ impl App {
             }
         }
 
+        if let Some((wire, screen_pos)) = open_wire_menu {
+            self.wire_context_menu = Some(WireContextMenu { wire, screen_pos });
+        }
+
         if let Some(id) = open_wordgen_req {
             self.open_wordgen(id);
         }
@@ -3545,6 +3834,9 @@ impl App {
 
         // ── wire color palette ──
         self.show_wire_color_popup(ctx);
+
+        // ── wire context menu (detach / delete) ──
+        self.show_wire_context_menu(ctx);
 
         // ── simulation panel ──
         self.show_simulation(ctx);
@@ -3872,6 +4164,238 @@ impl App {
         }
         if keep_open {
             self.wire_color_popup = Some(popup);
+        }
+    }
+
+    fn show_wire_context_menu(&mut self, ctx: &egui::Context) {
+        let Some(menu) = self.wire_context_menu.take() else {
+            return;
+        };
+        let Some(doc) = self.doc.as_ref() else {
+            return;
+        };
+        let Some(wire) = doc.schematic.wires.get(menu.wire).cloned() else {
+            return;
+        };
+        let pts = doc.schematic.wire_points(&wire);
+        if pts.len() < 2 {
+            return;
+        }
+        let start_pt = pts[0];
+        let end_pt = *pts.last().unwrap();
+        let from_label = pin_label(&doc.schematic, wire.from);
+        let to_label = pin_label(&doc.schematic, wire.to);
+        let lang = self.lang;
+        let screen = ctx.input(|i| i.screen_rect());
+        let pos = Pos2::new(
+            menu.screen_pos.x.clamp(8.0, (screen.right() - 300.0).max(8.0)),
+            menu.screen_pos.y.clamp(8.0, (screen.bottom() - 230.0).max(8.0)),
+        );
+        let mut action = 0u8; // 1 detach start, 2 detach end, 3 detach both, 4 delete
+        let mut keep_open = true;
+        egui::Window::new("wire_context_menu")
+            .id(egui::Id::new("wire_context_menu"))
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .fixed_pos(pos)
+            .frame(
+                Frame::default()
+                    .fill(PANEL_HI)
+                    .stroke(Stroke::new(1.1_f32, ACCENT))
+                    .corner_radius(10)
+                    .inner_margin(Margin::symmetric(12, 10)),
+            )
+            .show(ctx, |ui| {
+                ui.set_min_width(230.0);
+                ui.label(
+                    RichText::new(format!(
+                        "{} #{}",
+                        tr(lang, "Wire", "Провод"),
+                        menu.wire + 1
+                    ))
+                    .size(12.0)
+                    .strong()
+                    .color(TEXT),
+                );
+                ui.add_space(2.0);
+                if wire.free_from.is_none() {
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new(format!(
+                                    "{} {}",
+                                    tr(lang, "Detach from", "Отсоединить от"),
+                                    from_label
+                                ))
+                                .size(11.8)
+                                .color(TEXT),
+                            )
+                            .fill(PANEL)
+                            .stroke(Stroke::new(1.0_f32, BORDER))
+                            .corner_radius(6)
+                            .min_size(vec2(220.0, 25.0)),
+                        )
+                        .on_hover_text(tr(
+                            lang,
+                            "Keep the wire but free its start end (drag the free end to another pin to reattach)",
+                            "Оставить провод, но освободить начало (свободный конец можно перетащить на другой вывод)",
+                        ))
+                        .clicked()
+                    {
+                        action = 1;
+                    }
+                    ui.add_space(3.0);
+                } else {
+                    ui.label(
+                        RichText::new(format!(
+                            "{}: {} ({}, {})",
+                            tr(lang, "Start is detached", "Начало отсоединено"),
+                            from_label,
+                            start_pt.x,
+                            start_pt.y
+                        ))
+                        .size(10.5)
+                        .color(MUTED),
+                    );
+                    ui.add_space(3.0);
+                }
+                if wire.free_to.is_none() {
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new(format!(
+                                    "{} {}",
+                                    tr(lang, "Detach from", "Отсоединить от"),
+                                    to_label
+                                ))
+                                .size(11.8)
+                                .color(TEXT),
+                            )
+                            .fill(PANEL)
+                            .stroke(Stroke::new(1.0_f32, BORDER))
+                            .corner_radius(6)
+                            .min_size(vec2(220.0, 25.0)),
+                        )
+                        .on_hover_text(tr(
+                            lang,
+                            "Keep the wire but free its end (drag the free end to another pin to reattach)",
+                            "Оставить провод, но освободить конец (свободный конец можно перетащить на другой вывод)",
+                        ))
+                        .clicked()
+                    {
+                        action = 2;
+                    }
+                    ui.add_space(3.0);
+                } else {
+                    ui.label(
+                        RichText::new(format!(
+                            "{}: {} ({}, {})",
+                            tr(lang, "End is detached", "Конец отсоединён"),
+                            to_label,
+                            end_pt.x,
+                            end_pt.y
+                        ))
+                        .size(10.5)
+                        .color(MUTED),
+                    );
+                    ui.add_space(3.0);
+                }
+                if wire.free_from.is_none() && wire.free_to.is_none()
+                    && ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new(tr(lang, "Detach both ends", "Отсоединить оба конца"))
+                                    .size(11.8)
+                                    .color(TEXT),
+                            )
+                            .fill(PANEL)
+                            .stroke(Stroke::new(1.0_f32, BORDER))
+                            .corner_radius(6)
+                            .min_size(vec2(220.0, 25.0)),
+                        )
+                        .clicked()
+                {
+                    action = 3;
+                }
+                ui.add_space(5.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new(tr(lang, "Delete wire", "Удалить провод"))
+                                    .size(11.8)
+                                    .color(Color32::from_rgb(254, 202, 202)),
+                            )
+                            .fill(Color32::from_rgb(60, 30, 34))
+                            .stroke(Stroke::new(1.0_f32, ERR_RED))
+                            .corner_radius(6),
+                        )
+                        .clicked()
+                    {
+                        action = 4;
+                    }
+                    if ui
+                        .add(
+                            egui::Button::new(RichText::new(tr(lang, "Close", "Закрыть")).size(11.5).color(TEXT))
+                                .fill(PANEL)
+                                .stroke(Stroke::new(1.0_f32, BORDER))
+                                .corner_radius(6),
+                        )
+                        .clicked()
+                    {
+                        keep_open = false;
+                    }
+                });
+                ui.label(
+                    RichText::new(tr(
+                        lang,
+                        "Tip: select a wire and drag its end circle off the pin, or Alt+drag any wire end.",
+                        "Совет: выделите провод и потяните кружок на конце с вывода, или Alt+перетащите любой конец провода.",
+                    ))
+                    .size(10.0)
+                    .color(MUTED),
+                );
+            });
+        if action != 0 {
+            if self.doc.is_some() {
+                self.push_undo();
+                let mut msg = String::new();
+                if let Some(doc) = &mut self.doc {
+                    match action {
+                        1 => {
+                            doc.schematic.set_wire_end_free(menu.wire, true, start_pt);
+                            msg = tr(self.lang, "Detached wire start", "Начало провода отсоединено").to_string();
+                        }
+                        2 => {
+                            doc.schematic.set_wire_end_free(menu.wire, false, end_pt);
+                            msg = tr(self.lang, "Detached wire end", "Конец провода отсоединён").to_string();
+                        }
+                        3 => {
+                            doc.schematic.set_wire_end_free(menu.wire, true, start_pt);
+                            doc.schematic.set_wire_end_free(menu.wire, false, end_pt);
+                            msg = tr(self.lang, "Detached both wire ends", "Оба конца провода отсоединены").to_string();
+                        }
+                        4 => {
+                            doc.schematic.remove_wire(menu.wire);
+                            self.selection = None;
+                            msg = tr(self.lang, "Deleted wire", "Провод удалён").to_string();
+                        }
+                        _ => {}
+                    }
+                    doc.modified = true;
+                    doc.nets = doc.schematic.nets();
+                }
+                self.mark_changed();
+                if action != 4 {
+                    self.selection = Some(Selection::Wire(menu.wire));
+                }
+                self.status = msg;
+            }
+            keep_open = false;
+        }
+        if keep_open {
+            self.wire_context_menu = Some(menu);
         }
     }
 
@@ -6540,7 +7064,8 @@ impl App {
                         &[
                             "• Палитра сверху: выбери группу, затем компонент → клик по листу ставит его (R — поворот призрака, Esc/ПКМ — выход).",
                             "• Select: клик — выбор; перетаскивание компонента — перемещение по сетке 10; перетаскивание сегмента провода — развести/обойти провода (шаг 10); стрелки — сдвиг на 10, R — поворот 90°, Del — удалить.",
-                            "• Wire (W): клик по выводу первого компонента, затем по выводу второго.",
+                            "• Wire (W): клик по выводу первого компонента, затем по выводу второго — ИЛИ нажмите на вывод, удерживайте кнопку, протяните ко второму выводу и отпустите (в комбинированном режиме это работает и из Выбора).",
+                            "• Отсоединить провод, не удаляя его: выделите провод и потяните кружок на его конце с вывода (или Alt+перетащите любой конец) — свободный конец можно перетащить на другой вывод; либо ПКМ по проводу → «Отсоединить от …». Shift+Del удаляет компонент, оставляя его провода отсоединёнными.",
                             "• Двойной клик по компоненту в Select — свойства (Reference, номинал, единицы, Model).",
                             "• Компактная верхняя панель: файл/вид/приборы в первой строке, инструменты и палитра во второй; группа палитры выбирается выпадающим списком. Наведи на элемент палитры — всплывает подсказка с его изображением; элемент можно перетащить мышью прямо на лист или кликнуть и поставить кликом. Левая панель Browser сворачивается кнопкой ◀ и разворачивается узкой полосой ▶ (или клавишей B).",
                             "• Двойной клик по Word Generator или Logic Analyzer открывает современные тёмные приборные окна (перетаскиваются за заголовок, изменяются по размеру за правый нижний угол, любой край или угол). Word Generator: паттерн из .ewb загружается в список слов, двойной клик по строке открывает встроенное редактирование слова (ввод 10 → 0010, ABC → 0ABC); поля Edit/Initial/Final/Frequency редактируются, LED-биты и биты в Binary/ASCII меняют слово по адресу Edit, Pattern... показывает буфер слов и пресеты (Clear/Up/Down/Shift); Step/Burst/Cycle/Breakpoint реально прогоняют последовательность.",
@@ -6557,7 +7082,8 @@ impl App {
                         &[
                             "• Palette at the top: pick a group, then a component → click the sheet to place it (R rotates the ghost, Esc/right-click cancels).",
                             "• Select: click to pick; drag a component to move it on the 10-unit grid; drag a wire segment to reroute it (10-unit step); arrows nudge by 10, R rotates 90°, Del deletes.",
-                            "• Wire (W): click the first component pin, then the second component pin.",
+                            "• Wire (W): click the first component pin, then the second pin — OR press and hold on a pin, drag to the second pin and release (also works from Select in combined mode).",
+                            "• Detach a wire without deleting it: select the wire and drag its endpoint circle off the pin (or Alt+drag any end) — drag the free end onto another pin to reattach; or right-click a wire → Detach from …. Shift+Del deletes a component but keeps its wires as detached wires.",
                             "• Double-click a component in Select mode for properties (Reference, value, units, Model).",
                             "• Compact two-row toolbar: file/view/instruments in the first row, tools and palette in the second; choose the palette group from the dropdown. Hover a palette item for a rendered symbol preview; drag it onto the sheet or click to place. The left Browser panel collapses with ◀ and reopens with the narrow ▶ strip (or B).",
                             "• Double-click Word Generator or Logic Analyzer to open modern dark instrument windows (drag by the title bar, resize from any edge/corner or the painted bottom-right grip). Word Generator: the .ewb pattern loads into the word buffer, double-click a row to edit inline (10 → 0010, ABC → 0ABC); Edit/Initial/Final/Frequency fields are editable, LED and Binary/ASCII bits change the word at Edit, Pattern... shows the 16-bit buffer and presets (Clear/Up/Down/Shift); Step/Burst/Cycle/Breakpoint actually run the sequence.",
@@ -9538,6 +10064,176 @@ mod tests {
         frame(&ctx, &mut app, vec![key_ev(egui::Key::Escape, egui::Modifiers::NONE)], egui::Modifiers::NONE);
         assert!(app.wire_start.is_none());
         assert_eq!(app.tool, Tool::Select);
+    }
+
+    #[test]
+    fn press_drag_wires_and_drag_endpoint_detaches_without_deleting() {
+        let ctx = test_ctx();
+        let mut app = App::fresh(None);
+        app.new_blank();
+        app.control_mode = ControlMode::Combined;
+        app.tool = Tool::Select;
+        {
+            let doc = app.doc.as_mut().unwrap();
+            let a = doc.schematic.add_builtin(1, Point::new(0, 0), 0);
+            let b = doc.schematic.add_builtin(1, Point::new(120, 0), 0);
+            doc.schematic.components[a].ref_id = "R1".into();
+            doc.schematic.components[b].ref_id = "R2".into();
+            doc.nets = doc.schematic.nets();
+        }
+        for _ in 0..4 {
+            frame_plain(&ctx, &mut app);
+        }
+        let xf = xf_of(&app);
+        let (a1, b0) = {
+            let sch = &app.doc.as_ref().unwrap().schematic;
+            (
+                sch.pin_position(0, 1).unwrap(),
+                sch.pin_position(1, 0).unwrap(),
+            )
+        };
+        let start = xf.p(a1);
+        let end = xf.p(b0);
+        // Press and hold on pin 1 of R1, drag to pin 0 of R2, release.
+        frame(&ctx, &mut app, vec![Event::PointerMoved(start)], egui::Modifiers::NONE);
+        frame(&ctx, &mut app, vec![pointer_btn(start, true)], egui::Modifiers::NONE);
+        frame(&ctx, &mut app, vec![Event::PointerMoved(start + (end - start) * 0.5)], egui::Modifiers::NONE);
+        frame(&ctx, &mut app, vec![Event::PointerMoved(end)], egui::Modifiers::NONE);
+        frame(&ctx, &mut app, vec![pointer_btn(end, false)], egui::Modifiers::NONE);
+        frame_plain(&ctx, &mut app);
+        {
+            let sch = &app.doc.as_ref().unwrap().schematic;
+            assert_eq!(sch.wires.len(), 1, "press-hold-drag between pins creates a wire");
+            assert_eq!(sch.wires[0].from, Endpoint { element: 0, pin: 1 });
+            assert_eq!(sch.wires[0].to, Endpoint { element: 1, pin: 0 });
+        }
+        assert!(app.wire_start.is_none());
+        assert!(!app.wire_drag_pin);
+
+        // Select the wire by clicking its middle and inspect endpoint handles.
+        let mid = xf.p(Point::new(70, -10));
+        click(&ctx, &mut app, mid);
+        assert_eq!(app.selection, Some(Selection::Wire(0)));
+        // Drag the selected wire's start endpoint off the pin into empty space.
+        let free_target = start + Vec2::new(-70.0, 95.0);
+        frame(&ctx, &mut app, vec![Event::PointerMoved(start)], egui::Modifiers::NONE);
+        frame(&ctx, &mut app, vec![pointer_btn(start, true)], egui::Modifiers::NONE);
+        frame(&ctx, &mut app, vec![Event::PointerMoved(start + (free_target - start) * 0.5)], egui::Modifiers::NONE);
+        frame(&ctx, &mut app, vec![Event::PointerMoved(free_target)], egui::Modifiers::NONE);
+        frame(&ctx, &mut app, vec![pointer_btn(free_target, false)], egui::Modifiers::NONE);
+        frame_plain(&ctx, &mut app);
+        {
+            let sch = &app.doc.as_ref().unwrap().schematic;
+            assert_eq!(sch.wires.len(), 1, "detaching keeps the wire");
+            let w = &sch.wires[0];
+            assert!(w.is_detached());
+            assert!(w.free_from.is_some());
+            assert!(w.free_to.is_none());
+            let pts = sch.wire_points(w);
+            assert_ne!(pts.first().copied(), Some(a1));
+            assert_eq!(pts.last().copied(), Some(b0));
+            assert!(sch.nets().is_empty(), "detached wire connects no net");
+        }
+        // Drag the free endpoint back onto the original pin to reattach.
+        let free_world = app.doc.as_ref().unwrap().schematic.wire_points(&app.doc.as_ref().unwrap().schematic.wires[0])[0];
+        let free_screen = xf.p(free_world);
+        frame(&ctx, &mut app, vec![Event::PointerMoved(free_screen)], egui::Modifiers::NONE);
+        frame(&ctx, &mut app, vec![pointer_btn(free_screen, true)], egui::Modifiers::NONE);
+        frame(&ctx, &mut app, vec![Event::PointerMoved(free_screen + (start - free_screen) * 0.5)], egui::Modifiers::NONE);
+        frame(&ctx, &mut app, vec![Event::PointerMoved(start)], egui::Modifiers::NONE);
+        frame(&ctx, &mut app, vec![pointer_btn(start, false)], egui::Modifiers::NONE);
+        frame_plain(&ctx, &mut app);
+        {
+            let sch = &app.doc.as_ref().unwrap().schematic;
+            assert_eq!(sch.wires.len(), 1);
+            assert!(!sch.wires[0].is_detached(), "released on pin reattaches the wire");
+            assert_eq!(sch.wire_points(&sch.wires[0]).first().copied(), Some(a1));
+            assert!(!sch.nets().is_empty());
+        }
+        // Separate Wire tool also supports press-hold-drag between pins.
+        app.control_mode = ControlMode::Separate;
+        app.tool = Tool::Wire;
+        {
+            let doc = app.doc.as_mut().unwrap();
+            let c = doc.schematic.add_builtin(1, Point::new(240, 0), 0);
+            doc.schematic.components[c].ref_id = "R3".into();
+            doc.nets = doc.schematic.nets();
+        }
+        let xf = xf_of(&app);
+        let (r2out, r3in) = {
+            let sch = &app.doc.as_ref().unwrap().schematic;
+            (
+                xf.p(sch.pin_position(1, 1).unwrap()),
+                xf.p(sch.pin_position(2, 0).unwrap()),
+            )
+        };
+        frame(&ctx, &mut app, vec![Event::PointerMoved(r2out)], egui::Modifiers::NONE);
+        frame(&ctx, &mut app, vec![pointer_btn(r2out, true)], egui::Modifiers::NONE);
+        frame(&ctx, &mut app, vec![Event::PointerMoved(r2out + (r3in - r2out) * 0.5)], egui::Modifiers::NONE);
+        frame(&ctx, &mut app, vec![Event::PointerMoved(r3in)], egui::Modifiers::NONE);
+        frame(&ctx, &mut app, vec![pointer_btn(r3in, false)], egui::Modifiers::NONE);
+        frame_plain(&ctx, &mut app);
+        let sch = &app.doc.as_ref().unwrap().schematic;
+        assert_eq!(sch.wires.len(), 2, "Wire tool press-hold-drag creates a wire");
+        assert_eq!(sch.wires[1].from, Endpoint { element: 1, pin: 1 });
+        assert_eq!(sch.wires[1].to, Endpoint { element: 2, pin: 0 });
+        assert!(app.wire_start.is_none());
+    }
+
+    #[test]
+    fn wire_context_menu_and_shift_delete_keep_detached_wires() {
+        let ctx = test_ctx();
+        let mut app = App::fresh(None);
+        app.new_blank();
+        {
+            let doc = app.doc.as_mut().unwrap();
+            let a = doc.schematic.add_builtin(1, Point::new(0, 0), 0);
+            let b = doc.schematic.add_builtin(1, Point::new(120, 0), 0);
+            doc.schematic.add_wire(
+                Endpoint { element: a, pin: 1 },
+                Endpoint { element: b, pin: 0 },
+            );
+            doc.nets = doc.schematic.nets();
+        }
+        for _ in 0..4 {
+            frame_plain(&ctx, &mut app);
+        }
+        let xf = xf_of(&app);
+        let mid = xf.p(Point::new(70, -10));
+        // Right-click the wire opens detach/delete context menu.
+        frame(&ctx, &mut app, vec![Event::PointerMoved(mid)], egui::Modifiers::NONE);
+        let right_press = Event::PointerButton {
+            pos: mid,
+            button: egui::PointerButton::Secondary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let right_release = Event::PointerButton {
+            pos: mid,
+            button: egui::PointerButton::Secondary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&ctx, &mut app, vec![right_press], egui::Modifiers::NONE);
+        frame(&ctx, &mut app, vec![right_release], egui::Modifiers::NONE);
+        frame_plain(&ctx, &mut app);
+        assert!(app.wire_context_menu.is_some(), "right click on wire opens context menu");
+        frame(&ctx, &mut app, vec![key_ev(egui::Key::Escape, egui::Modifiers::NONE)], egui::Modifiers::NONE);
+        assert!(app.wire_context_menu.is_none());
+
+        // Shift+Delete on a component removes it but keeps its wire detached.
+        app.selection = Some(Selection::Component(0));
+        frame(
+            &ctx,
+            &mut app,
+            vec![key_ev(egui::Key::Delete, egui::Modifiers::SHIFT)],
+            egui::Modifiers::SHIFT,
+        );
+        frame_plain(&ctx, &mut app);
+        let sch = &app.doc.as_ref().unwrap().schematic;
+        assert_eq!(sch.components.len(), 1);
+        assert_eq!(sch.wires.len(), 1, "Shift+Delete preserves attached wires");
+        assert!(sch.wires[0].is_detached());
     }
 
 }
