@@ -226,22 +226,23 @@ pub fn digital_pin_offsets(name: &str) -> Option<Vec<(u32, i32, i32)>> {
             return Some(p);
         }
         "VDA" => {
-            // Video DAC: 8 data pins along the top, control left, output right.
+            // Video DAC: 8 data pins along the top, control left, output at pentagon tip.
             let mut p = Vec::new();
             for i in 0..8 {
                 p.push((i as u32, i as i32 * 10, 40));
             }
             p.push((8, -20, 20));
             p.push((9, -20, 0));
-            p.push((10, 100, 20));
+            p.push((10, 100, 10));
             return Some(p);
         }
         "MONO" => {
-            // Monostable: trigger/control inputs left, timing pins right/top.
+            // Monostable: VCC/RT-CT/CT/A1/A2 left, Q right top, inverted W right lower.
             return Some(vec![
                 (0, -20, 10),
                 (1, -20, 0),
                 (2, 70, 30),
+                (3, 60, 10),
                 (4, -20, 40),
                 (5, -20, 30),
                 (6, -20, 20),
@@ -389,7 +390,7 @@ fn analog_pin_offsets(name: &str, rotation: u8) -> Option<Vec<(u32, i32, i32)>> 
         ]),
         "MULT" => match rot {
             0 => Some(vec![(0, -20, 30), (1, -20, 0), (2, 60, 0)]),
-            6 => Some(vec![(0, 60, -10), (1, 20, 30), (2, -20, 20)]),
+            6 => Some(vec![(0, 60, -10), (1, 60, 20), (2, -20, 20)]),
             _ => None,
         },
         "DIAC" | "TRIAC" => Some(vec![(0, 10, 20), (1, 10, -20)]),

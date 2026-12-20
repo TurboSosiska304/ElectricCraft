@@ -139,8 +139,84 @@ impl Component {
         matches!(self.kind, ElementKind::Builtin(9))
     }
 
+    /// True when EWB stores the reference id as a legacy top-level `RefID`
+    /// line instead of inside `Common` (e.g. the 555VAR potentiometer `R0`).
+    pub fn has_legacy_top_ref(&self) -> bool {
+        self.extra
+            .iter()
+            .any(|(k, v)| k == "legacy_top_ref" && v == "1")
+    }
+
     /// Human readable primary value in EWB style, e.g. `3.3 k Ohm`, `0.01 uF`, `5 V`.
     pub fn value_label(&self) -> Option<String> {
+        if let ElementKind::External { library, name } = &self.kind {
+            if library.eq_ignore_ascii_case("ANALOG") {
+                match name.to_ascii_uppercase().as_str() {
+                    "POT" => {
+                        let key = self.values.first().copied().unwrap_or(0.0).round() as i32;
+                        let key = char::from_u32(key as u32)
+                            .filter(|c| c.is_ascii_graphic())
+                            .unwrap_or('?');
+                        let total = self.values.get(1).copied().unwrap_or(0.0);
+                        let pos = self.values.get(2).copied().unwrap_or(50.0);
+                        let unit = match self.model_units.get(1).copied().unwrap_or(0) {
+                            -1 => "Ohm",
+                            1 => "M Ohm",
+                            _ => "k Ohm",
+                        };
+                        return Some(format!(
+                            "[{key}]/{} {} /{}%",
+                            trim_plain(total),
+                            unit,
+                            trim_plain(pos)
+                        ));
+                    }
+                    "POLY" => {
+                        let terms = [
+                            (1usize, "V1"),
+                            (2, "V2"),
+                            (3, "V3"),
+                            (4, "V1^2"),
+                            (5, "V1V2"),
+                            (6, "V1V3"),
+                            (7, "V2^2"),
+                            (8, "V2V3"),
+                            (9, "V3^2"),
+                        ];
+                        let mut parts = Vec::new();
+                        for (idx, term) in terms {
+                            let coeff = self.values.get(idx).copied().unwrap_or(0.0);
+                            if coeff.abs() > 1e-12 {
+                                if (coeff - 1.0).abs() < 1e-9 {
+                                    parts.push(term.to_string());
+                                } else {
+                                    parts.push(format!("{}{}", trim_plain(coeff), term));
+                                }
+                            }
+                        }
+                        if parts.is_empty() {
+                            return None;
+                        }
+                        return Some(parts.join("+"));
+                    }
+                    "MULT" => {
+                        let a = self.values.first().copied().unwrap_or(1.0);
+                        let b = self.values.get(1).copied().unwrap_or(0.0);
+                        return Some(format!(
+                            "{} V/V/{} V",
+                            trim_plain(a),
+                            trim_plain(b)
+                        ));
+                    }
+                    "BEEPER" => {
+                        let f = self.values.first().copied().unwrap_or(0.0);
+                        return Some(format!("{} Hz", trim_plain(f)));
+                    }
+                    _ => return None,
+                }
+            }
+            return None;
+        }
         let v = *self.values.first()?;
         let code = self.model_units.first().copied().unwrap_or(0);
         let fmt = |val: f64, unit: &str| format!("{} {}", trim_plain(val), unit);
@@ -219,8 +295,17 @@ impl Component {
                 Some(fmt(v, u))
             }
             ElementKind::Builtin(18) => {
+                // EWB stores bulb power first (W), rated voltage second (V).
                 let p = self.values.get(1).copied().unwrap_or(0.0);
-                Some(format!("{} V/{} W", trim_plain(v), trim_plain(p)))
+                Some(format!("{} W/{} V", trim_plain(v), trim_plain(p)))
+            }
+            ElementKind::Builtin(20) => {
+                let a = self.values.get(1).copied().unwrap_or(0.0);
+                Some(format!("{} A", trim_plain(a)))
+            }
+            ElementKind::Builtin(21) => {
+                let t = self.values.get(2).copied().unwrap_or(0.0);
+                Some(format!("{} s", trim_plain(t)))
             }
             ElementKind::Builtin(8) | ElementKind::Builtin(39) | ElementKind::Builtin(9) => None,
             ElementKind::Macro { .. } => None,

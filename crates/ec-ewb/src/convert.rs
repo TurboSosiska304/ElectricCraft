@@ -167,6 +167,14 @@ fn parse_element(block: &Block, id: usize) -> Result<Component, EwbError> {
             }
         }
     }
+    // Legacy ExtComp records (notably ANALOG:pot in 555VAR) store RefID at
+    // top level instead of in Common; EWB renders it as an extra blue label.
+    if block.name() == "ExtComp"
+        && block.child("Common").is_none()
+        && block.field_str("RefID").is_some()
+    {
+        extra.push(("legacy_top_ref".to_string(), "1".to_string()));
+    }
 
     // MacroIcon stores its placement in Bounds [x1,y1,x2,y2]: the icon anchor
     // is (x2-21, y2-21), and each Terminal line is [pin, dir, dx, dy].

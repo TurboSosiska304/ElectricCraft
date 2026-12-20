@@ -480,8 +480,9 @@ pub fn build_circuit(sch: &Schematic, opts: &SimOptions) -> Circuit {
                 12 => push2(Kind::Ammeter, 0, 1),
                 13 => push2(Kind::Voltmeter, 0, 1),
                 18 => {
-                    let v = c.values.first().copied().unwrap_or(10.0);
-                    let p = c.values.get(1).copied().unwrap_or(25.0);
+                    // EWB bulb values: [power W, rated voltage V].
+                    let p = c.values.first().copied().unwrap_or(10.0);
+                    let v = c.values.get(1).copied().unwrap_or(25.0);
                     let r = if p > 0.0 { (v * v) / p } else { 4.0 };
                     push2(Kind::Resistor { r: r.max(1e-3) }, 0, 1);
                 }

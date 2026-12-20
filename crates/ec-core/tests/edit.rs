@@ -347,3 +347,140 @@ fn ewb_instrument_part_number_names_match_original_ewb() {
     assert_eq!(instrument_name(6), "Word Generator");
     assert_eq!(instrument_name(7), "Logic Analyzer");
 }
+
+
+#[test]
+fn analog_library_labels_and_mult_pin_geometry() {
+    use ec_core::edit::external_pin_offsets;
+    use ec_core::{Component, ElementKind};
+
+    let ext = |name: &str, values: Vec<f64>, units: Vec<i64>| Component {
+        id: 0,
+        kind: ElementKind::External {
+            library: "ANALOG".into(),
+            name: name.into(),
+        },
+        ref_id: "R1".into(),
+        position: Point::new(0, 0),
+        rotation: 0,
+        pins: None,
+        values,
+        model_units: units,
+        model_name: String::new(),
+        label: None,
+        status: 0,
+        extra: Vec::new(),
+    };
+
+    assert_eq!(
+        ext("pot", vec![67.0, 100.0, 40.0, 5.0], vec![0, -1, 0, 0]).value_label().as_deref(),
+        Some("[C]/100 Ohm /40%")
+    );
+    assert_eq!(
+        ext("pot", vec![86.0, 200.0, 60.0, 5.0], vec![0, -1, 0, 0]).value_label().as_deref(),
+        Some("[V]/200 Ohm /60%")
+    );
+    assert_eq!(
+        ext("pot", vec![82.0, 1.0, 50.0, 1.0], vec![0, 1, 0, 0]).value_label().as_deref(),
+        Some("[R]/1 M Ohm /50%")
+    );
+    assert_eq!(
+        ext("pot", vec![80.0, 40.0, 10.0, 1.0], vec![0]).value_label().as_deref(),
+        Some("[P]/40 k Ohm /10%")
+    );
+    assert_eq!(
+        ext("pot", vec![75.0, 1.0, 75.0, 1.0], vec![0]).value_label().as_deref(),
+        Some("[K]/1 k Ohm /75%")
+    );
+    let mut legacy = ext("pot", vec![82.0, 1.0, 50.0, 1.0], vec![0, 1, 0, 0]);
+    legacy.ref_id = "R0".into();
+    legacy.extra.push(("legacy_top_ref".into(), "1".into()));
+    assert!(legacy.has_legacy_top_ref());
+
+    // Polynomial source expression: V1 + V3, V1^2, V1V2, V1V3.
+    let poly = |terms: &[(usize, f64)]| {
+        let mut v = vec![0.0; 11];
+        for &(i, x) in terms {
+            v[i] = x;
+        }
+        ext("poly", v, vec![0]).value_label()
+    };
+    assert_eq!(poly(&[(1, 1.0), (3, 1.0)]).as_deref(), Some("V1+V3"));
+    assert_eq!(poly(&[(4, 1.0)]).as_deref(), Some("V1^2"));
+    assert_eq!(poly(&[(5, 1.0)]).as_deref(), Some("V1V2"));
+    assert_eq!(poly(&[(6, 1.0)]).as_deref(), Some("V1V3"));
+    assert_eq!(poly(&[]), None);
+
+    assert_eq!(
+        ext("mult", vec![1.0, 0.0, 0.0, 1.0, 0.0, 1.0], vec![0]).value_label().as_deref(),
+        Some("1 V/V/0 V")
+    );
+    assert_eq!(
+        ext("beeper", vec![200.0, 9.0, 0.05], vec![0]).value_label().as_deref(),
+        Some("200 Hz")
+    );
+    assert_eq!(ext("fwb", vec![], vec![]).value_label(), None);
+
+    // MULT rotation 6: pin 1 was at the wrong world endpoint in older tables.
+    let mut pins6 = external_pin_offsets("ANALOG", "mult", 6).unwrap();
+    pins6.sort_by_key(|(p, _, _)| *p);
+    assert_eq!(pins6, vec![(0, 60, -10), (1, 60, 20), (2, -20, 20)]);
+}
+
+
+#[test]
+fn builtin_next_wave_geometry_labels_and_switch_pins() {
+    use ec_core::catalog;
+    use ec_core::edit::external_pin_offsets;
+    use ec_core::{Component, ElementKind};
+
+    // VDA output sits at the pentagon tip (100, 10), not (100, 20).
+    let vda = external_pin_offsets("DIGITAL", "VDA", 0).unwrap();
+    assert!(vda.contains(&(10, 100, 10)));
+    // Monostable has the low-going W output on pin 3 at (60, 10).
+    let mono = external_pin_offsets("DIGITAL", "MONO", 0).unwrap();
+    assert!(mono.contains(&(3, 60, 10)));
+
+    // Transformer rot0 has four pins; SPDT switch rot0 has three contacts.
+    let tr = catalog::pin_offsets(14, 0).unwrap();
+    assert_eq!(tr, &[(0, -20, 20), (1, -20, -20), (2, 20, 20), (3, 20, -20)]);
+    let sw = catalog::pin_offsets(38, 0).unwrap();
+    assert_eq!(sw, &[(0, -20, 0), (1, 30, -10), (2, 30, 10)]);
+
+    let builtin = |pn: u32, values: Vec<f64>| Component {
+        id: 0,
+        kind: ElementKind::Builtin(pn),
+        ref_id: String::new(),
+        position: Point::new(0, 0),
+        rotation: 0,
+        pins: None,
+        values,
+        model_units: vec![0],
+        model_name: String::new(),
+        label: None,
+        status: 0,
+        extra: Vec::new(),
+    };
+    // EWB bulb stores power first (W), rated voltage second (V).
+    assert_eq!(
+        builtin(18, vec![10.0, 25.0]).value_label().as_deref(),
+        Some("10 W/25 V")
+    );
+    assert_eq!(
+        builtin(18, vec![200.0, 170.0]).value_label().as_deref(),
+        Some("200 W/170 V")
+    );
+    // Relay displays values[1] in A; time-delay switch displays values[2] in s.
+    assert_eq!(
+        builtin(20, vec![0.001, 0.01, 0.005, 1e-6]).value_label().as_deref(),
+        Some("0.01 A")
+    );
+    assert_eq!(
+        builtin(21, vec![0.0, 1.0, 0.1, 0.0]).value_label().as_deref(),
+        Some("0.1 s")
+    );
+    assert_eq!(
+        builtin(21, vec![0.0, 1.0, 0.001, 0.0]).value_label().as_deref(),
+        Some("0.001 s")
+    );
+}

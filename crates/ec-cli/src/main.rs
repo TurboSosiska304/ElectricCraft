@@ -278,6 +278,13 @@ fn cmd_sim(
         uic,
         ..SimOptions::default()
     };
+    // EWB SPDT switches store the connected throw in status: 1 = pin 1 (closed in
+    // SimOptions), 2 = pin 2 (default open mapping). Match the desktop app.
+    for c in &sch.components {
+        if matches!(c.kind, ec_core::ElementKind::Builtin(38)) && c.status == 1 {
+            opts.closed_switches.insert(c.id);
+        }
+    }
     for tok in close {
         let id = if let Ok(n) = tok.parse::<usize>() {
             n

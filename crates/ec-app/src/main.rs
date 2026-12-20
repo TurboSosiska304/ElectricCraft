@@ -1157,6 +1157,27 @@ impl App {
         self.sim.input_pins = digital_input_pins(&doc.schematic);
         let valid: HashSet<usize> = self.sim.switches.iter().map(|s| s.comp_id).collect();
         self.sim.closed_switches.retain(|id| valid.contains(id));
+        // SPDT switch status selects the connected throw: status 1 = pin 1, status 2 = pin 2.
+        let switch_status: HashMap<usize, i32> = doc
+            .schematic
+            .components
+            .iter()
+            .filter(|c| matches!(c.kind, ElementKind::Builtin(38)))
+            .map(|c| (c.id, c.status))
+            .collect();
+        let seed: Vec<(usize, bool)> = self
+            .sim
+            .switches
+            .iter()
+            .map(|sw| (sw.comp_id, switch_status.get(&sw.comp_id).copied().unwrap_or(0) == 1))
+            .collect();
+        for (id, closed) in seed {
+            if closed {
+                self.sim.closed_switches.insert(id);
+            } else {
+                self.sim.closed_switches.remove(&id);
+            }
+        }
         for pin in &self.sim.input_pins {
             self.sim
                 .digital_inputs
@@ -1557,6 +1578,45 @@ impl App {
             }
         });
 
+        // Component hotkeys: SPDT switches store an ASCII key in values[0].
+        if !typing {
+            let mut toggle_ids: Vec<usize> = Vec::new();
+            if !ctx.input(|i| i.modifiers.ctrl || i.modifiers.command || i.modifiers.alt) {
+                if let Some(doc) = &self.doc {
+                    for c in &doc.schematic.components {
+                        if !matches!(c.kind, ElementKind::Builtin(38)) {
+                            continue;
+                        }
+                        let code = c.values.first().copied().unwrap_or(0.0).round() as u32;
+                        let Some(ch) = char::from_u32(code) else { continue };
+                        let name = ch.to_string();
+                        let Some(key) = egui::Key::from_name(&name) else { continue };
+                        if ctx.input(|i| i.key_pressed(key)) {
+                            toggle_ids.push(c.id);
+                        }
+                    }
+                }
+            }
+            if !toggle_ids.is_empty() {
+                if let Some(doc) = &mut self.doc {
+                    self.undo_stack.push(doc.schematic.clone());
+                    self.redo_stack.clear();
+                    for id in toggle_ids {
+                        if let Some(c) = doc.schematic.components.iter_mut().find(|c| c.id == id) {
+                            c.status = if c.status == 1 { 2 } else { 1 };
+                        }
+                    }
+                    doc.modified = true;
+                    doc.nets = doc.schematic.nets();
+                }
+                self.refresh_sim_targets();
+                if let Some(doc) = &self.doc {
+                    let sch = doc.schematic.clone();
+                    run_simulation(&mut self.sim, Some(&sch));
+                }
+                self.status = tr(self.lang, "Switch toggled", "Ключ переключён").to_string();
+            }
+        }
         if help {
             self.help_open = !self.help_open;
         }
@@ -3584,6 +3644,7 @@ impl App {
         let sch_opt = doc.as_ref().map(|d| &d.schematic);
         let mut open = sim.open;
         let mut run_clicked = false;
+        let mut switch_toggle: Option<(usize, bool)> = None;
         {
             let SimPanel {
                 mode,
@@ -3669,6 +3730,7 @@ impl App {
                                     } else {
                                         closed_switches.remove(&sw.comp_id);
                                     }
+                                    switch_toggle = Some((sw.comp_id, is_closed));
                                 }
                             }
                         });
@@ -3854,6 +3916,14 @@ impl App {
         sim.open = open;
         if run_clicked {
             run_simulation(sim, sch_opt);
+        }
+        if let Some((id, closed)) = switch_toggle {
+            if let Some(d) = doc.as_mut() {
+                if let Some(c) = d.schematic.components.iter_mut().find(|c| c.id == id) {
+                    c.status = if closed { 1 } else { 2 };
+                    d.modified = true;
+                }
+            }
         }
     }
 
@@ -5801,8 +5871,8 @@ impl App {
                         18 => {
                             while props.values.len() < 2 { props.values.push(0.0); }
                             shown = true;
-                            value_drag(ui, "Rated voltage (V):", &mut props.values[0]);
-                            value_drag(ui, "Power (W):", &mut props.values[1]);
+                            value_drag(ui, "Power (W):", &mut props.values[0]);
+                            value_drag(ui, "Rated voltage (V):", &mut props.values[1]);
                         }
                         8 | 9 | 38 | 39 => {}
                         _ => {
@@ -8991,6 +9061,48 @@ mod tests {
         assert_eq!(app.lang, Lang::En);
         assert!(!app.gost_style);
         frame_plain(&ctx, &mut app);
+    }
+
+    #[test]
+    fn ui_switch_status_seeds_simulation_and_hotkey_toggles_blade() {
+        let ctx = test_ctx();
+        let mut app = App::fresh(None);
+        app.new_blank();
+        let doc = app.doc.as_mut().unwrap();
+        let sw = doc.schematic.add_builtin(38, Point::new(100, 100), 0);
+        let mut c = doc.schematic.components[sw].clone();
+        c.values = vec![b'R' as f64];
+        c.status = 2;
+        doc.schematic.components[sw] = c;
+        doc.nets = doc.schematic.nets();
+        app.refresh_sim_targets();
+        assert_eq!(app.sim.switches.len(), 1);
+        assert!(
+            !app.sim.closed_switches.contains(&sw),
+            "status 2 selects throw 2 (pin 2), not pin 1"
+        );
+        // Seed a second switch with status 1 -> closed set contains it.
+        let doc = app.doc.as_mut().unwrap();
+        let sw1 = doc.schematic.add_builtin(38, Point::new(240, 100), 0);
+        let mut c = doc.schematic.components[sw1].clone();
+        c.values = vec![b'S' as f64];
+        c.status = 1;
+        doc.schematic.components[sw1] = c;
+        doc.nets = doc.schematic.nets();
+        app.refresh_sim_targets();
+        assert!(app.sim.closed_switches.contains(&sw1));
+        // Press R: switch sw toggles status 2 -> 1 and the simulation set follows.
+        for _ in 0..3 {
+            frame_plain(&ctx, &mut app);
+        }
+        frame(&ctx, &mut app, vec![key_ev(egui::Key::R, egui::Modifiers::NONE)], egui::Modifiers::NONE);
+        assert_eq!(app.doc.as_ref().unwrap().schematic.components[sw].status, 1);
+        assert!(app.sim.closed_switches.contains(&sw));
+        // Press R again: status 1 -> 2 and removed from closed set.
+        frame_plain(&ctx, &mut app);
+        frame(&ctx, &mut app, vec![key_ev(egui::Key::R, egui::Modifiers::NONE)], egui::Modifiers::NONE);
+        assert_eq!(app.doc.as_ref().unwrap().schematic.components[sw].status, 2);
+        assert!(!app.sim.closed_switches.contains(&sw));
     }
 
 }
