@@ -16,7 +16,7 @@ use eframe::egui::{
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use settings::{tr, AppSettings, Lang, SymbolStyle};
+use settings::{tr, AppSettings, ControlMode, Lang, SymbolStyle};
 use symbols::{PainterCtx, Xf};
 
 // ───────────────────────────── theme ─────────────────────────────
@@ -652,6 +652,8 @@ struct App {
     gost_style: bool,
     lang: Lang,
     grid_snap: bool,
+    control_mode: ControlMode,
+    circuit_power_on: bool,
     settings_error: Option<String>,
     sim: SimPanel,
     wordgen: WordGenUi,
@@ -784,12 +786,20 @@ impl App {
         if start_blank && app.doc.is_none() {
             app.new_blank();
         }
+        if std::env::var_os("EC_POWER_ON").is_some() {
+            app.set_circuit_power(true);
+        }
         app
     }
 
     fn apply_settings(&mut self, s: &AppSettings) {
         self.lang = s.language;
         self.gost_style = s.symbol_style == SymbolStyle::Gost;
+        self.control_mode = s.control_mode;
+        if self.control_mode == ControlMode::Combined && self.tool == Tool::Wire {
+            self.tool = Tool::Select;
+            self.wire_start = None;
+        }
         self.show_grid = s.show_grid;
         self.grid_snap = s.grid_snap;
         if self.doc.is_none() {
@@ -806,6 +816,7 @@ impl App {
         AppSettings {
             language: self.lang,
             symbol_style: if self.gost_style { SymbolStyle::Gost } else { SymbolStyle::Ewb },
+            control_mode: self.control_mode,
             show_grid: self.show_grid,
             grid_snap: self.grid_snap,
         }
@@ -847,6 +858,8 @@ impl App {
             gost_style: false,
             lang: Lang::default(),
             grid_snap: true,
+            control_mode: ControlMode::Separate,
+            circuit_power_on: false,
             settings_error: None,
             sim: SimPanel::default(),
             wordgen: WordGenUi::default(),
@@ -926,6 +939,7 @@ impl App {
                 self.component_props = None;
                 self.undo_stack.clear();
                 self.redo_stack.clear();
+                self.circuit_power_on = false;
                 self.sim.open = false;
                 self.sim.result = None;
                 self.sim.show_traces.clear();
@@ -1019,6 +1033,7 @@ impl App {
     }
 
     fn run_digital_silent(&mut self) {
+        self.circuit_power_on = true;
         self.sync_wordgen_inputs();
         if let Some(sch) = self.doc.as_ref().map(|d| d.schematic.clone()) {
             self.sim.mode = SimMode::Digital;
@@ -1096,6 +1111,7 @@ impl App {
     }
 
     fn run_digital_step(&mut self) {
+        self.circuit_power_on = true;
         self.sync_la_connected();
         self.sync_wordgen_inputs();
         if let Some(sch) = self.doc.as_ref().map(|d| d.schematic.clone()) {
@@ -1120,6 +1136,7 @@ impl App {
     }
 
     fn wordgen_burst(&mut self) {
+        self.circuit_power_on = true;
         self.sync_la_connected();
         let initial = self.wordgen.initial;
         let final_word = self.wordgen.final_word.max(initial);
@@ -1143,6 +1160,47 @@ impl App {
         }
         self.wordgen.list_scroll =
             ensure_row_visible(self.wordgen.list_scroll, self.wordgen.current_addr, self.wordgen.list_rows.max(1));
+    }
+
+    /// Top-right power switch: activates/deactivates the schematic simulation.
+    fn set_circuit_power(&mut self, on: bool) {
+        if !on {
+            self.circuit_power_on = false;
+            self.sim.result = None;
+            self.sim.show_traces.clear();
+            self.wordgen.cycle = false;
+            self.status = tr(
+                self.lang,
+                "Circuit OFF — simulation stopped",
+                "Схема ВЫКЛ — моделирование остановлено",
+            )
+            .to_string();
+            return;
+        }
+        let Some(sch) = self.doc.as_ref().map(|d| d.schematic.clone()) else {
+            self.status = tr(
+                self.lang,
+                "No schematic loaded — open or create a circuit first",
+                "Схема не открыта — сначала откройте или создайте схему",
+            )
+            .to_string();
+            return;
+        };
+        self.refresh_sim_targets();
+        self.sync_wordgen_inputs();
+        // Default DC mode on a purely digital sheet (gates/probes/instruments)
+        // activates the digital solver without forcing the user to pick a mode.
+        if self.sim.mode == SimMode::Dc && schematic_is_pure_digital(&sch) {
+            self.sim.mode = SimMode::Digital;
+        }
+        self.circuit_power_on = true;
+        run_simulation(&mut self.sim, Some(&sch));
+        self.status = tr(
+            self.lang,
+            "Circuit ON — simulation active",
+            "Схема ВКЛ — моделирование запущено",
+        )
+        .to_string();
     }
 
     fn refresh_sim_targets(&mut self) {
@@ -1217,6 +1275,7 @@ impl App {
         self.undo_stack.clear();
         self.redo_stack.clear();
         self.sim.open = false;
+        self.circuit_power_on = false;
         self.sim.result = None;
         self.sim.show_traces.clear();
         self.sim.node_names.clear();
@@ -1610,9 +1669,11 @@ impl App {
                     doc.nets = doc.schematic.nets();
                 }
                 self.refresh_sim_targets();
-                if let Some(doc) = &self.doc {
-                    let sch = doc.schematic.clone();
-                    run_simulation(&mut self.sim, Some(&sch));
+                if self.circuit_power_on {
+                    if let Some(doc) = &self.doc {
+                        let sch = doc.schematic.clone();
+                        run_simulation(&mut self.sim, Some(&sch));
+                    }
                 }
                 self.status = tr(self.lang, "Switch toggled", "Ключ переключён").to_string();
             }
@@ -1643,6 +1704,10 @@ impl App {
                 self.save_dialog = None;
             } else if self.tool != Tool::Select {
                 self.tool = Tool::Select;
+                self.wire_start = None;
+                self.drag = None;
+                self.wire_drag = None;
+            } else if self.wire_start.is_some() {
                 self.wire_start = None;
                 self.drag = None;
                 self.wire_drag = None;
@@ -1789,6 +1854,117 @@ fn build_doc(imp: ImportedEwb, path: &Path, load_ms: f64) -> LoadedDoc {
 
 // ───────────────────────────── widgets ─────────────────────────────
 
+/// Top-right EWB-style circuit power switch (ON = schematic active).
+fn power_switch(ui: &mut Ui, on: bool, lang: Lang) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(vec2(88.0, 22.0), Sense::click());
+    let hint = if on {
+        tr(
+            lang,
+            "Circuit power ON — click to deactivate the schematic",
+            "Питание схемы ВКЛ — нажмите, чтобы выключить схему",
+        )
+    } else {
+        tr(
+            lang,
+            "Circuit power OFF — click to activate the schematic and run simulation",
+            "Питание схемы ВЫКЛ — нажмите, чтобы включить схему и запустить моделирование",
+        )
+    };
+    let resp = resp.on_hover_text(hint).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let p = ui.painter();
+    let border = if on {
+        Color32::from_rgb(52, 211, 153)
+    } else {
+        Color32::from_rgb(248, 113, 113)
+    };
+    let fill = if on {
+        Color32::from_rgb(18, 56, 43)
+    } else {
+        Color32::from_rgb(62, 31, 35)
+    };
+    p.rect(
+        rect,
+        CornerRadius::same(6),
+        fill,
+        Stroke::new(1.0_f32, if resp.hovered() { border } else { BORDER }),
+        StrokeKind::Inside,
+    );
+    // Custom power glyph (arc with top gap + vertical stem) so it never
+    // depends on a font having U+23FB.
+    let icon_c = pos2(rect.left() + 12.0, rect.center().y);
+    let mut arc = Vec::new();
+    for i in 0..=20 {
+        let ang = -std::f32::consts::FRAC_PI_2
+            + 0.55
+            + (std::f32::consts::TAU - 1.1) * (i as f32 / 20.0);
+        arc.push(icon_c + vec2(ang.cos() * 4.8, ang.sin() * 4.8));
+    }
+    p.add(Shape::line(arc, Stroke::new(1.4_f32, border)));
+    p.line_segment(
+        [icon_c + vec2(0.0, -5.6), icon_c + vec2(0.0, -0.5)],
+        Stroke::new(1.4_f32, border),
+    );
+    let label = if on {
+        tr(lang, "ON", "ВКЛ")
+    } else {
+        tr(lang, "OFF", "ВЫКЛ")
+    };
+    p.text(
+        pos2(rect.left() + 22.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(10.5),
+        if on {
+            Color32::from_rgb(167, 243, 208)
+        } else {
+            Color32::from_rgb(254, 202, 202)
+        },
+    );
+    let track = Rect::from_min_size(
+        pos2(rect.right() - 34.0, rect.center().y - 7.0),
+        vec2(28.0, 14.0),
+    );
+    p.rect_filled(
+        track,
+        CornerRadius::same(7),
+        if on {
+            Color32::from_rgb(16, 185, 129)
+        } else {
+            Color32::from_rgb(75, 85, 99)
+        },
+    );
+    let knob_x = if on {
+        track.right() - 7.0
+    } else {
+        track.left() + 7.0
+    };
+    p.circle_filled(
+        pos2(knob_x, track.center().y),
+        5.0,
+        Color32::from_rgb(240, 244, 248),
+    );
+    resp.clicked()
+}
+
+/// True when a sheet consists only of digital logic, probes and digital
+/// instruments (so the power switch can pick Digital mode automatically).
+fn schematic_is_pure_digital(sch: &Schematic) -> bool {
+    let mut has_digital = false;
+    for c in &sch.components {
+        match &c.kind {
+            ElementKind::External { library, .. } if library.eq_ignore_ascii_case("DIGITAL") => {
+                has_digital = true;
+            }
+            ElementKind::External { .. } => return false,
+            ElementKind::Builtin(8 | 9 | 39) => {}
+            ElementKind::Instrument(6 | 7) => has_digital = true,
+            ElementKind::Instrument(_) => return false,
+            _ => return false,
+        }
+    }
+    has_digital
+}
+
 fn tb_button(ui: &mut Ui, label: &str, active: bool, hint: &str) -> egui::Response {
     let fill = if active { ACCENT_DIM } else { PANEL_HI };
     let stroke = Stroke::new(1.0_f32, if active { ACCENT } else { BORDER });
@@ -1901,8 +2077,13 @@ fn fmt_bytes(n: usize) -> String {
     }
 }
 
-fn tool_hint(lang: Lang, tool: Tool) -> String {
+fn tool_hint(lang: Lang, mode: ControlMode, tool: Tool) -> String {
     match tool {
+        Tool::Select if mode == ControlMode::Combined => tr(
+            lang,
+            "Combined: drag a component body to move it, click a pin then another pin to connect a wire, drag wire segments to reroute; Esc / right-click cancels wire; R rotate, Del delete, Ctrl+Z undo",
+            "Комбинированный: перетаскивайте корпус компонента, кликайте по выводу → другому выводу для провода, тяните сегменты проводов; Esc / ПКМ — отмена провода; R — поворот, Del — удалить, Ctrl+Z — отмена",
+        ).to_string(),
         Tool::Select => tr(
             lang,
             "Select: click to pick, drag a component to move it or drag a wire segment to route it ({GRID}-unit grid), R rotate, Del delete, W wire, Ctrl+Z undo",
@@ -2088,6 +2269,7 @@ impl App {
         let mut do_grid = false;
         let mut do_left = false;
         let mut do_center = false;
+        let mut do_power_toggle = false;
         let mut pending_open: Option<PathBuf> = None;
 
         // ── compact top toolbar (single row of file/view/instrument commands) ──
@@ -2155,10 +2337,14 @@ impl App {
                     if tb_button(ui, tr(lang, "Help", "Справка"), self.help_open, tr(lang, "Quick guide and testing checklist (F1)", "Краткая справка и чек-лист (F1)")).clicked() {
                         self.help_open = !self.help_open;
                     }
-                    if tb_button(ui, tr(lang, "Settings", "Настройки"), self.settings_open, tr(lang, "Settings: language, symbol style, grid (Ctrl+,)", "Настройки: язык, стиль символов, сетка (Ctrl+,)")).clicked() {
+                    if tb_button(ui, tr(lang, "Settings", "Настройки"), self.settings_open, tr(lang, "Settings: language, control mode, symbol style, grid (Ctrl+,)", "Настройки: язык, режим управления, стиль символов, сетка (Ctrl+,)")).clicked() {
                         self.settings_open = !self.settings_open;
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if power_switch(ui, self.circuit_power_on, lang) {
+                            do_power_toggle = true;
+                        }
+                        ui.add_space(2.0);
                         if let Some(doc) = &self.doc {
                             let dirty = doc.modified || doc.is_new;
                             let name = if doc.is_new {
@@ -2181,6 +2367,11 @@ impl App {
                 });
             });
 
+        if do_power_toggle {
+            let target = !self.circuit_power_on;
+            self.set_circuit_power(target);
+        }
+
         // ── compact tools + palette row ──
         let mut palette_group = self.palette_group;
         let gost_style = self.gost_style;
@@ -2195,12 +2386,31 @@ impl App {
                 ui.spacing_mut().button_padding = vec2(7.0, 3.0);
                 ui.horizontal(|ui| {
                     let select_active = matches!(self.tool, Tool::Select);
-                    if tb_button(ui, tr(lang, "Select", "Выбор"), select_active, tr(lang, "Select / move components (Esc)", "Выбор / перемещение компонентов (Esc)")).clicked() {
+                    let combined_ctrl = self.control_mode == ControlMode::Combined;
+                    let select_hint = if combined_ctrl {
+                        tr(
+                            lang,
+                            "Select in combined mode: move components, click pin→pin to wire (Esc)",
+                            "Выбор в комбинированном режиме: двигать компоненты, клик по выводам — провод (Esc)",
+                        )
+                    } else {
+                        tr(lang, "Select / move components (Esc)", "Выбор / перемещение компонентов (Esc)")
+                    };
+                    if tb_button(ui, tr(lang, "Select", "Выбор"), select_active, select_hint).clicked() {
                         self.tool = Tool::Select;
                         self.wire_start = None;
                     }
                     let wire_active = self.tool == Tool::Wire;
-                    if tb_button(ui, tr(lang, "Wire", "Провод"), wire_active, tr(lang, "Draw a wire between two pins (W)", "Провести провод между выводами (W)")).clicked() {
+                    let wire_hint = if combined_ctrl {
+                        tr(
+                            lang,
+                            "Wire tool (W); combined mode already wires from Select by clicking pins",
+                            "Инструмент «Провод» (W); в комбинированном режиме провода доступны и из «Выбора» по клику на выводы",
+                        )
+                    } else {
+                        tr(lang, "Draw a wire between two pins (W)", "Провести провод между выводами (W)")
+                    };
+                    if tb_button(ui, tr(lang, "Wire", "Провод"), wire_active, wire_hint).clicked() {
                         self.tool = if wire_active { Tool::Select } else { Tool::Wire };
                         self.wire_start = None;
                     }
@@ -2627,9 +2837,11 @@ impl App {
                 wire_color_popup,
                 component_props,
                 gost_style,
+                control_mode,
                 sim: sim_panel,
                 ..
             } = self;
+            let combined_mode = *control_mode == ControlMode::Combined;
             let mut probe_states: HashMap<(usize, u32), bool> = HashMap::new();
             if let Some(SimOutput::Digital(d)) = &sim_panel.result {
                 for p in d.inputs.iter().chain(d.probes.iter()) {
@@ -2730,6 +2942,9 @@ impl App {
                             .or(pointer);
                         if let Some(p) = origin {
                             let w = xf.world(p);
+                            let pin_grabbed = combined_mode
+                                && hit_pin_at(sch, w, 10.0 / xf.zoom).is_some();
+                            if !pin_grabbed {
                             if let Some(id) = hit_component_at(sch, w) {
                                 if let Some(c) = sch.element(id) {
                                     let _ = c;
@@ -2758,6 +2973,7 @@ impl App {
                                         });
                                     }
                                 }
+                            }
                             }
                         }
                     }
@@ -2836,10 +3052,17 @@ impl App {
                     }
 
                     // Panning: middle mouse, or primary drag on empty canvas in Select mode.
+                    let press_on_pin = combined_mode
+                        && *tool == Tool::Select
+                        && ui
+                            .input(|i| i.pointer.press_origin())
+                            .map(|p| hit_pin_at(sch, xf.world(p), 10.0 / xf.zoom).is_some())
+                            .unwrap_or(false);
                     if response.dragged_by(egui::PointerButton::Middle)
                         || (response.dragged_by(egui::PointerButton::Primary)
                             && drag.is_none()
                             && wire_drag.is_none()
+                            && !press_on_pin
                             && *tool == Tool::Select)
                     {
                         *auto_fit = false;
@@ -2864,9 +3087,13 @@ impl App {
                         if hovered_comp.is_none() {
                             hovered_wire = hit_wire_at(sch, w, 6.0 / xf.zoom);
                         }
-                        if *tool == Tool::Wire {
+                        let wiring_hover = *tool == Tool::Wire
+                            || (combined_mode && *tool == Tool::Select);
+                        if wiring_hover {
                             hovered_pin = hit_pin_at(sch, w, 10.0 / xf.zoom);
-                            if hovered_pin.is_none() {
+                            if hovered_pin.is_none()
+                                && (*tool == Tool::Wire || (*wire_start).is_some())
+                            {
                                 expand_gate = gate_expand_target(sch, w);
                             }
                         }
@@ -2877,98 +3104,107 @@ impl App {
                         if *tool != Tool::Select {
                             *tool = Tool::Select;
                             *wire_start = None;
+                        } else if (*wire_start).is_some() {
+                            *wire_start = None;
                         }
                     }
                     if response.clicked_by(egui::PointerButton::Primary) {
-                        match *tool {
-                            Tool::Select => {
-                                if let Some(id) = hovered_comp {
-                                    *selection = Some(Selection::Component(id));
-                                } else if let Some(i) = hovered_wire {
-                                    *selection = Some(Selection::Wire(i));
-                                } else {
-                                    *selection = None;
+                        let combined_wire = combined_mode
+                            && *tool == Tool::Select
+                            && (hovered_pin.is_some()
+                                || expand_gate.is_some()
+                                || (*wire_start).is_some());
+                        if *tool == Tool::Wire || combined_wire {
+                            if let Some((ep, _)) = hovered_pin {
+                                match *wire_start {
+                                    None => {
+                                        *wire_start = Some(ep);
+                                    }
+                                    Some(start) if start == ep => {
+                                        *wire_start = None;
+                                    }
+                                    Some(start) => {
+                                        undo_stack.push(sch.clone());
+                                        redo_stack.clear();
+                                        doc.modified = true;
+                                        let wi = sch.add_wire(start, ep);
+                                        doc.nets = sch.nets();
+                                        *selection = Some(Selection::Wire(wi));
+                                        *wire_start = None;
+                                        status_override = Some("Wire added".to_string());
+                                    }
                                 }
-                            }
-                            Tool::Place(item) => {
-                                if let Some(p) = response.interact_pointer_pos() {
-                                    let w = xf.world(p);
-                                    let pos = snap_pt(Point::new(
-                                        w.x.round() as i32,
-                                        w.y.round() as i32,
-                                    ));
-                                    undo_stack.push(sch.clone());
-                                    redo_stack.clear();
-                                    doc.modified = true;
-                                    let new_id =
-                                        place_palette_item(sch, item, pos, *place_rotation);
+                            } else if let Some((gid, _, _)) = expand_gate {
+                                undo_stack.push(sch.clone());
+                                redo_stack.clear();
+                                doc.modified = true;
+                                if let Some(new_pin) = sch.expand_gate_inputs(gid) {
                                     doc.nets = sch.nets();
-                                    *selection = Some(Selection::Component(new_id));
-                                    let name = sch
-                                        .element(new_id)
-                                        .map(|c| c.ref_id.clone())
-                                        .unwrap_or_default();
-                                    status_override = Some(format!(
-                                        "Placed {} {} at ({}, {})",
-                                        palette_item_label(item),
-                                        name,
-                                        pos.x,
-                                        pos.y
-                                    ));
-                                }
-                            }
-                            Tool::Wire => {
-                                if let Some((ep, _)) = hovered_pin {
+                                    let ep = Endpoint { element: gid, pin: new_pin };
                                     match *wire_start {
                                         None => {
                                             *wire_start = Some(ep);
+                                            status_override = Some(format!(
+                                                "Added input pin {} to dynamic gate — click the other pin",
+                                                new_pin
+                                            ));
                                         }
                                         Some(start) if start == ep => {
                                             *wire_start = None;
                                         }
                                         Some(start) => {
-                                            undo_stack.push(sch.clone());
-                                            redo_stack.clear();
-                                            doc.modified = true;
                                             let wi = sch.add_wire(start, ep);
                                             doc.nets = sch.nets();
                                             *selection = Some(Selection::Wire(wi));
                                             *wire_start = None;
-                                            status_override = Some("Wire added".to_string());
+                                            status_override = Some(
+                                                "Wired to new gate input".to_string(),
+                                            );
                                         }
                                     }
-                                } else if let Some((gid, _, _)) = expand_gate {
-                                    undo_stack.push(sch.clone());
-                                    redo_stack.clear();
-                                    doc.modified = true;
-                                    if let Some(new_pin) = sch.expand_gate_inputs(gid) {
-                                        doc.nets = sch.nets();
-                                        let ep = Endpoint { element: gid, pin: new_pin };
-                                        match *wire_start {
-                                            None => {
-                                                *wire_start = Some(ep);
-                                                status_override = Some(format!(
-                                                    "Added input pin {} to dynamic gate — click the other pin",
-                                                    new_pin
-                                                ));
-                                            }
-                                            Some(start) if start == ep => {
-                                                *wire_start = None;
-                                            }
-                                            Some(start) => {
-                                                let wi = sch.add_wire(start, ep);
-                                                doc.nets = sch.nets();
-                                                *selection = Some(Selection::Wire(wi));
-                                                *wire_start = None;
-                                                status_override = Some(
-                                                    "Wired to new gate input".to_string(),
-                                                );
-                                            }
-                                        }
-                                    }
-                                } else if wire_start.is_some() {
-                                    *wire_start = None;
                                 }
+                            } else if wire_start.is_some() {
+                                *wire_start = None;
+                            }
+                        } else {
+                            match *tool {
+                                Tool::Select => {
+                                    if let Some(id) = hovered_comp {
+                                        *selection = Some(Selection::Component(id));
+                                    } else if let Some(i) = hovered_wire {
+                                        *selection = Some(Selection::Wire(i));
+                                    } else {
+                                        *selection = None;
+                                    }
+                                }
+                                Tool::Place(item) => {
+                                    if let Some(p) = response.interact_pointer_pos() {
+                                        let w = xf.world(p);
+                                        let pos = snap_pt(Point::new(
+                                            w.x.round() as i32,
+                                            w.y.round() as i32,
+                                        ));
+                                        undo_stack.push(sch.clone());
+                                        redo_stack.clear();
+                                        doc.modified = true;
+                                        let new_id =
+                                            place_palette_item(sch, item, pos, *place_rotation);
+                                        doc.nets = sch.nets();
+                                        *selection = Some(Selection::Component(new_id));
+                                        let name = sch
+                                            .element(new_id)
+                                            .map(|c| c.ref_id.clone())
+                                            .unwrap_or_default();
+                                        status_override = Some(format!(
+                                            "Placed {} {} at ({}, {})",
+                                            palette_item_label(item),
+                                            name,
+                                            pos.x,
+                                            pos.y
+                                        ));
+                                    }
+                                }
+                                Tool::Wire => {}
                             }
                         }
                     }
@@ -2976,6 +3212,7 @@ impl App {
                     // Double click on a wire (Select tool) opens the color palette.
                     if response.double_clicked_by(egui::PointerButton::Primary)
                         && *tool == Tool::Select
+                        && (*wire_start).is_none()
                     {
                         if let Some(i) = hovered_wire {
                             if let Some(w) = sch.wires.get(i) {
@@ -3009,6 +3246,8 @@ impl App {
                     // Double click on a component opens its properties editor.
                     if response.double_clicked_by(egui::PointerButton::Primary)
                         && *tool == Tool::Select
+                        && (*wire_start).is_none()
+                        && !(combined_mode && hovered_pin.is_some())
                     {
                         if let Some(id) = hovered_comp {
                             if let Some(c) = sch.element(id) {
@@ -3350,8 +3589,9 @@ impl App {
         // they are not the generic summary (we keep them simple: tool hints win
         // when a non-Select tool is active).
         let lang = self.lang;
+        let mode = self.control_mode;
         if self.tool != Tool::Select {
-            self.status = tool_hint(lang, self.tool);
+            self.status = tool_hint(lang, mode, self.tool);
         } else if self.status.starts_with("Placing ")
             || self.status.starts_with("Wire:")
             || self.status.starts_with("Размещение ")
@@ -3359,7 +3599,7 @@ impl App {
             || self.status == "Drop an .ewb / .ecsch file here or press Open"
             || self.status == "Перетащите файл .ewb / .ecsch сюда или нажмите Открыть"
         {
-            self.status = tool_hint(lang, Tool::Select);
+            self.status = tool_hint(lang, mode, Tool::Select);
         }
     }
 
@@ -3640,7 +3880,7 @@ impl App {
             return;
         }
         let lang = self.lang;
-        let App { sim, doc, .. } = self;
+        let App { sim, doc, circuit_power_on, .. } = self;
         let sch_opt = doc.as_ref().map(|d| &d.schematic);
         let mut open = sim.open;
         let mut run_clicked = false;
@@ -3915,6 +4155,7 @@ impl App {
         }
         sim.open = open;
         if run_clicked {
+            *circuit_power_on = true;
             run_simulation(sim, sch_opt);
         }
         if let Some((id, closed)) = switch_toggle {
@@ -5546,6 +5787,7 @@ impl App {
                     self.sync_wordgen_inputs();
                     if let Some(sch) = self.doc.as_ref().map(|d| d.schematic.clone()) {
                         self.sim.mode = SimMode::Digital;
+                        self.circuit_power_on = true;
                         run_simulation(&mut self.sim, Some(&sch));
                     }
                     let _ = id;
@@ -5560,6 +5802,7 @@ impl App {
                 } else {
                     self.sim.mode = SimMode::Digital;
                     if let Some(sch) = self.doc.as_ref().map(|d| d.schematic.clone()) {
+                        self.circuit_power_on = true;
                         run_simulation(&mut self.sim, Some(&sch));
                         self.capture_la_snapshot();
                     }
@@ -5965,8 +6208,8 @@ impl App {
             .open(&mut open)
             .collapsible(false)
             .resizable(true)
-            .default_size([540.0, 470.0])
-            .min_size([460.0, 400.0])
+            .default_size([540.0, 610.0])
+            .min_size([460.0, 520.0])
             .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
                 ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
@@ -6033,6 +6276,96 @@ impl App {
                             changed = true;
                         }
                     });
+                    ui.add_space(10.0);
+                    ui.separator();
+                    ui.add_space(8.0);
+
+                    // ── Schematic control mode ──
+                    ui.label(
+                        RichText::new(tr(lang, "SCHEMATIC CONTROL", "УПРАВЛЕНИЕ СХЕМОЙ"))
+                            .size(10.0)
+                            .strong()
+                            .color(MUTED),
+                    );
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        let sep_selected = self.control_mode == ControlMode::Separate;
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new(tr(lang, "Separate", "Раздельный"))
+                                        .size(12.5)
+                                        .color(if sep_selected { ACCENT } else { TEXT }),
+                                )
+                                .fill(if sep_selected { ACCENT_DIM } else { PANEL_HI })
+                                .stroke(Stroke::new(1.0_f32, if sep_selected { ACCENT } else { BORDER }))
+                                .corner_radius(7)
+                                .min_size(vec2(150.0, 28.0)),
+                            )
+                            .clicked()
+                            && !sep_selected
+                        {
+                            self.control_mode = ControlMode::Separate;
+                            if self.tool == Tool::Select {
+                                self.status = tool_hint(lang, self.control_mode, Tool::Select);
+                            }
+                            changed = true;
+                        }
+                        let comb_selected = self.control_mode == ControlMode::Combined;
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new(tr(lang, "Combined", "Комбинированный"))
+                                        .size(12.5)
+                                        .color(if comb_selected { ACCENT } else { TEXT }),
+                                )
+                                .fill(if comb_selected { ACCENT_DIM } else { PANEL_HI })
+                                .stroke(Stroke::new(1.0_f32, if comb_selected { ACCENT } else { BORDER }))
+                                .corner_radius(7)
+                                .min_size(vec2(170.0, 28.0)),
+                            )
+                            .clicked()
+                            && !comb_selected
+                        {
+                            self.control_mode = ControlMode::Combined;
+                            if self.tool == Tool::Wire {
+                                self.tool = Tool::Select;
+                                self.wire_start = None;
+                            }
+                            self.status = tool_hint(lang, self.control_mode, Tool::Select);
+                            changed = true;
+                        }
+                    });
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(tr(
+                            lang,
+                            "Separate (classic): Select moves components and reroutes wires, Wire connects pins — switch the tool manually.",
+                            "Раздельный (как раньше): Выбор двигает компоненты и разводит провода, Провод соединяет выводы — инструмент переключается вручную.",
+                        ))
+                        .size(11.0)
+                        .color(MUTED),
+                    );
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(tr(
+                            lang,
+                            "Combined: in Select mode drag a component body to move it, click one pin then another to connect a wire, and drag wire segments to reroute — no tool switching needed.",
+                            "Комбинированный: в режиме Выбор перетаскивайте корпус компонента, кликайте по одному выводу, затем по другому для прокладки провода и тяните сегменты проводов — без переключения инструментов.",
+                        ))
+                        .size(11.0)
+                        .color(MUTED),
+                    );
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(tr(
+                            lang,
+                            "The control mode is applied immediately and saved for new sessions.",
+                            "Режим управления применяется сразу и сохраняется для новых запусков.",
+                        ))
+                        .size(10.5)
+                        .color(MUTED),
+                    );
                     ui.add_space(10.0);
                     ui.separator();
                     ui.add_space(8.0);
@@ -6213,7 +6546,8 @@ impl App {
                             "• Двойной клик по Word Generator или Logic Analyzer открывает современные тёмные приборные окна (перетаскиваются за заголовок, изменяются по размеру за правый нижний угол, любой край или угол). Word Generator: паттерн из .ewb загружается в список слов, двойной клик по строке открывает встроенное редактирование слова (ввод 10 → 0010, ABC → 0ABC); поля Edit/Initial/Final/Frequency редактируются, LED-биты и биты в Binary/ASCII меняют слово по адресу Edit, Pattern... показывает буфер слов и пресеты (Clear/Up/Down/Shift); Step/Burst/Cycle/Breakpoint реально прогоняют последовательность.",
                             "• Logic Analyzer: масштаб Clocks per division редактируется и сжимает/растягивает диаграммы; показываются только подключённые каналы, при переполнении — вертикальная прокрутка; курсоры T1/T2 перетаскиваются и показывают время и слово канала; Clock Set задаёт период/канал, External/Qualifier управляют захватом; Trigger Set задаёт шаблон и фронт, Run/Reset/Stop работают; переключатель Scrollbar скрывает/показывает синюю горизонтальную полосу прокрутки.",
                             "• Палитра Digital: Not, AND, NAND, OR, NOR, XOR, XNOR, ProbeR, ProbeB, Volt — по одному динамическому элементу на тип. Наведи Wire на корпус вентиля — появится призрак нового входа; клик добавляет вход (AND → AND3 → AND4…), перенумеровывает выводы и переносит провода.",
-                            "• Settings: язык интерфейса (English / Русский), стиль символов EWB / non-GOST или GOST (ГОСТ: все элементы единого размера — прямоугольные вентили с &/1/=1, резисторы прямоугольником, катушки, ключи), сетка и привязка к сетке; сохраняется в файл настроек.",
+                            "• Верхний правый угол — переключатель питания схемы (⏻ ON/OFF): ON активирует схему и запускает моделирование по выбранному режиму (чисто цифровая схема автоматически получает Digital), OFF останавливает расчёт и гасит индикаторы/Logic Analyzer.",
+                            "• Settings: язык интерфейса (English / Русский), режим управления схемой — Раздельный (Выбор двигает, Провод соединяет) или Комбинированный (в режиме Выбор можно перетаскивать корпуса и кликать вывод→вывод для прокладки проводов), стиль символов EWB / non-GOST или GOST, сетка и привязка к сетке; сохраняется в файл настроек.",
                             "• Выделенный компонент подсвечивается красным контуром без заливки, как в EWB; служебные NODE-маркеры скрыты. Провода рисуются поверх корпусов и входят прямо в кружки-выводы приборов.",
                             "• Индикаторы ProbeR/ProbeB загораются только когда на входе логическая 1.",
                             "• Двойной клик по проводу — палитра цветов: 10 базовых + Custom (любой цвет); перетаскивание сегмента провода — изменение трассы.",
@@ -6229,7 +6563,8 @@ impl App {
                             "• Double-click Word Generator or Logic Analyzer to open modern dark instrument windows (drag by the title bar, resize from any edge/corner or the painted bottom-right grip). Word Generator: the .ewb pattern loads into the word buffer, double-click a row to edit inline (10 → 0010, ABC → 0ABC); Edit/Initial/Final/Frequency fields are editable, LED and Binary/ASCII bits change the word at Edit, Pattern... shows the 16-bit buffer and presets (Clear/Up/Down/Shift); Step/Burst/Cycle/Breakpoint actually run the sequence.",
                             "• Logic Analyzer: Clocks per division is editable and rescales the traces; only wired channels are shown, with vertical scrolling on overflow; T1/T2 cursors are draggable and show time/channel word; Clock Set configures period/channel, External/Qualifier control capture; Trigger Set configures pattern/edge, Run/Reset/Stop work; the Scrollbar toggle shows/hides the blue horizontal scroll strip.",
                             "• Digital palette: Not, AND, NAND, OR, NOR, XOR, XNOR, ProbeR, ProbeB, Volt — one dynamic element per type. Hover Wire over a gate body to see a new-input ghost; click to add an input (AND → AND3 → AND4…), renumbering pins and preserving wires.",
-                            "• Settings: interface language (English / Русский), symbol style EWB / non-GOST or GOST (unified-size rectangular gates with &/1/=1, rectangular resistors, coils, switches), grid and grid snapping; saved to the settings file.",
+                            "• Top-right power switch (⏻ ON/OFF): ON activates the schematic and runs the selected simulation mode (purely digital sheets switch to Digital automatically); OFF stops simulation and clears lit probes/Logic Analyzer outputs.",
+                            "• Settings: interface language (English / Русский), schematic control mode — Separate (Select moves, Wire connects) or Combined (in Select mode drag bodies and click pin→pin to wire), symbol style EWB / non-GOST or GOST, grid and grid snapping; saved to the settings file.",
                             "• A selected component is highlighted with a red outline, no fill, like EWB; internal NODE markers are hidden. Wires are drawn above bodies and enter instrument terminal circles directly.",
                             "• ProbeR/ProbeB indicators light only when their input is logic 1.",
                             "• Double-click a wire for the color palette: 10 basic colors + Custom (any RGB); drag a wire segment to reroute it.",
@@ -9038,6 +9373,7 @@ mod tests {
         let s = AppSettings {
             language: Lang::Ru,
             symbol_style: SymbolStyle::Gost,
+            control_mode: ControlMode::Combined,
             show_grid: true,
             grid_snap: false,
         };
@@ -9050,6 +9386,7 @@ mod tests {
         let cur = app.current_settings();
         assert_eq!(cur.language, Lang::Ru);
         assert_eq!(cur.symbol_style, SymbolStyle::Gost);
+        assert_eq!(cur.control_mode, ControlMode::Combined);
         assert!(cur.show_grid);
         assert!(!cur.grid_snap);
         app.settings_open = true;
@@ -9103,6 +9440,104 @@ mod tests {
         frame(&ctx, &mut app, vec![key_ev(egui::Key::R, egui::Modifiers::NONE)], egui::Modifiers::NONE);
         assert_eq!(app.doc.as_ref().unwrap().schematic.components[sw].status, 2);
         assert!(!app.sim.closed_switches.contains(&sw));
+    }
+
+    #[test]
+    fn power_switch_activates_and_deactivates_schematic() {
+        let path = sample_file();
+        if !path.is_file() {
+            return;
+        }
+        let mut app = App::fresh(None);
+        app.load_path(&path);
+        assert!(!app.circuit_power_on, "loaded schematic starts powered off");
+        assert!(app.sim.result.is_none());
+        app.set_circuit_power(true);
+        assert!(app.circuit_power_on);
+        match app.sim.result.as_ref().expect("power ON runs DC simulation") {
+            SimOutput::Dc(dc) => assert!(dc.node_voltages.iter().any(|v| (v - 5.0).abs() < 1e-4)),
+            _ => panic!("expected DC simulation on divider"),
+        }
+        app.set_circuit_power(false);
+        assert!(!app.circuit_power_on);
+        assert!(app.sim.result.is_none(), "power OFF clears simulation result");
+
+        // A pure digital blank sheets auto-selects Digital mode when switched ON.
+        let mut dapp = App::fresh(None);
+        dapp.new_blank();
+        {
+            let doc = dapp.doc.as_mut().unwrap();
+            let g = doc.schematic.add_external("DIGITAL", "And2", Point::new(100, 100));
+            let p = doc.schematic.add_external("DIGITAL", "ProbeR", Point::new(200, 100));
+            doc.schematic.add_wire(
+                Endpoint { element: g, pin: 2 },
+                Endpoint { element: p, pin: 0 },
+            );
+            doc.nets = doc.schematic.nets();
+        }
+        dapp.set_circuit_power(true);
+        assert!(matches!(dapp.sim.mode, SimMode::Digital));
+        assert!(matches!(dapp.sim.result, Some(SimOutput::Digital(_))));
+    }
+
+    #[test]
+    fn combined_control_mode_moves_and_wires_from_select_tool() {
+        let ctx = test_ctx();
+        let mut app = App::fresh(None);
+        app.new_blank();
+        app.control_mode = ControlMode::Combined;
+        app.tool = Tool::Select;
+        {
+            let doc = app.doc.as_mut().unwrap();
+            let a = doc.schematic.add_builtin(1, Point::new(0, 0), 0);
+            let b = doc.schematic.add_builtin(1, Point::new(120, 0), 0);
+            doc.schematic.components[a].ref_id = "R1".into();
+            doc.schematic.components[b].ref_id = "R2".into();
+            doc.nets = doc.schematic.nets();
+        }
+        for _ in 0..4 {
+            frame_plain(&ctx, &mut app);
+        }
+        let xf = xf_of(&app);
+        let (a1, b0, body) = {
+            let sch = &app.doc.as_ref().unwrap().schematic;
+            (
+                sch.pin_position(0, 1).unwrap(),
+                sch.pin_position(1, 0).unwrap(),
+                sch.components[0].position,
+            )
+        };
+        // Click pin 1 of R1, then pin 0 of R2: a wire is created without Wire tool.
+        click(&ctx, &mut app, xf.p(a1));
+        assert!(app.wire_start.is_some(), "first pin click starts a wire");
+        assert_eq!(app.tool, Tool::Select);
+        click(&ctx, &mut app, xf.p(b0));
+        assert!(app.wire_start.is_none());
+        {
+            let sch = &app.doc.as_ref().unwrap().schematic;
+            assert_eq!(sch.wires.len(), 1, "second pin click adds the wire");
+            assert_eq!(sch.wires[0].from, Endpoint { element: 0, pin: 1 });
+            assert_eq!(sch.wires[0].to, Endpoint { element: 1, pin: 0 });
+        }
+        // Dragging the component body still moves it in the same mode.
+        let start = xf.p(body);
+        let end = start + Vec2::new(26.0, 0.0);
+        frame(&ctx, &mut app, vec![Event::PointerMoved(start)], egui::Modifiers::NONE);
+        frame(&ctx, &mut app, vec![pointer_btn(start, true)], egui::Modifiers::NONE);
+        frame(&ctx, &mut app, vec![Event::PointerMoved(start + Vec2::new(13.0, 0.0))], egui::Modifiers::NONE);
+        frame(&ctx, &mut app, vec![Event::PointerMoved(end)], egui::Modifiers::NONE);
+        frame(&ctx, &mut app, vec![pointer_btn(end, false)], egui::Modifiers::NONE);
+        frame_plain(&ctx, &mut app);
+        let moved = app.doc.as_ref().unwrap().schematic.components[0].position;
+        assert_ne!(moved, body, "dragging the body moves the component in combined mode");
+        assert_eq!(app.doc.as_ref().unwrap().schematic.wires.len(), 1, "wire stays attached");
+        // Esc cancels an in-progress wire without leaving combined Select mode.
+        let p_after = app.doc.as_ref().unwrap().schematic.pin_position(0, 1).unwrap();
+        click(&ctx, &mut app, xf.p(p_after));
+        assert!(app.wire_start.is_some());
+        frame(&ctx, &mut app, vec![key_ev(egui::Key::Escape, egui::Modifiers::NONE)], egui::Modifiers::NONE);
+        assert!(app.wire_start.is_none());
+        assert_eq!(app.tool, Tool::Select);
     }
 
 }

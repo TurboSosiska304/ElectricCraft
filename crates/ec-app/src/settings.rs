@@ -40,12 +40,29 @@ impl Default for SymbolStyle {
     }
 }
 
+/// How the Select tool behaves on the schematic sheet.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ControlMode {
+    /// Separate tools: Select moves/reroutes, Wire connects pins (classic mode).
+    Separate,
+    /// Combined: dragging a body moves it while clicking pins starts/ends wires.
+    Combined,
+}
+
+impl Default for ControlMode {
+    fn default() -> Self {
+        ControlMode::Separate
+    }
+}
+
 /// User preferences persisted as JSON in the platform config directory.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
     pub language: Lang,
     pub symbol_style: SymbolStyle,
+    pub control_mode: ControlMode,
     pub show_grid: bool,
     pub grid_snap: bool,
 }
@@ -55,6 +72,7 @@ impl Default for AppSettings {
         Self {
             language: Lang::default(),
             symbol_style: SymbolStyle::default(),
+            control_mode: ControlMode::default(),
             show_grid: false,
             grid_snap: true,
         }
@@ -130,6 +148,7 @@ mod tests {
         let s = AppSettings {
             language: Lang::Ru,
             symbol_style: SymbolStyle::Gost,
+            control_mode: ControlMode::Combined,
             show_grid: true,
             grid_snap: false,
         };
@@ -137,6 +156,7 @@ mod tests {
         let loaded = AppSettings::load_from(&path);
         assert_eq!(loaded.language, Lang::Ru);
         assert_eq!(loaded.symbol_style, SymbolStyle::Gost);
+        assert_eq!(loaded.control_mode, ControlMode::Combined);
         assert!(loaded.show_grid);
         assert!(!loaded.grid_snap);
         assert_eq!(tr(Lang::En, "Settings", "Настройки"), "Settings");
