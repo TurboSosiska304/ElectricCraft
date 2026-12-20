@@ -98,10 +98,12 @@ dist/       собранные релизные бинарники
   генератора, мультиметра и Bode plotter пока не реализованы.
 - Экспорт `.ewb` проверяется самим ElectricCraft; автоматической проверки
   открытия в оригинальном EWB 5.12 нет.
-- Библиотечные символы `AD/DA/VDA`, `Seg7D`, `Mono`, `POT`, `FWB`, `POLY`,
-  `MULT`, `BEEPER`, `CHIP:74151/7493/74181/count`, а также встроенные
-  `Switch/Time-delay/Transformer/Relay/Diode/Zener/LED/Ampere/Voltmeter/Bulb`
-  перенесены и сверены с EWB. Остальные `CHIP:*`/`ANALOG:*` и часть
-  встроенных символов (JFET/MOSFET, управляемые источники и т. п.) ещё
+- Перенесены и сверены с EWB библиотечные символы `AD/DA/VDA`, `Seg7D`, `Mono`,
+  `POT`, `FWB`, `POLY`, `MULT`, `BEEPER`, `POLCAP`, `DIAC`, `TRIAC`, `SCR`,
+  `AM`, `BAR`, `DBAR`, `VARL`, `LOTRA`, `TRANS`, `CHIP:74151/7493/74181/count`,
+  а также встроенные `Switch/Time-delay/Transformer/Relay/Diode/Zener/LED/
+  Ampere/Voltmeter/Bulb`, JFET `22/23`, MOSFET `24..=31` (3- и 4-выводные) и
+  `35` CCVS. Остальные `CHIP:*`/`ANALOG:*`, управляемые источники `32..=34`,
+  управляемые ключи `36/37` и часть экзотических встроенных элементов ещё
   требуют отдельной сверки.
 - Экспериментальные CLI/MCP-интерфейсы могут меняться.

@@ -257,6 +257,27 @@ cd /home/nik/drives/HDD/Craft_craft/ElectricCraft/Electric_Craft
   удаляет компонент вместе с проводами. Отсоединённые провода сохраняются в
   `.ecsch`, не считаются в netlist/симуляции и не попадают в экспорт `.ewb`.
 
+### 4e. Символы третьей волны (21 элемент)
+
+- `EWB512/CIRCUITS/COMPLEX/faltalrm.ewb` — `ANALOG:scr` (тиристор с gate-выводом)
+  в нижней правой части; `dimmer.ewb` — `ANALOG:diac` и `ANALOG:triac` (у triac
+  виден третий gate-вывод); `voltreg.ewb`/`7805.ewb` — `ANALOG:polcap` с
+  подписью `200 uF`/`1 uF`; `amdetect.ewb` — круг `+`/`AM` и подпись
+  `2 V/500 kHz/5 kHz`; `bargrph2.ewb` — `bar` (20 выводов, 10 сегментов,
+  подпись `2 V`); `bargrph1.ewb` — два `dbar` (по 2 нижних вывода, 10
+  сегментов, подписи `1 V` и `11 V`).
+- `EWB512/CIRCUITS/rf_front.ewb`, `fet_curv.ewb`, `ana_dig.ewb`,
+  `bootstra.ewb`, `chop.ewb`, `higain.ewb`, `videoamp.ewb` — N-JFET (`2N5457`),
+  N-MOSFET enhancement; у `fet_curv.ewb` — `35` CCVS с подписью `1 Ohm`;
+  у моделей `ideal` синей подписи нет. `26/27/30/31` — 4-выводные MOSFET
+  (bulk-вывод справа/снизу), размещаются из палитры Transistors.
+- `EWB512/CIRCUITS/sw_modps.ewb` — `varl` с подписью `[C]/400 uH/100%`;
+  `lossxlin.ewb` — `lotra` с зигзагом внутри и подписью `ltline1`;
+  `translin.ewb` — `trans` без зигзага и подписью `tline1`.
+- Повороты: `polcap`, `diac/triac/scr`, `varl`, `lotra/trans` и все
+  JFET/MOSFET/CCVS можно поворачивать (`R`) — таблицы выводов для всех 8
+  кодов ориентации заданы в `catalog.rs`/`edit.rs`.
+
 ### 5. Цвета проводов
 - Двойной клик по проводу в режиме **Select** → 10 базовых цветов и
   **Custom color (11th)…** с полной палитрой (HSV, HEX). `Apply custom` / выбор

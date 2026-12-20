@@ -26,8 +26,7 @@ pub fn snap_point(p: Point) -> Point {
 pub fn default_rot(partnum: u32) -> u8 {
     match partnum {
         17 => 2,
-        22 => 3,
-        28 => 3,
+        22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 => 3,
         _ => 0,
     }
 }
@@ -46,6 +45,7 @@ pub fn editor_base_pins(partnum: u32) -> (u8, Vec<(u32, i32, i32)>) {
         14 => vec![(0, -20, -10), (1, -20, 10), (2, 20, -10), (3, 20, 10)],
         16 | 18 | 19 | 21 => vec![(0, -20, 0), (1, 20, 0)],
         20 => vec![(0, -20, -10), (1, -20, 10), (2, 20, -10), (3, 20, 10)],
+        26 | 27 | 30 | 31 => vec![(0, -10, -20), (1, 40, 20), (2, -20, 20), (3, 10, 20)],
         22..=31 => vec![(0, -20, 0), (1, 20, -20), (2, 20, 20)],
         32..=37 => vec![(0, -20, 0), (1, 20, 0)],
         _ => vec![(0, -20, 0), (1, 20, 0)],
@@ -330,6 +330,30 @@ pub fn external_pin_offsets(
     None
 }
 
+/// EWB library-cell rotation table (differs from the built-in helper for
+/// mirror codes 2 and 6; verified against original EWB captures).
+fn analog_rotate_offset(rot: u8, dx: i32, dy: i32) -> (i32, i32) {
+    match rot & 7 {
+        0 => (dx, dy),
+        1 => (-dy, dx),
+        2 => (-dx, dy),
+        3 => (dy, dx),
+        4 => (dx, -dy),
+        5 => (-dy, -dx),
+        6 => (-dx, -dy),
+        _ => (dy, -dx),
+    }
+}
+
+fn rotated_analog_base(base: &[(u32, i32, i32)], rot: u8) -> Vec<(u32, i32, i32)> {
+    base.iter()
+        .map(|&(p, dx, dy)| {
+            let (x, y) = analog_rotate_offset(rot, dx, dy);
+            (p, x, y)
+        })
+        .collect()
+}
+
 fn analog_pin_offsets(name: &str, rotation: u8) -> Option<Vec<(u32, i32, i32)>> {
     let up = name.to_ascii_uppercase();
     let rot = rotation & 7;
@@ -371,7 +395,7 @@ fn analog_pin_offsets(name: &str, rotation: u8) -> Option<Vec<(u32, i32, i32)>> 
             7 => Some(vec![(0, -10, 40), (1, -10, -20), (2, 10, 0)]),
             _ => None,
         },
-        "POLCAP" => Some(vec![(0, 0, 20), (1, 0, -20)]),
+        "POLCAP" => Some(rotated_analog_base(&[(0, -20, 0), (1, 20, 0)], rot)),
         "FWB" => Some(vec![
             (0, -20, 10),
             (1, 10, -20),
@@ -393,17 +417,37 @@ fn analog_pin_offsets(name: &str, rotation: u8) -> Option<Vec<(u32, i32, i32)>> 
             6 => Some(vec![(0, 60, -10), (1, 60, 20), (2, -20, 20)]),
             _ => None,
         },
-        "DIAC" | "TRIAC" => Some(vec![(0, 10, 20), (1, 10, -20)]),
-        "SCR" => Some(vec![(0, 0, 20), (1, 0, -20), (2, -10, -20)]),
+        "DIAC" => Some(rotated_analog_base(&[(0, -20, 10), (1, 20, 10)], rot)),
+        "TRIAC" => Some(rotated_analog_base(
+            &[(0, -20, 10), (1, 20, 10), (2, 20, -10)],
+            rot,
+        )),
+        "SCR" => Some(rotated_analog_base(
+            &[(0, -20, 0), (1, 20, 0), (2, 20, -10)],
+            rot,
+        )),
         "DBAR" => Some(vec![(0, -20, -10), (1, 40, -10)]),
-        "LOTRA" | "TRANS" => Some(vec![
-            (0, -20, 30),
-            (1, -20, 0),
-            (2, 100, 30),
-            (3, 100, 0),
-        ]),
-        "AM" => Some(vec![(0, 0, 40), (1, 0, -20)]),
-        "VARL" => Some(vec![(0, -20, -10), (1, 40, -10)]),
+        "LOTRA" | "TRANS" => match rot {
+            0 => Some(vec![(0, -20, 30), (1, -20, 0), (2, 100, 30), (3, 100, 0)]),
+            1 => Some(vec![(0, -2, -20), (1, 28, -20), (2, -2, 100), (3, 28, 100)]),
+            2 => Some(vec![(0, 100, 30), (1, 100, 0), (2, -20, 30), (3, -20, 0)]),
+            3 => Some(vec![(0, 28, -20), (1, -2, -20), (2, 28, 100), (3, -2, 100)]),
+            4 => Some(vec![(0, -20, 0), (1, -20, 30), (2, 100, 0), (3, 100, 30)]),
+            5 => Some(vec![(0, -2, 100), (1, 28, 100), (2, -2, -20), (3, 28, -20)]),
+            6 => Some(vec![(0, 100, 0), (1, 100, 30), (2, -20, 0), (3, -20, 30)]),
+            _ => Some(vec![(0, 28, 100), (1, -2, 100), (2, 28, -20), (3, -2, -20)]),
+        },
+        "AM" => Some(rotated_analog_base(&[(0, 0, 40), (1, 0, -20)], rot)),
+        "VARL" => match rot {
+            0 => Some(vec![(0, -20, -10), (1, 40, -10)]),
+            1 => Some(vec![(0, -2, -20), (1, -2, 40)]),
+            2 => Some(vec![(0, 40, -10), (1, -20, -10)]),
+            3 => Some(vec![(0, -12, -20), (1, -12, 40)]),
+            4 => Some(vec![(0, -20, 0), (1, 40, 0)]),
+            5 => Some(vec![(0, -2, 40), (1, -2, -20)]),
+            6 => Some(vec![(0, 40, 0), (1, -20, 0)]),
+            _ => Some(vec![(0, -12, 40), (1, -12, -20)]),
+        },
         "BAR" => {
             let mut p = Vec::new();
             for i in 0..10u32 {

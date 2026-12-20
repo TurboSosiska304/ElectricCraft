@@ -560,3 +560,238 @@ fn deleting_component_can_keep_detached_wires() {
     assert_eq!(pts.last().copied(), Some(old_b_pin));
     assert!(sch.nets().is_empty());
 }
+
+
+#[test]
+fn analog_wave3_components_pins_and_labels() {
+    use ec_core::edit::external_pin_offsets;
+    use ec_core::{Component, ElementKind};
+
+    // POLCAP rotations (EWB library transform: rot2 swaps horizontally, rot7 vertical).
+    let pc0 = external_pin_offsets("ANALOG", "polcap", 0).unwrap();
+    assert_eq!(pc0, vec![(0, -20, 0), (1, 20, 0)]);
+    let pc2 = external_pin_offsets("ANALOG", "polcap", 2).unwrap();
+    assert_eq!(pc2, vec![(0, 20, 0), (1, -20, 0)]);
+    let pc7 = external_pin_offsets("ANALOG", "polcap", 7).unwrap();
+    assert_eq!(pc7, vec![(0, 0, 20), (1, 0, -20)]);
+
+    // DIAC/TRIAC/SCR now rotate-aware; TRIAC and SCR expose gate pin 2.
+    let diac0 = external_pin_offsets("ANALOG", "diac", 0).unwrap();
+    assert_eq!(diac0, vec![(0, -20, 10), (1, 20, 10)]);
+    let diac7 = external_pin_offsets("ANALOG", "diac", 7).unwrap();
+    assert_eq!(diac7, vec![(0, 10, 20), (1, 10, -20)]);
+    let triac7 = external_pin_offsets("ANALOG", "triac", 7).unwrap();
+    assert_eq!(triac7, vec![(0, 10, 20), (1, 10, -20), (2, -10, -20)]);
+    let triac0 = external_pin_offsets("ANALOG", "triac", 0).unwrap();
+    assert_eq!(triac0, vec![(0, -20, 10), (1, 20, 10), (2, 20, -10)]);
+    let scr7 = external_pin_offsets("ANALOG", "scr", 7).unwrap();
+    assert_eq!(scr7, vec![(0, 0, 20), (1, 0, -20), (2, -10, -20)]);
+    let scr0 = external_pin_offsets("ANALOG", "scr", 0).unwrap();
+    assert_eq!(scr0, vec![(0, -20, 0), (1, 20, 0), (2, 20, -10)]);
+
+    // BAR has 20 segment pins; DBAR genuinely has only two bottom pins.
+    let bar = external_pin_offsets("ANALOG", "bar", 0).unwrap();
+    assert_eq!(bar.len(), 20);
+    assert_eq!(bar[0], (0, -20, 80));
+    assert_eq!(bar[9], (9, -20, -10));
+    assert_eq!(bar[10], (10, 40, 80));
+    assert_eq!(bar[19], (19, 40, -10));
+    let dbar = external_pin_offsets("ANALOG", "dbar", 0).unwrap();
+    assert_eq!(dbar, vec![(0, -20, -10), (1, 40, -10)]);
+
+    let ext = |name: &str, values: Vec<f64>, units: Vec<i64>| Component {
+        id: 0,
+        kind: ElementKind::External {
+            library: "ANALOG".into(),
+            name: name.into(),
+        },
+        ref_id: "U1".into(),
+        position: Point::new(0, 0),
+        rotation: 0,
+        pins: None,
+        values,
+        model_units: units,
+        model_name: String::new(),
+        label: None,
+        status: 0,
+        extra: Vec::new(),
+    };
+    assert_eq!(
+        ext("polcap", vec![1.0], vec![0]).value_label().as_deref(),
+        Some("1 uF")
+    );
+    assert_eq!(
+        ext("polcap", vec![1.0], vec![-1]).value_label().as_deref(),
+        Some("1 nF")
+    );
+    assert_eq!(
+        ext("polcap", vec![1.5], vec![2]).value_label().as_deref(),
+        Some("1.5 F")
+    );
+    assert_eq!(
+        ext("am", vec![2.0, 500.0, 0.8, 5.0], vec![0, 1, 0, 1])
+            .value_label()
+            .as_deref(),
+        Some("2 V/500 kHz/5 kHz")
+    );
+    assert_eq!(
+        ext("bar", vec![2.0, 0.03, 0.01], vec![0]).value_label().as_deref(),
+        Some("2 V")
+    );
+    assert_eq!(
+        ext("dbar", vec![11.0, 19.0], vec![0]).value_label().as_deref(),
+        Some("11 V")
+    );
+    assert_eq!(ext("diac", vec![], vec![0]).value_label(), None);
+    assert_eq!(ext("triac", vec![], vec![0]).value_label(), None);
+    assert_eq!(ext("scr", vec![], vec![0]).value_label(), None);
+}
+
+
+#[test]
+fn builtin_jfet_mosfet_and_ccvs_pins_and_labels() {
+    use ec_core::catalog;
+    use ec_core::edit::{default_rot, make_component, part_defaults};
+    use ec_core::{Component, ElementKind};
+
+    // All JFET / 3-terminal MOSFET variants share the EWB pin table.
+    for pn in [22u32, 23, 24, 25, 28, 29] {
+        let r0 = catalog::pin_offsets(pn, 0).unwrap();
+        assert_eq!(r0, &[(0, -20, -10), (1, 20, 40), (2, 20, -20)]);
+        let r3 = catalog::pin_offsets(pn, 3).unwrap();
+        assert_eq!(r3, &[(0, -10, -20), (1, 40, 20), (2, -20, 20)]);
+        assert_eq!(default_rot(pn), 3);
+        // Palette placement uses the real EWB rot3 geometry (not synthetic pins).
+        let c = make_component(pn, 0, Point::new(100, 100), 0);
+        assert_eq!(c.rotation, 3);
+        assert_eq!(c.pins.as_ref().unwrap(), &r3.to_vec());
+    }
+
+    // CCVS has four pins including the + output at rot0; all rotations exist.
+    let ccvs0 = catalog::pin_offsets(35, 0).unwrap();
+    assert_eq!(
+        ccvs0,
+        &[(0, -10, 40), (1, -10, -20), (2, 30, -20), (3, 30, 40)]
+    );
+    assert_eq!(catalog::pin_offsets(35, 3).unwrap().len(), 4);
+    assert_eq!(default_rot(35), 0);
+    let (v, u, m) = part_defaults(35);
+    assert_eq!(v, vec![1.0]);
+    assert_eq!(u, vec![0]);
+    assert_eq!(m, "");
+
+    let builtin = |pn: u32, values: Vec<f64>, model: &str| Component {
+        id: 0,
+        kind: ElementKind::Builtin(pn),
+        ref_id: "Q1".into(),
+        position: Point::new(0, 0),
+        rotation: 0,
+        pins: None,
+        values,
+        model_units: vec![0],
+        model_name: model.into(),
+        label: None,
+        status: 0,
+        extra: Vec::new(),
+    };
+    assert_eq!(
+        builtin(35, vec![1.0], "").value_label().as_deref(),
+        Some("1 Ohm")
+    );
+    assert_eq!(
+        builtin(35, vec![1000.0], "").value_label().as_deref(),
+        Some("1000 Ohm")
+    );
+    assert_eq!(builtin(22, vec![], "njfet:2N5457").value_label(), None);
+    assert_eq!(builtin(28, vec![], "ideal").value_label(), None);
+}
+
+
+#[test]
+fn builtin_mosfet4_varl_and_transmission_line_pins_and_labels() {
+    use ec_core::catalog;
+    use ec_core::edit::{default_rot, external_pin_offsets, make_component};
+    use ec_core::{Component, ElementKind};
+
+    for pn in [26u32, 27, 30, 31] {
+        assert_eq!(
+            catalog::pin_offsets(pn, 0).unwrap(),
+            &[(0, -20, -10), (1, 20, 40), (2, 20, -20), (3, 20, 10)]
+        );
+        assert_eq!(
+            catalog::pin_offsets(pn, 3).unwrap(),
+            &[(0, -10, -20), (1, 40, 20), (2, -20, 20), (3, 10, 20)]
+        );
+        assert_eq!(default_rot(pn), 3);
+        let c = make_component(pn, 0, Point::new(0, 0), 0);
+        assert_eq!(c.rotation, 3);
+        assert_eq!(c.pins.as_ref().unwrap().len(), 4);
+    }
+
+    // Variable inductor rotations and exact label formatting.
+    assert_eq!(
+        external_pin_offsets("ANALOG", "varl", 0).unwrap(),
+        vec![(0, -20, -10), (1, 40, -10)]
+    );
+    assert_eq!(
+        external_pin_offsets("ANALOG", "varl", 1).unwrap(),
+        vec![(0, -2, -20), (1, -2, 40)]
+    );
+    assert_eq!(
+        external_pin_offsets("ANALOG", "varl", 3).unwrap(),
+        vec![(0, -12, -20), (1, -12, 40)]
+    );
+    assert_eq!(
+        external_pin_offsets("ANALOG", "varl", 7).unwrap(),
+        vec![(0, -12, 40), (1, -12, -20)]
+    );
+    // Lossy / lossless transmission lines use macro translation with rotation.
+    assert_eq!(
+        external_pin_offsets("ANALOG", "lotra", 0).unwrap(),
+        vec![(0, -20, 30), (1, -20, 0), (2, 100, 30), (3, 100, 0)]
+    );
+    assert_eq!(
+        external_pin_offsets("ANALOG", "lotra", 1).unwrap(),
+        vec![(0, -2, -20), (1, 28, -20), (2, -2, 100), (3, 28, 100)]
+    );
+    assert_eq!(
+        external_pin_offsets("ANALOG", "trans", 3).unwrap(),
+        vec![(0, 28, -20), (1, -2, -20), (2, 28, 100), (3, -2, 100)]
+    );
+    assert_eq!(
+        external_pin_offsets("ANALOG", "trans", 7).unwrap(),
+        vec![(0, 28, 100), (1, -2, 100), (2, 28, -20), (3, -2, -20)]
+    );
+
+    let ext = |name: &str, values: Vec<f64>, units: Vec<i64>| Component {
+        id: 0,
+        kind: ElementKind::External {
+            library: "ANALOG".into(),
+            name: name.into(),
+        },
+        ref_id: "L1".into(),
+        position: Point::new(0, 0),
+        rotation: 0,
+        pins: None,
+        values,
+        model_units: units,
+        model_name: String::new(),
+        label: None,
+        status: 0,
+        extra: Vec::new(),
+    };
+    assert_eq!(
+        ext("varl", vec![67.0, 400.0, 100.0, 5.0], vec![0, -1, 0, 0])
+            .value_label()
+            .as_deref(),
+        Some("[C]/400 uH/100%")
+    );
+    assert_eq!(
+        ext("lotra", vec![], vec![0]).value_label(),
+        None
+    );
+    assert_eq!(
+        ext("trans", vec![], vec![0]).value_label(),
+        None
+    );
+}

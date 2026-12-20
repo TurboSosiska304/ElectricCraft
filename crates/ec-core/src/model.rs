@@ -212,6 +212,73 @@ impl Component {
                         let f = self.values.first().copied().unwrap_or(0.0);
                         return Some(format!("{} Hz", trim_plain(f)));
                     }
+                    "POLCAP" => {
+                        let v = self.values.first().copied().unwrap_or(0.0);
+                        let unit = match self.model_units.first().copied().unwrap_or(0) {
+                            -1 => "nF",
+                            0 => "uF",
+                            1 => "mF",
+                            2 => "F",
+                            3 => "kF",
+                            _ => "uF",
+                        };
+                        return Some(format!("{} {}", trim_plain(v), unit));
+                    }
+                    "AM" => {
+                        let v0 = self.values.first().copied().unwrap_or(0.0);
+                        let v1 = self.values.get(1).copied().unwrap_or(0.0);
+                        let v3 = self.values.get(3).copied().unwrap_or(0.0);
+                        let u0 = match self.model_units.first().copied().unwrap_or(0) {
+                            0 => "V",
+                            1 => "mV",
+                            2 => "uV",
+                            3 => "kV",
+                            _ => "V",
+                        };
+                        let freq_units = ["Hz", "kHz", "MHz", "GHz"];
+                        let u1 = freq_units
+                            .get(self.model_units.get(1).copied().unwrap_or(0).clamp(0, 3) as usize)
+                            .copied()
+                            .unwrap_or("Hz");
+                        let u3 = freq_units
+                            .get(self.model_units.get(3).copied().unwrap_or(0).clamp(0, 3) as usize)
+                            .copied()
+                            .unwrap_or("Hz");
+                        return Some(format!(
+                            "{} {}/{} {}/{} {}",
+                            trim_plain(v0),
+                            u0,
+                            trim_plain(v1),
+                            u1,
+                            trim_plain(v3),
+                            u3
+                        ));
+                    }
+                    "BAR" | "DBAR" => {
+                        let v = self.values.first().copied().unwrap_or(0.0);
+                        return Some(format!("{} V", trim_plain(v)));
+                    }
+                    "VARL" => {
+                        let key = self.values.first().copied().unwrap_or(0.0).round() as i32;
+                        let key = char::from_u32(key as u32)
+                            .filter(|c| c.is_ascii_graphic())
+                            .unwrap_or('?');
+                        let value = self.values.get(1).copied().unwrap_or(0.0);
+                        let pct = self.values.get(2).copied().unwrap_or(0.0);
+                        let unit = match self.model_units.get(1).copied().unwrap_or(0) {
+                            -1 => "uH",
+                            0 => "mH",
+                            1 => "H",
+                            2 => "kH",
+                            _ => "uH",
+                        };
+                        return Some(format!(
+                            "[{key}]/{} {}/{}%",
+                            trim_plain(value),
+                            unit,
+                            trim_plain(pct)
+                        ));
+                    }
                     _ => return None,
                 }
             }
@@ -306,6 +373,10 @@ impl Component {
             ElementKind::Builtin(21) => {
                 let t = self.values.get(2).copied().unwrap_or(0.0);
                 Some(format!("{} s", trim_plain(t)))
+            }
+            ElementKind::Builtin(35) => {
+                let gain = self.values.first().copied().unwrap_or(1.0);
+                Some(format!("{} Ohm", trim_plain(gain)))
             }
             ElementKind::Builtin(8) | ElementKind::Builtin(39) | ElementKind::Builtin(9) => None,
             ElementKind::Macro { .. } => None,
