@@ -1,59 +1,60 @@
-# Заметки о формате `.ewb` (EWB 5.12)
+# `.ewb` format notes (EWB 5.12)
 
-Сводка знаний, по которым реализован `ec-ewb`. Формат восстановлен
-реверс-инжинирингом; реализация в проекте — собственная, на Rust.
+Summary of the format knowledge used by `ec-ewb`. The format was recovered by
+reverse engineering; the implementation in this project is original Rust code.
+Russian version: [`format-notes_ru.md`](format-notes_ru.md).
 
-## Контейнер
+## Container
 
-Заголовок — текст Latin-1 с CRLF:
+Header — Latin-1 text with CRLF line endings:
 
 ```text
 Electronics Workbench Circuit File
 Version: 5
 Charset: ANSI
 Description:
-"<описание>" 
-<пустая строка>
+"<description>"
+<blank line>
 EncryptionType: 2
 UsingVectorGraphics: 0
 ```
 
-Для `EncryptionType` 1 и 2 сразу после заголовка идёт `/` и закодированное
-тело. Для `EncryptionType: 0` тела идёт сразу открытым текстом без `/`.
+For `EncryptionType` 1 and 2 the header is followed immediately by `/` and the
+encoded body. For `EncryptionType: 0` the body follows as plain text without `/`.
 
 ### EncryptionType 0
 
-Дерево `Project_5_1` / `Project` в открытом виде.
+The `Project_5_1` / `Project` tree is plain text.
 
 ### EncryptionType 1
 
-Тело разбито на строки; каждая строка — hex-подобные пары символов
-`((b >> 4) + 'A', (b & 15) + 'A')`. Блок до 32 байт (сначала хвостовой
-остаток длины `len % 32`, затем блоки по 32 байта) преобразуется так:
+The body is split into lines; each line holds hex-like character pairs
+`((b >> 4) + 'A', (b & 15) + 'A')`. A block of up to 32 bytes (first the tail
+remainder of length `len % 32`, then 32-byte blocks) is transformed as follows:
 
-1. байты блока переворачиваются;
-2. каждое 32-битное little-endian слово XOR-ится с `len(файла)` и 4-байтным
-   словом скользящего ключа `"In the Big Inning, the Jays hit a homer\0"`;
-   смещение ключа увеличивается на 1 на слово и сбрасывается после 36 (0..36).
+1. Reverse the bytes of the block.
+2. XOR each 32-bit little-endian word with `len(file)` and the 4-byte word of
+   the rolling key `"In the Big Inning, the Jays hit a homer\0"`; the key offset
+   increments by 1 per word and wraps after 36 (0..36).
 
 ### EncryptionType 2
 
-1. Документ режется на куски по 1024 байта.
-2. Каждый кусок сжимается PKWARE DCL (`implode`, 2 байта заголовка:
-   literal mode 0, dictionary code 4; биты LSB-first; literal — флаг 0 + 8 бит;
-   match — флаг 1 + символ длины по таблице + доп. биты + символ расстояния по
-   таблице + доп. биты; конец блока — длина 519, т.е. биты `1 0000000 11111111`).
-3. Каждый байт сжатого блока кодируется парой:
+1. The document is split into 1024-byte chunks.
+2. Each chunk is compressed with PKWARE DCL (`implode`, 2-byte header:
+   literal mode 0, dictionary code 4, LSB-first bits; literal is flag 0 + 8
+   bits; match is flag 1 + length symbol by table + extra bits + distance
+   symbol by table + extra bits; end of block is length 519, bits
+   `1 0000000 11111111`).
+3. Every compressed byte is encoded as a pair:
    `c1 = (b >> 3) + 0x30`, `c2 = ((b & 7) << 2) + 0x30`.
-4. После каждого блока — `$`. Потом `!` и 8 hex-цифр контрольной суммы.
-5. Строки переносятся после каждых 65 символов (включая `$`, `!` и hex).
-6. Контрольная сумма — XOR стандартных CRC-32 (IEEE) каждого распакованного
-   куска.
+4. After each chunk: `$`, then `!` and 8 hex digits of the checksum.
+5. Lines wrap every 65 characters (including `$`, `!` and hex digits).
+6. Checksum = XOR of standard CRC-32 (IEEE) of every decompressed chunk.
 
-## Документ
+## Document
 
-Текст Latin-1 с CRLF, отступ — два пробела, у полей и открывающих скобок
-есть хвостовой пробел, у закрывающей `}` — нет. Корень `Project_5_1`:
+Latin-1 text with CRLF, two-space indentation, a trailing space on field lines
+and opening braces, and none on the closing `}`. Root `Project_5_1`:
 
 ```text
 Project_5_1
@@ -68,32 +69,29 @@ Project_5_1
       wire { pos i:4 a pa b pb, segs i:2N d1 n1 ..., colour, wire_id, node_p, x_factor, y_factor }
 ```
 
-- `Position`/`Pos`: `i:3 rot x y`; поворот — код 0..7.
-- `Value`: массив `r`; смысл и единицы (через `ModelUnits`) зависят от детали:
-  резистор `[Ω, kΩ, MΩ]`, конденсатор `[pF, nF, µF, mF]`,
-  батарея `[µV, mV, V, kV]`, и т.п.
-- `wire.pos`: индексы элементов `(a, pa, b, pb)` в порядке блоков
-  `Comp`/`Instrument`/`ExtComp`.
-- `segs`: пары `(код направления, длина)`. Направления: 1=+x, 2=+y, 4=-x,
-  8=-y; диагонали 3, 6, 9, 12. Маршрут отсчитывается от вывода `a`.
-- Абсолютная позиция вывода: `Position + offset(PartNum, rot, pin)`.
-  Таблица смещений — в `crates/ec-core/src/catalog.rs`. Для `ExtComp` и
-  `Instrument` координаты выводов восстанавливаются из маршрутов проводов
-  (`Schematic::derive_pins`).
-- `NODE` (PartNum 39) — точка соединения; `CONNECTOR` (PartNum 9) — клемма
-  с четырьмя выводами-«ромбом».
+- `Position`/`Pos`: `i:3 rot x y`; rotation is a code 0..7.
+- `Value`: array of `r`; meaning and units (via `ModelUnits`) depend on the
+  part: resistor `[Ω, kΩ, MΩ]`, capacitor `[pF, nF, µF, mF]`, battery
+  `[µV, mV, V, kV]`, etc.
+- `wire.pos`: element indices `(a, pa, b, pb)` in the order of
+  `Comp`/`Instrument`/`ExtComp` blocks.
+- `segs`: pairs `(direction code, length)`. Directions: 1=+x, 2=+y, 4=-x, 8=-y;
+  diagonals 3, 6, 9, 12. The route starts at pin `a`.
+- Absolute pin position: `Position + offset(PartNum, rot, pin)`. Offset tables
+  are in `crates/ec-core/src/catalog.rs`. For `ExtComp` and `Instrument`, pin
+  coordinates are recovered from wire routes (`Schematic::derive_pins`).
+- `NODE` (PartNum 39) — junction point; `CONNECTOR` (PartNum 9) — terminal with
+  four pins forming a diamond.
 
-## Полезные источники
+## Useful sources
 
-- `okiner7/ewb-mcp` (MIT) — описание режимов контейнера и кодек.
-- `akostt/ewb_mcp` (MIT) — описание дерева `Project_5_1`, каталог PartNum и
-  геометрия выводов.
-- Файлы `EWB512/`, `labs_for_tests/` — корпус для проверки кодека.
+- `okiner7/ewb-mcp` (MIT) — container modes and codec description.
+- `akostt/ewb_mcp` (MIT) — `Project_5_1` tree, PartNum catalog and pin geometry.
+- `EWB512/`, `labs_for_tests/` — test corpora.
 
+## Native `.ecsch` format
 
-## Собственный формат `.ecsch`
-
-JSON-документ:
+JSON document:
 
 ```json
 {
@@ -115,17 +113,16 @@ JSON-документ:
 }
 ```
 
-- `pins` присутствует у компонентов, созданных/повёрнутых в редакторе, и
-  хранит явные смещения выводов; у импортированных компонентов его нет —
-  используются таблица каталога и выводы, восстановленные из проводов.
-- `free_from` / `free_to` — необязательные мировые координаты отсоединённого
-  конца провода: провод остаётся на листе и хранит маршрут, но его разомкнутый
-  конец не участвует в цепях/симуляции. В `.ewb` такие провода не выгружаются.
-- `custom_color` — необязательный RGB (`0xRRGGBB`) кастомного цвета провода;
-  если задан, он перекрывает индекс `color` (0..9 — базовые цвета, 10 —
-  кастомный слот). В `.ewb` произвольный цвет не представим, поэтому при
-  экспорте записывается только `colour`.
-- `derived_pins` в файл не пишутся и пересчитываются при загрузке.
-- Экспорт в `.ewb` собирает минимальный `Project_5_1` (блоки `CircuitHeader`,
-  `Circuit/Preferences`, `Elements`, `Wires`) и кодирует его как
-  EncryptionType 2. Провода с `free_from`/`free_to` пропускаются.
+- `pins` is present on components created/rotated in the editor and stores
+  explicit pin offsets; imported components omit it and use the catalog table
+  plus pins recovered from wires.
+- `free_from` / `free_to` — optional world coordinates of a detached wire end:
+  the wire stays on the sheet and keeps its route, but the open end does not
+  connect nets or simulation. Such wires are not exported to `.ewb`.
+- `custom_color` — optional RGB (`0xRRGGBB`) custom wire color; overrides
+  `color` index (0..9 basic colors, 10 custom slot). `.ewb` cannot represent
+  arbitrary color, so export writes only `colour`.
+- `derived_pins` is not serialized and is recomputed on load.
+- `.ewb` export builds a minimal `Project_5_1` (`CircuitHeader`,
+  `Circuit/Preferences`, `Elements`, `Wires`) and encodes it as EncryptionType 2.
+  Wires with `free_from`/`free_to` are skipped.

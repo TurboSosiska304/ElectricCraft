@@ -1,109 +1,131 @@
-# AGENTS.md — заметки для разработчиков и кодинг-агентов
+# AGENTS.md — notes for developers and coding agents
 
-Проект: **ElectricCraft** — нативное Rust-приложение (eframe/egui/wgpu) для
-просмотра и редактирования электрических схем, совместимое с файлами
-Electronics Workbench 5.12 (`.ewb`), с собственным форматом `.ecsch`,
-смешанным симулятором и виртуальными приборами.
+Project: **ElectricCraft** — a native Rust application (eframe/egui/wgpu) for
+viewing and editing electrical schematics, compatible with Electronics
+Workbench 5.12 (`.ewb`) files, with its own `.ecsch` format, a mixed-mode
+simulator and virtual instruments.
 
-Автор и правообладатель: **TurboSosiska304**.
-Лицензия: **MPL-2.0** (см. `LICENSE`).
+Author and copyright holder: **TurboSosiska304**.
+License: **MPL-2.0** (see `LICENSE`).
+Russian version: [`AGENTS_ru.md`](AGENTS_ru.md).
 
-## Статус
+## Status
 
-Ранняя предрелизная версия `0.0.1`. Это не стабильный релиз: формат `.ecsch`,
-поведение UI, CLI и экспериментальный MCP-сервер могут меняться без обратной
-совместимости. Не обещайте пользователям стабильность или полноту поддержки
-EWB 5.12.
+Early pre-release `0.0.2`. This is not a stable release: `.ecsch`, UI behavior,
+CLI and the experimental MCP server may change without backward compatibility.
+Do not promise users stability or complete EWB 5.12 support.
 
-## Быстрые команды
+## Quick commands
 
 ```bash
-cargo test                       # все тесты workspace
-cargo build --release            # релизная сборка
-cargo run -p ec-app -- <file>    # запустить GUI с .ewb / .ecsch
-cargo run -p ec-cli -- --help    # CLI
-dist/ec check <dir> -v           # проверить корпус .ewb
-dist/ec mcp                      # экспериментальный MCP over stdio (preview)
-./run-electriccraft.sh <file>    # запуск из dist/
+cargo test --locked                 # all workspace tests
+cargo build --release --locked      # release build
+cargo run -p ec-app -- <file>       # launch GUI with .ewb / .ecsch
+cargo run -p ec-cli -- --help       # CLI
+dist/ec check <dir> -v              # verify an .ewb corpus
+dist/ec mcp                         # experimental MCP over stdio (preview)
+./run-electriccraft.sh <file>       # launch from dist/
 ```
 
-Релизные бинарники кладутся в `dist/electriccraft` и `dist/ec`. Если старый
-бинарник запущен, заменяйте файл атомарно: копия в `.new`, затем `mv -f`.
+Release binaries live in `dist/electriccraft` and `dist/ec`. If an old binary is
+running, replace files atomically: copy to `.new`, then `mv -f`.
 
-## Структура
+## Layout
 
 ```text
 crates/
-  ec-core/  модель схемы, каталог компонентов, геометрия выводов,
-            форматирование номиналов, формат проекта .ecsch, net extraction
-  ec-ewb/   контейнер .ewb (EncryptionType 0/1/2, PKWARE DCL, CRC-32),
-            дерево Project_5_1 и конвертация в/из модели
-  ec-sim/   MNA-солвер DC/transient, нелинейные элементы, цифровая логика
-  ec-cli/   бинарник `ec`: импорт/экспорт, проверка корпуса, симуляция, MCP
-  ec-app/   бинарник `electriccraft`: egui-интерфейс, отрисовка символов,
-            редактор, приборные окна Word Generator / Logic Analyzer,
-            настройки и локализация (settings.rs)
-samples/    стартовые .ecsch-схемы
-docs/       заметки о формате и скриншоты
-dist/       собранные релизные бинарники
+  ec-core/  schematic model, component catalog, pin geometry, value formatting,
+            .ecsch project format, net extraction
+  ec-ewb/   .ewb container (EncryptionType 0/1/2, PKWARE DCL, CRC-32),
+            Project_5_1 tree and conversion to/from the model
+  ec-sim/   MNA DC/transient solver, non-linear elements, digital logic
+  ec-cli/   `ec` binary: import/export, corpus checks, simulation, MCP
+  ec-app/   `electriccraft` binary: egui UI, symbol rendering, editor,
+            Word Generator / Logic Analyzer windows, settings/localisation
+samples/    starter .ecsch schematics
+docs/       format notes, build/ArtCraft docs and screenshots
+artcraft/   Crafting Hub / ArtCraft Launcher listing metadata
+assets/     icon proposals and selected default app icon
+installer/  Linux desktop entry, Windows WiX source, macOS Info.plist
+scripts/    release packaging helpers
+dist/       built release binaries
 ```
 
-## Правила изменений
+## Development rules
 
-- Сначала запускайте `cargo test`; меняйте код небольшими проверяемыми шагами.
-- Не ломайте побайтовый round-trip документа `.ewb`: тесты корпуса должны
-  оставаться зелёными. Неизвестные поля дерева `Project_5_1` сохраняются.
-- Символы и геометрия выводов сверяются с оригинальным EWB 5.12 (скриншоты
-  под Wine), а не только с JSON-корпусом. При проверке открывайте не больше
-  1–2 окон EWB одновременно и закрывайте Wine после съёмки. Синие подписи
-  EWB — `rgb(127,127,255)`; у лампы `values[0]` — мощность (W), `values[1]` —
-  напряжение (V); у ключа `status` 1/2 выбирает pin 1/pin 2.
-- Новые UI-строки, которые видит пользователь, добавляйте с парой
-  English/Русский через `settings::tr(lang, en, ru)`. Язык и стиль символов
-  сохраняются в `$XDG_CONFIG_HOME/electriccraft/settings.json` (или
-  `~/.config/electriccraft/settings.json`; путь можно переопределить
-  `EC_CONFIG`).
-- Настройки и язык должны применяться сразу, без перезапуска. В настройках
-  есть режим управления схемой: `Separate` (Выбор двигает/разводит провода,
-  Провод соединяет) и `Combined` (в Выборе можно и двигать корпуса, и кликать
-  вывод→вывод для проводов). Питание схемы — переключатель `ON/OFF` в правом
-  верхнем углу; `ON` запускает выбранный режим симуляции (чисто цифровая схема
-  автоматически получает `Digital`), `OFF` очищает результат.
-- MCP-сервер (`ec mcp`) — экспериментальный preview для агентных интеграций.
-  В документации явно указывайте его нестабильность и не обещайте SLA.
-- Не добавляйте в репозиторий проприетарные бинарники EWB, ключи или
-  извлечённые ресурсы; `.ewb`-корпус для проверки лежит вне проекта.
-- Автор в Cargo.toml, LICENSE и новых файлах — только `TurboSosiska304`.
-- Комментарии и документация — по делу; не оставляйте отладочный вывод.
+- Run `cargo test --locked` first; make changes in small verifiable steps.
+- Do not break byte-exact `.ewb` document round-tripping: corpus tests must stay
+  green. Unknown fields in `Project_5_1` are preserved.
+- Symbols and pin geometry are verified against original EWB 5.12 screenshots
+  (under Wine), not just corpus JSON. Open at most 1–2 EWB windows at a time and
+  close Wine after capture. EWB blue labels use `rgb(127,127,255)`; bulb
+  `values[0]` is power (W) and `values[1]` is rated voltage (V); switch `status`
+  1/2 selects pin 1/pin 2.
+- User-facing UI strings need an English/Russian pair through
+  `settings::tr(lang, en, ru)`. Language, control mode, symbol style, grid and
+  snap are saved in `$XDG_CONFIG_HOME/electriccraft/settings.json` (fallback
+  `~/.config/electriccraft/settings.json`; override with `EC_CONFIG`).
+- Settings apply immediately without restart. Control modes: `Separate`
+  (Select moves/reroutes, Wire connects) and `Combined` (in Select, drag bodies
+  and click pin → pin to wire). The top-right power switch `ON/OFF` activates or
+  stops the schematic simulation (pure digital sheets auto-select `Digital`).
+- Wires support press-and-hold pin-to-pin drag and non-destructive detaching
+  (`free_from`/`free_to` on `Wire`), preserved in `.ecsch`, ignored by
+  simulation/nets and omitted from `.ewb` export. `Shift+Delete` deletes a
+  component while keeping its wires detached.
+- The MCP server (`ec mcp`) is an experimental preview for agent integrations.
+  Documentation must explicitly state its instability; do not promise stability
+  or an SLA.
+- Do not commit proprietary EWB binaries, keys or extracted resources; the EWB
+  test corpus lives outside the repository.
+- The only author in `Cargo.toml`, `LICENSE` and new files is `TurboSosiska304`.
+- Keep comments and docs purposeful; do not leave debug output.
+- Primary documentation is English (`README.md`, `TESTING.md`, `AGENTS.md`,
+  `docs/*.md`); keep Russian counterparts in `*_ru.md` in sync when behavior,
+  packages or metadata change.
 
-## Форматы
+## Formats
 
-- `.ewb` — контейнер и дерево `Project_5_1`/`Project`; ось Y направлена вверх,
-  рендерер переворачивает её через `Xf`.
-- `.ecsch` — JSON `electriccraft-schematic` v1; `pins` хранит явные смещения
-  выводов после редактирования/поворота, `custom_color` — необязательный RGB.
-  `Wire` может иметь `free_from`/`free_to: Option<Point>` — отсоединённый конец
-  провода (провод остаётся, но не даёт соединения в `nets()`/симуляторе;
-  `.ewb`-экспорт такие провода пропускает).
-- Инструменты EWB: `2` Function Generator, `3` MultiMeter, `4` Oscilloscope,
+- `.ewb` — container and `Project_5_1`/`Project` tree; Y axis is up, the
+  renderer flips it through `Xf`.
+- `.ecsch` — JSON `electriccraft-schematic` v1; `pins` stores explicit pin
+  offsets after editing/rotation; `custom_color` is optional RGB;
+  `Wire.free_from`/`free_to` store detached wire ends.
+- EWB instruments: `2` Function Generator, `3` MultiMeter, `4` Oscilloscope,
   `5` Bode Plotter, `6` Word Generator, `7` Logic Analyzer.
-- Цвета пробников: `ProbeR` красный, `Probe` зелёный, `ProbeB` синий.
+- Probe colors: `ProbeR` red, `Probe` green, `ProbeB` blue.
+- Library cells use their own 8-code rotation table; built-in JFET/MOSFET and
+  CCVS symbols use the `T_index(code) + C_code` transform documented in
+  `symbols.rs`.
 
-## Известные ограничения
+## Release and packaging
 
-- Не моделируются `ANALOG:*` макроблоки (555, макромодели ОУ), MOSFET/JFET,
-  управляемые источники и последовательностные цифровые ячейки (`DN`, `JK`,
-  счётчики); они выдают предупреждения. Комбинационные `HA`/`FA` работают.
-- Интерактивны окна Word Generator и Logic Analyzer; окна осциллографа,
-  генератора, мультиметра и Bode plotter пока не реализованы.
-- Экспорт `.ewb` проверяется самим ElectricCraft; автоматической проверки
-  открытия в оригинальном EWB 5.12 нет.
-- Перенесены и сверены с EWB библиотечные символы `AD/DA/VDA`, `Seg7D`, `Mono`,
-  `POT`, `FWB`, `POLY`, `MULT`, `BEEPER`, `POLCAP`, `DIAC`, `TRIAC`, `SCR`,
-  `AM`, `BAR`, `DBAR`, `VARL`, `LOTRA`, `TRANS`, `CHIP:74151/7493/74181/count`,
-  а также встроенные `Switch/Time-delay/Transformer/Relay/Diode/Zener/LED/
-  Ampere/Voltmeter/Bulb`, JFET `22/23`, MOSFET `24..=31` (3- и 4-выводные) и
-  `35` CCVS. Остальные `CHIP:*`/`ANALOG:*`, управляемые источники `32..=34`,
-  управляемые ключи `36/37` и часть экзотических встроенных элементов ещё
-  требуют отдельной сверки.
-- Экспериментальные CLI/MCP-интерфейсы могут меняться.
+- CI: `.github/workflows/ci.yml` (tests on Linux/Windows/macOS and cross-target
+  compile checks). CD: `.github/workflows/release.yml` on `v*` tags builds Linux
+  `tar.gz`/`.deb`/`.rpm`, Windows `zip`/`.msi`, macOS universal `tar.gz`/`.dmg`
+  (open-only, unsigned), `SHA256SUMS.txt`, and publishes a GitHub Release.
+- Before tagging, bump `[workspace.package].version` in `Cargo.toml`, run tests,
+  rebuild `dist/` binaries, update `artcraft/listing.json` asset names.
+- macOS stays open-only (`mac_team = None` in `artcraft/launcher-entry.toml`)
+  until an Apple Developer ID is available. Do not claim macOS installation via
+  ArtCraft Launcher.
+- See `docs/BUILDING.md` and `docs/ARTCRAFT.md` (and `_ru` versions).
+
+## Known limitations
+
+- Not simulated: `ANALOG:*` macro blocks (555, op-amp macromodels), MOSFET/JFET
+  models, controlled sources and sequential digital cells (`DN`, `JK`,
+  counters); they emit warnings. Combinational `HA`/`FA` work.
+- Interactive windows exist only for Word Generator and Logic Analyzer;
+  oscilloscope, function generator, multimeter and Bode plotter are symbols
+  only.
+- `.ewb` export is verified by ElectricCraft itself; automated verification in
+  original EWB 5.12 is not part of CI.
+- Ported and EWB-verified symbols include `AD/DA/VDA`, `Seg7D`, `Mono`, `POT`,
+  `FWB`, `POLY`, `MULT`, `BEEPER`, `POLCAP`, `DIAC`, `TRIAC`, `SCR`, `AM`,
+  `BAR`, `DBAR`, `VARL`, `LOTRA`, `TRANS`, `CHIP:74151/7493/74181/count`,
+  `Switch/Time-delay/Transformer/Relay/Diode/Zener/LED/Ampere/Voltmeter/Bulb`,
+  JFET `22/23`, MOSFET `24..=31`, `35` CCVS. Remaining `CHIP:*`/`ANALOG:*`,
+  controlled sources `32..=34`, controlled switches `36/37` and some uncommon
+  built-ins still need porting/verification.
+- CLI/MCP interfaces are experimental previews and may change.

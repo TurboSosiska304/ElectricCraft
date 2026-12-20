@@ -1,0 +1,87 @@
+{
+  "schema": "electriccraft.listing.v1",
+  "id": "electriccraft",
+  "name": "ElectricCraft",
+  "kind": "app",
+  "category": "developer-tools",
+  "version": "0.0.2",
+  "summary": "Native Rust schematic editor, mixed circuit simulator and virtual instruments for Electronics Workbench 5.12 (.ewb) files.",
+  "description": "ElectricCraft is a native desktop application and CLI for opening, editing and simulating classic Electronics Workbench 5.12 (.ewb) schematics on Linux, Windows and macOS. It reads the original .ewb containers and Project_5_1 documents, renders EWB-style symbols verified against the original application, edits schematics (including non-destructive wire detaching, combined move-and-wire mode and a top-right circuit power switch), simulates DC, transient and digital circuits, and includes interactive Word Generator and Logic Analyzer windows. The repository also ships an experimental Model Context Protocol (MCP) stdio server for agent workflows.",
+  "license": {
+    "spdx": "MPL-2.0",
+    "name": "Mozilla Public License 2.0",
+    "url": "https://github.com/TurboSosiska304/ElectricCraft/blob/main/LICENSE"
+  },
+  "publisher": {
+    "name": "TurboSosiska304",
+    "namespace": "turbososka304",
+    "url": "https://github.com/TurboSosiska304"
+  },
+  "source_url": "https://github.com/TurboSosiska304/ElectricCraft",
+  "project_url": "https://github.com/TurboSosiska304/ElectricCraft",
+  "issues_url": "https://github.com/TurboSosiska304/ElectricCraft/issues",
+  "releases_url": "https://github.com/TurboSosiska304/ElectricCraft/releases",
+  "documentation_url": "https://github.com/TurboSosiska304/ElectricCraft/blob/main/README.md",
+  "platforms": ["linux", "windows", "macos"],
+  "tags": [
+    "electronics",
+    "schematic-editor",
+    "circuit-simulator",
+    "ewb",
+    "electronics-workbench",
+    "spice",
+    "rust",
+    "cli",
+    "mcp"
+  ],
+  "icon": "assets/icons/electriccraft.png",
+  "icon_url": "https://raw.githubusercontent.com/TurboSosiska304/ElectricCraft/main/assets/icons/electriccraft.png",
+  "screenshots": [
+    {
+      "url": "https://raw.githubusercontent.com/TurboSosiska304/ElectricCraft/main/docs/screenshots/ua741.png",
+      "alt": "ElectricCraft showing the ua741.ewb schematic with EWB-style symbols"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/TurboSosiska304/ElectricCraft/main/docs/screenshots/555-ewb-style.png",
+      "alt": "555-1.ewb schematic in EWB style with an oscilloscope symbol"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/TurboSosiska304/ElectricCraft/main/docs/screenshots/lab4-instruments.png",
+      "alt": "Word Generator and Logic Analyzer windows in ElectricCraft"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/TurboSosiska304/ElectricCraft/main/docs/screenshots/adc-dac-ewb.png",
+      "alt": "ADC, DAC and seven-segment display symbols in adc-dac2.ewb"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/TurboSosiska304/ElectricCraft/main/docs/screenshots/settings-en.png",
+      "alt": "ElectricCraft Settings dialog with language, control mode and symbol style options"
+    }
+  ],
+  "installers": {
+    "linux": {
+      "archive": "ElectricCraft-0.0.2-linux-x86_64.tar.gz",
+      "deb": "ElectricCraft-0.0.2-linux-x86_64.deb",
+      "rpm": "ElectricCraft-0.0.2-linux-x86_64.rpm"
+    },
+    "windows": {
+      "archive": "ElectricCraft-0.0.2-windows-x86_64.zip",
+      "msi": "ElectricCraft-0.0.2-windows-x86_64.msi"
+    },
+    "macos": {
+      "archive": "ElectricCraft-0.0.2-macos-universal.tar.gz",
+      "dmg": "ElectricCraft-0.0.2-macos-universal.dmg",
+      "open_only": true,
+      "note": "The macOS DMG contains an ad-hoc signed universal app (arm64 + x86_64) without Developer ID signing or notarization. ArtCraft Launcher should use mac_team = None (open-only on macOS) until a Developer ID is available."
+    }
+  },
+  "checksums": "SHA256SUMS.txt",
+  "artcraft": {
+    "community_app": true,
+    "launcher_kind": "community",
+    "mac_team": null,
+    "mac_install_supported": false,
+    "bundle_id": "io.github.turbososka304.electriccraft",
+    "submission_status": "ready-to-submit"
+  }
+}

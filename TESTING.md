@@ -1,371 +1,262 @@
-# Первый «человеческий» тест ElectricCraft
+# ElectricCraft — manual testing checklist
 
-Спасибо, что пробуешь! Ниже — короткий сценарий, что посмотреть в первую очередь,
-и список известных ограничений, чтобы не принять их за баги.
+Russian version: [`TESTING_ru.md`](TESTING_ru.md).
 
-## Запуск
-
-```bash
-cd /home/nik/drives/HDD/Craft_craft/ElectricCraft/Electric_Craft
-./dist/electriccraft
-```
-
-Можно сразу открыть файл:
+## Running
 
 ```bash
-./dist/electriccraft samples/divider.ecsch
-./dist/electriccraft ../EWB512/CIRCUITS/555-1.ewb
-./dist/electriccraft ../labs_for_tests/lr4/kn/lr_4_async_rs_i_ne.ewb
+cargo run -p ec-app -- ../EWB512/CIRCUITS/555-1.ewb
+cargo run -p ec-app -- --new
+cargo build --release --locked
 ```
 
-Внутри есть кнопка **Help** (или `F1`) — краткая справка и этот же чек-лист.
+## What to check, step by step
 
-## Что проверить (по шагам)
+### 1. Start screen and opening files
 
-### 1. Стартовый экран и открытие файлов
-- Запусти без аргументов: на стартовом экране должны быть кнопка **Open file…** и
-  примеры (`Voltage divider (sample)`, `RC low-pass (sample)`, `555 astable`, `μA741`, лаба).
-- Кликни `Voltage divider (sample)` → на листе схема из батареи, двух резисторов,
-  земли и вольтметра.
-- Проверь **Open** (диалог файлов, кнопка Up/Go, открытие `.ewb` и `.ecsch`) и
-  перетаскивание файла в окно.
+- Start without arguments: the start screen offers **Open file…** and bundled
+  samples (`samples/divider.ecsch`, `samples/rc_lowpass.ecsch`, plus corpus/lab
+  samples if present).
+- Open `samples/divider.ecsch` — 5 components, 6 wires, 3 nets, `CRC-32 OK`,
+  `roundtrip exact`, source 10 V, two 1 kΩ resistors, ground, voltmeter.
+- Drag and drop an `.ewb`/`.ecsch` onto the window; `O` opens the file dialog,
+  `Esc` closes it.
 
-### 2. Создание схемы с нуля и редактор
-1. Нажми **New** — пустой лист `untitled.ecsch`.
-2. В палитре **Sources** выбери `Battery` и кликни по листу; `Basic` → `Resistor`
-   два раза; `Ground`. `Esc` или правый клик — выйти из режима размещения.
-3. **Wire** (`W`): клик по выводу батареи `+` → по выводу первого резистора;
-   затем резистор→резистор и резистор→земля/минус батареи. Точки выводов
-   подсвечиваются при наведении.
-4. **Select**: перетащи компонент (шаг 10), `R` — поворот, `Del` — удаление,
-   `Ctrl+Z` / `Ctrl+Y` — undo/redo.
-5. Двойной клик по резистору → окно **Component properties**: поставь `Reference`
-   `R1`, значение `1` и единицу `kΩ`, **Apply**. Для батареи поставь `10` `V`.
-6. **Simulate** → `DC operating point` → **Run simulation**. Ожидаем: узел после
-   R1 ≈ `5.0 V`, вольтметр `5.0 V` (если добавишь вольтметр), предупреждений нет.
-7. **Save** / `Ctrl+S` → сохрани как `.ecsch`, закрой/открой заново — схема на месте.
-   **Export .ewb** / `Ctrl+E` — экспорт в `.ewb`, открой экспортированный файл снова.
+### 2. Building a circuit from scratch and editing
 
-### 3. Переходный процесс (RC)
-- Открой `samples/rc_lowpass.ecsch` (или собери сам: AC Voltage 5 В 500 Гц →
-  R 1 кОм → C 1 мкФ → земля).
-- **Simulate** → `Transient`, `dt = 1e-5`, `tstop = 0.004` → **Run simulation**.
-- Ожидаем график: красная трасса — входной синус ±5 В, зелёная — сглаженный
-  сигнал на конденсаторе. Галочками над графиком можно включать/выключать трассы.
-- Попробуй `uic` (нулевые начальные условия) и поменять `dt`/`tstop`.
+- **New** creates an empty schematic.
+- Place parts from the palette: choose a group in the dropdown, hover a chip to
+  see its rendered symbol preview, click a chip then click the sheet, or drag a
+  chip onto the sheet. `R` rotates the ghost; `Esc`/right-click cancels.
+- Place Battery (10 V), two Resistors (1 kΩ), Ground; connect with **Wire**;
+  double-click a component to edit Reference, Label, Model, value and units.
+- Select/move: drag a component (10-unit grid) or use arrow keys; `R` rotates;
+  `Delete` removes; `Ctrl+Z`/`Ctrl+Y` undo/redo; Browser panel rows select and
+  center components; collapse/reopen Browser with `◀`/`▶`/`B`; drag its edge to
+  resize.
+- Wire hover on a gate body shows a ghost input; click adds an input
+  (`AND → AND3 → AND4…`) and renumbers pins while keeping wires.
+- Double-click a wire → color palette: 10 basic colors + Custom color picker
+  (HSV/HEX), Apply custom; saved in `.ecsch`.
 
-### 4. Цифровая логика и приборные окна EWB
-- Открой `labs_for_tests/lr4/kn/lr_4_async_rs_i_ne.ewb` — сразу
-  открываются современные тёмные окна **Word Generator** и **Logic Analyzer**,
-  а на листе — вентили NAND в виде настоящих D-образных символов с пузырьком,
-  чёрные провода и точки-коннекторы.
-- В окне **Word Generator**:
-  - при открытии файла паттерн из `.ewb` загружается: для `lr_4_async_rs_i_ne`
-    слева видны слова `0002`, `0000`, `0001`, `0000`, а дальше до конца списка
-    идут `0000` — буфер слов заполнен нулями, пока его не заполнят паттерном
-    или вручную; список прокручивается (стрелки, колесо, полоса прокрутки),
-    клик по строке выбирает её адрес для правки; **двойной клик** по строке
-    открывает встроенное поле редактирования слова — введи `10` (получится
-    `0010`) или `ABC` (`0ABC`) и нажми Enter (или кликни в другое место);
-  - `Edit` / `Initial` / `Final` / `Frequency` — редактируемые поля (клик,
-    Ctrl+A, ввод, Enter); `Frequency` задаётся в **kHz** со стрелками-спиннером
-    (как в EWB) и задаёт период шага Cycle и временную базу Logic Analyzer;
-    `Initial`/`Final` задают диапазон; `Current` обновляется при Step/Burst;
-  - **Step** — перейти к следующему слову (с заворотом на Initial) и записать
-    один отсчёт в Logic Analyzer;
-  - **Burst** — прогнать весь диапазон `Initial..Final` (в Logic Analyzer
-    появятся импульсные диаграммы каналов, как в EWB);
-  - **Cycle** — циклический прогон с периодом `1/Frequency` (повторяется, пока
-    не нажать Stop/выключить Cycle); **Breakpoint** ставит/снимает остановку
-    цикла на текущем адресе;
-  - LEDs внизу и биты в поле **Binary** кликабельны и меняют слово по адресу
-    Edit (клик по биту переключает его); поле **ASCII** редактирует младший
-    байт слова;
-  - **Pattern...** открывает буфер слов (0000..FFFF) и пресеты заполнения:
-    **Clear** — все слова `0000`; **Up count** — `0000, 0001, 0002, ... 0009,
-    000A, ...` (как в EWB, заполняется весь буфер, а не только `Initial..Final`);
-    **Down** — `FFFF, FFFE, ...`; **Shift >> / Shift <<** — сдвиг слов; пресеты
-    заполняют весь буфер, после чего слова можно править вручную;
-  - **Run** в Logic Analyzer запускает Burst; **Reset** очищает диаграммы,
-    сбрасывает курсоры/триггер и возвращает слово Initial; **Stop**
-    останавливает Cycle.
-- В окне **Logic Analyzer**:
-  - **Clocks per division** — редактируемое поле и стрелки ↑/↓; значение
-    реально меняет горизонтальный масштаб диаграмм (1 = один отсчёт на
-    деление; больше — плотнее; вертикальные деления видны на сетке);
-  - красный курсор **T1** и синий **T2** перетаскиваются мышью по сетке;
-    поля T1/T2/T2-T1 показывают время (по периоду Clock) и слово канала в
-    позиции курсора;
-  - **Clock → Set...** открывает диалог: период (мс), канал внешнего клока,
-    канал Qualifier; радио **External** включает захват по фронту выбранного
-    канала, **Qualifier** — запись только пока канал-квалификатор высокий;
-  - **Trigger → Set...** открывает диалог: 16-канальный шаблон (`0`/`1`/`x`),
-    фронт Rising/Falling, канал фронта; **Apply** находит отсчёт и ставит
-    красный курсор/зелёную метку; **Qualifier** в окне анализатора включает
-    запись только совпадающих с шаблоном отсчётов;
-  - **Run** прогоняет Burst, **Reset** очищает захват, **Stop** останавливает
-    Cycle;
-  - Logic Analyzer показывает **только подключённые каналы** — неподключённые
-    каналы и их плоские линии не рисуются; если подключённых каналов больше,
-    чем влезает, список прокручивается колесом над подписями каналов (или
-    Shift+колесо) и вертикальной полосой справа;
-  - переключатель **Scrollbar** в шапке WAVEFORM отключает/включает синюю
-    горизонтальную полосу прокрутки (она появляется только когда захват шире
-    видимой области); буквы `T1`/`T2`/`TRG` и синяя вертикальная полоса T2 на
-    графике не рисуются (у T2 остаётся маленький синий маркер сверху).
-- Закрой окна крестиком (или `Esc`) и дважды кликни по символу `Word Generator`
-  / `Logic Analyzer` на листе — окна откроются снова. Окна теперь современные
-  тёмные (без «девяностых»): заголовок с иконкой/тегом перетаскивается мышью,
-  а размер меняется перетаскиванием **всего окна** за правый нижний уголок
-  (диагональные полоски) или за любой край/угол; список слов в Word Generator и
-  график в Logic Analyzer растягиваются вместе с окном. Диалоги `Pattern...`,
-  `Clock — Set...`, `Trigger — Set...` — тоже современные, перетаскиваемые и
-  изменяемые по размеру.
-- Собери сам: **New** → **Instruments** → `Word Generator`, **Digital** → `Not`
-  и `ProbeR`. Соедини `Wire`: вывод Word Generator (кружки на символе) → вход
-  `Not` (слева), выход `Not` (справа) → вывод `ProbeR` (справа от корпуса).
-  Кликни по символу Word Generator дважды, переключи LED-бит — значение
-  `ProbeR` (и `Simulate → Digital logic`) должно инвертироваться.
-  (У `Not` два вывода: слева вход, справа выход; у `AND` два слева, один справа.)
-- **Палитра и панель Browser**: в верхней панели две компактные строки; группа
-  палитры выбирается выпадающим списком (`Basic`, `Digital`, …). Наведи мышь на
-  элемент палитры — появится подсказка с **нарисованным символом** и описанием.
-  Элемент можно **перетащить** мышью прямо на лист (при отпускании он ставится
-  в этой точке) или поставить кликом, как раньше. Панель `Browser` слева
-  сворачивается кнопкой `◀` в её заголовке; для возврата нажми `▶` на узкой
-  полосе слева (или кнопку `Browser` / клавишу `B`). Границу панели можно
-  двигать.
-- **Динамические вентили**: в группе Digital теперь по одному элементу на тип
-  (`Not`, `AND`, `NAND`, `OR`, `NOR`, `XOR`, `XNOR`, `ProbeR`, `ProbeB`,
-  `Volt`), без `And2/And3/And4/AndN`. Поставь `AND`, наведи `Wire` на его
-  корпус — появится призрак нового входа; кликни — вентиль станет `AND3`,
-  новый вход добавится, старый выход и подключённые провода сохранятся
-  (повторный клик — `AND4` и т. д.).
+### 3. Transient RC response
 
-### 4a. Проверка на лабораторной 1 (варианты 7 и 8)
-- `labs_for_tests/lr1/varik8_with_otricanie.ewb` (вариант 8, «с отрицанием»:
-  `Final = 03E7`, паттерн `V = 0..9`, 6 `Nand4` + 4 `Not`, 10 `ProbeR`) и
-  `labs_for_tests/lr1/Varik7_NE_inversiya.ewb` (вариант 7: `Final = 0100`,
-  `V = 0..6`, 6 `And4` + 4 `Not`, 10 `ProbeR`).
-- Открой `varik8_with_otricanie.ewb`: Word Generator показывает слова
-  `0000..0009`, дальше `0000`; Logic Analyzer открывается с масштабом из файла;
-  на схеме часть `ProbeR` горит только там, где на выходе логическая 1.
-- Нажми **Step** — `Current` станет `0001`, слово/индикаторы и один отсчёт LA
-  обновятся; **Burst** прогоняет `0000..03E7` (1000 отсчётов, ~0.15 с),
-  `Current` становится `03E7`, список слов прокручивается к текущему адресу;
-  в Logic Analyzer видны импульсы каналов (масштаб меняется полем
-  `Clocks per division`, курсоры T1/T2 перетаскиваются).
-- Для варианта 7: `Burst` даёт 257 отсчётов (`Final = 0100`), логика на
-  `And4`/`Not` и индикаторы меняются при шагах Word Generator.
+- Open `samples/rc_lowpass.ecsch` → **Simulate** → `Transient` (`dt=1e-5`,
+  `tstop=0.004`) → **Run simulation**: input sine and smoothed capacitor sine;
+  toggle traces above the plot.
+- DC divider: Battery 10 V + equal resistors → DC gives middle node 5 V.
 
-### 4b. Вид схемы как в EWB и стиль ГОСТ
-- Открой `labs_for_tests/lr3/lr3_v26.ewb` — микросхемы `HA`/`FA` рисуются
-  EWB-блоками (`A`, `B`, `Ci`, `Co`, `Σ`), все провода (включая цепочку
-  переноса `HA` ↔ `FA`) приходят точно в выводы; после **Step/Burst/Run**
-  индикаторы `ProbeR` загораются по логике сумматора (цифровой симулятор
-  поддерживает HA/FA). `labs_for_tests/lr2/varik18_6_na_1.ewb` — 6-входовый
-  `Or6` и трёхвыводный переключатель; `labs_for_tests/lr4/kn/lr_4_d_trigger.ewb`
-  — вывод trigger (pin 16) Word Generator; `EWB512/CIRCUITS/7805.ewb` —
-  `MacroIcon` «7805» отображается блоком, индексы проводов не сдвинуты.
-- В палитре Digital `ProbeR` — красный индикатор, `ProbeB` — синий (это два
-  разных элемента библиотеки EWB 5.12; в подсказке при наведении показан
-  зажжённый цвет).
-- Кнопка **Settings** в верхней панели открывает окно выбора стиля символов:
-  `EWB / non-GOST` (классические D-образные вентили, зигзаг-резисторы,
-  приборные иконки) и `GOST (ГОСТ)` (все элементы единого размера:
-  прямоугольные вентили с `&`/`1`/`=1`, резисторы прямоугольником, катушки,
-  конденсаторы, ключи, источники, JK-триггеры). Переключение мгновенно
-  перерисовывает схему; оба стиля можно проверить на `STEPDRV.EWB` и
-  `555-1.ewb`.
-- Открой `EWB512/CIRCUITS/STEPDRV.EWB`: повёрнутые `ProbeR` (кружки с
-  выводом), источник `clock` (круг с квадратным сигналом и синей подписью
-  `1 kHz/50%`), `+Vcc` (`Volt`), триггеры `JK3` (активный высокий уровень,
-  верхний/нижний выводы без кружков инверсии) и вентили `AND`/`OR` нарисованы
-  в правильной ориентации, провода входят в выводы.
-- Сверка символов с оригинальным EWB 5.12: `555-1.ewb` — справа сверху
-  осциллограф (`Instrument 4`) с экраном и четырьмя клеммами, земля — длинный
-  трёхполосный символ, батарея — четыре пластины; `STEPDRV.EWB` — компактные
-  D-вентили, `JK3` с метками `J/K/Q/Q'`; `lr3_v26.ewb` — `HA`/`FA` 40×50;
-  `1HP-FILT.EWB` — слева Function Generator (`Instrument 2`) с тремя панелями
-  волн, сверху осциллограф, справа Bode Plotter (`Instrument 5`).
-- Открой `EWB512/CIRCUITS/555-1.ewb` — ориентация схемы как в EWB
-  (ось Y файла направлена вверх), тонкие чёрные символы, синие подписи
-  `3.3 k Ohm`, `0.01 uF`, корпус 555 с подписями выводов GND/TRI/OUT/RES и
-  VCC/DIS/THR/CON, красные/синие провода, чёрные точки-коннекторы.
-- Клик по компоненту меняет цвет его контура на красный (без прямоугольной
-  заливки), как в оригинале.
-- Открой `labs_for_tests/lr4/kn/lr_4_sync_rs.ewb` и нажми **Run** в Logic
-  Analyzer (или **Burst** в Word Generator): красные кружки ProbeR
-  (S*, R*, Q) загорятся только на каналах с логической 1, остальные (S, R,
-  Q*) останутся светлыми; на выключенном входе индикатор не светится.
-- Провода на символах Logic Analyzer/Word Generator входят прямо в кружки
-  выводов (провода рисуются поверх корпуса прибора).
-- В режиме Select перетащи любой прямой сегмент провода в сторону
-  (например, на `lr_4_async_rs_i_ne.ewb` или `555-1.ewb`): провод образует
-  обход, концы остаются на выводах; Ctrl+Z отменяет; так можно раздвинуть
-  слипшиеся провода.
-- Открой `EWB512/CIRCUITS/amp.ewb` или `CIRCUITS/1HP-FILT.EWB` — ОУ,
-  потенциометры с движком, конденсаторы, резисторы, LED-подписи и приборные
-  иконки. Клик по компоненту подсвечивает его красным (как в EWB), у
-  выбранного показывается Reference. Сетка по умолчанию выключена (`G` — вкл.).
+### 4. Digital logic and EWB instrument windows
 
-### 4c. Символы следующей волны (21 элемент)
+- Open `labs_for_tests/lr4/kn/lr_4_async_rs_i_ne.ewb`: Word Generator and Logic
+  Analyzer open automatically with dark modern windows; the `.ewb` pattern loads
+  into the word buffer; **Step/Burst/Run** drive outputs and LA captures.
+- Word Generator: Address/Edit/Current/Initial/Final fields; **Cycle** toggles
+  periodic runs; **Breakpoint** stops cycle at current address; **Pattern…** opens
+  the full 16-bit buffer and presets (Clear, Up count, Down, Shift >>/<<);
+  double-click a list row for inline word editing (`10` → `0010`, `ABC` →
+  `0ABC`, Enter/blur commits); LEDs/Binary/ASCII edit the word at Edit address;
+  Frequency in kHz with spinner adjusts Cycle period and LA time base.
+- Logic Analyzer: only actually wired channels are shown (no unconnected flat
+  channels); no `T1`/`T2`/`TRG` labels and no full-height blue T2 stripe in the
+  plot; draggable T1/T2 cursors; time and channel word fields; Clocks per
+  division edits the horizontal scale; Clock Set (period/channel, External,
+  Qualifier); Trigger Set (16-channel `0/1/x` pattern, edge, channel, Apply,
+  Clear); Run/Reset/Stop; Scrollbar toggles the blue horizontal scroll strip;
+  vertical channel scrolling when many channels are wired.
+- Drag instrument windows by the title bar; resize from any edge/corner or the
+  painted bottom-right grip; contents reflow.
+- Close with `X`/`Esc`; double-click the Word Generator or Logic Analyzer symbol
+  on the sheet to reopen.
 
-- `EWB512/CIRCUITS/COMPLEX/adc-dac2.ewb` — `ADC` (70×120, `VIN/VREF±/SOC/OE`
-  и `00..07/EOC`), `DAC` (пятиугольник с `0..7`, `+/-`, чертой под `DAC`),
-  два соседних `Seg7D` с рамками, нижними полосами и зазором 10 ед.;
-  `EWB512/CIRCUITS/adc-dac1.ewb` — `VDA` с выводом на острие.
-- `EWB512/CIRCUITS/74151.ewb` — 16 выводов, номера 1..8/16..9, имена
-  `D3..D0, Y, W, G', GND` / `VCC, D4..D7, A, B, C`, пузырёк только на `G'`,
-  метка `74151` слева под корпусом.
-- `EWB512/CIRCUITS/7493.ewb` — 14 выводов, `CKB/RO1/RO2/NC/VCC/NC/NC` и
-  `CKA/NC/QA/QD/GND/QB/QC`, `VCC` на выступе слева, метка `7493`.
-- `EWB512/CIRCUITS/alu'181.ewb` и `COMPLEX/freqcntr.ewb` — `74181` и `count`
-  с именами выводов, номерами и пузырьками.
-- `EWB512/CIRCUITS/7805.ewb`, `555VAR.EWB`, `dimmer.ewb`, `sw_modps.ewb`,
-  `amp.ewb` — подписи потенциометров `[C]/100 Ohm /40%`,
-  `[R]/1 M Ohm /50%` (+ строка `R0`), `[P]/40 k Ohm /10%`,
-  `V set point` + `[K]/1 k Ohm /75%`, `10 k` + `[D]/1 M Ohm /15%`.
-- `EWB512/CIRCUITS/rectfier.ewb` — ромбы `fwb` с 4 диодами, трансформаторы
-  с подписью `10_to_1`, амперметры/вольтметры (двойной прямоугольник 110×30
-  с `A`/`V`). `EWB512/CIRCUITS/polysrc.ewb` — `poly` с формулами `V1+V3`,
-  `V1V2`, `V1^2`; `am-mod.ewb`/`ampdiv.ewb` — `mult` rot0/rot6 с
-  `1 V/V/0 V`; `dig_ana.ewb` — `beeper` с `200 Hz`.
-- `EWB512/CIRCUITS/COMPLEX/faltalrm.ewb` — `Time delay`/`0.1 s`, `TD`,
-  реле с подписью `0.01 A`, лампа `10 W/25 V` с нитью накала, ключ с
-  подписью `[Space]`; `dimmer.ewb` — лампа rot3 `200 W/170 V`; `dig_osc.ewb` —
-  таймерный ключ `0.001 s`; `shuntreg.ewb` — стабилитрон `5.1` и A/V-метры.
-- Нажми клавишу из подписи ключа (например `R` или `Space` на `dimmer.ewb`,
-  `5` на `varik18_6_na_1.ewb`): `status` меняется 1↔2, лезвие
-  перекидывается между контактами, Simulate → соответствующий pin замыкается.
+### 4a. Lab 1 checks (variants 7 and 8)
 
-### 4d. Провода: нажать-удерживать-тянуть и отсоединение
+- `labs_for_tests/lr1/varik8_with_otricanie.ewb` (variant 8: `Final=03E7`,
+  `V=0..9`, 6 `Nand4` + 4 `Not` + 10 `ProbeR`) and
+  `labs_for_tests/lr1/Varik7_NE_inversiya.ewb` (variant 7: `Final=0100`,
+  `V=0..6`, 6 `And4` + 4 `Not` + 10 `ProbeR`).
+- Variant 8: Word Generator shows `0000..0009`, then `0000`; Step moves Current
+  to `0001`; Burst produces 1000 samples (`0000..03E7`) and pulses in LA;
+  ProbeR indicators light only on logic 1.
+- Variant 7: Burst produces 257 samples (`Final=0100`) and indicator changes.
 
-- **Провод drag-жестом**: в `Wire` (или `Select` комбинированного режима)
-  зажми кнопку мыши на выводе, удерживай, протяни ко второму выводу и отпусти —
-  провод создастся (в отличие от клик→клик). Отпусти в пустом месте — начатый
-  drag отменится. Проверь также в `Settings → Комбинированный`.
-- **Отсоединение без удаления**: кликни по проводу в `Select` (появятся два
-  кружка на концах), зажми кружок на выводе и потяни в сторону — провод
-  останется, конец станет свободным (цепь разорвётся). Потяни свободный конец
-  на любой вывод — он переприсоединится. `Alt`+drag конца работает без
-  выделения провода. ПКМ по проводу открывает меню с «Отсоединить от …»,
-  «Отсоединить оба конца», «Удалить провод».
-- **Shift+Delete**: выдели компонент с проводами и нажми `Shift+Delete` (или
-  `Shift`+кнопка Delete) — компонент удалится, а его провода останутся на
-  листе отсоединёнными с прежними координатами концов. Обычный `Delete`
-  удаляет компонент вместе с проводами. Отсоединённые провода сохраняются в
-  `.ecsch`, не считаются в netlist/симуляции и не попадают в экспорт `.ewb`.
+### 4b. EWB look, settings and GOST style
 
-### 4e. Символы третьей волны (21 элемент)
+- `lr3_v26.ewb`: `HA`/`FA` EWB blocks (`A/B/Ci/Co/Σ`) with wires landing exactly
+  on pins; after Step/Burst/Run ProbeR indicators follow adder logic.
+- `lr2/varik18_6_na_1.ewb`: 6-input Or6 and 3-terminal switch.
+- `lr4/kn/lr_4_d_trigger.ewb`: Word Generator trigger pin 16.
+- `EWB512/CIRCUITS/7805.ewb`: MacroIcon `7805` drawn as a block with wire
+  indices intact.
+- Palette Digital has one dynamic item per type (`Not`, `AND`, `NAND`, `OR`,
+  `NOR`, `XOR`, `XNOR`, `ProbeR`, `ProbeB`, `Volt`).
+- Settings → `EWB / non-GOST` vs `GOST (ГОСТ)` switches immediately; test on
+  `STEPDRV.EWB` and `555-1.ewb`. GOST uses unified-size rectangular gates with
+  `&`/`1`/`≥1`/`=1`, rectangular resistors, coils, switches and sources.
+- `STEPDRV.EWB`: rotated ProbeR circles/leads, clock source (circle with square
+  wave and blue `1 kHz/50%`), `+Vcc` Volt, JK3 flip-flops with `J/K/Q/Q'`, AND/OR
+  gates in correct orientation, wires entering pins.
+- `555-1.ewb`: EWB orientation (Y up in file), oscilloscope (`Instrument 4`)
+  with screen and four terminals, long ground glyph, four-plate battery, blue
+  labels `3.3 k Ohm`, `0.01 uF`, 555 pin names.
+- Clicking a component changes its outline to red without fill; selected
+  component shows Reference.
+- `amp.ewb`/`1HP-FILT.EWB`: op-amps, potentiometer wiper, capacitors, resistors,
+  LED labels, Function Generator (`Instrument 2`) and Bode Plotter
+  (`Instrument 5`).
 
-- `EWB512/CIRCUITS/COMPLEX/faltalrm.ewb` — `ANALOG:scr` (тиристор с gate-выводом)
-  в нижней правой части; `dimmer.ewb` — `ANALOG:diac` и `ANALOG:triac` (у triac
-  виден третий gate-вывод); `voltreg.ewb`/`7805.ewb` — `ANALOG:polcap` с
-  подписью `200 uF`/`1 uF`; `amdetect.ewb` — круг `+`/`AM` и подпись
-  `2 V/500 kHz/5 kHz`; `bargrph2.ewb` — `bar` (20 выводов, 10 сегментов,
-  подпись `2 V`); `bargrph1.ewb` — два `dbar` (по 2 нижних вывода, 10
-  сегментов, подписи `1 V` и `11 V`).
-- `EWB512/CIRCUITS/rf_front.ewb`, `fet_curv.ewb`, `ana_dig.ewb`,
-  `bootstra.ewb`, `chop.ewb`, `higain.ewb`, `videoamp.ewb` — N-JFET (`2N5457`),
-  N-MOSFET enhancement; у `fet_curv.ewb` — `35` CCVS с подписью `1 Ohm`;
-  у моделей `ideal` синей подписи нет. `26/27/30/31` — 4-выводные MOSFET
-  (bulk-вывод справа/снизу), размещаются из палитры Transistors.
-- `EWB512/CIRCUITS/sw_modps.ewb` — `varl` с подписью `[C]/400 uH/100%`;
-  `lossxlin.ewb` — `lotra` с зигзагом внутри и подписью `ltline1`;
-  `translin.ewb` — `trans` без зигзага и подписью `tline1`.
-- Повороты: `polcap`, `diac/triac/scr`, `varl`, `lotra/trans` и все
-  JFET/MOSFET/CCVS можно поворачивать (`R`) — таблицы выводов для всех 8
-  кодов ориентации заданы в `catalog.rs`/`edit.rs`.
+### 4c. Next-wave symbols (21 elements)
 
-### 5. Цвета проводов
-- Двойной клик по проводу в режиме **Select** → 10 базовых цветов и
-  **Custom color (11th)…** с полной палитрой (HSV, HEX). `Apply custom` / выбор
-  базового цвета применяет цвет.
-- Цвет сохраняется в `.ecsch`; при экспорте в `.ewb` произвольный кастомный цвет
-  не хранится форматом EWB (остаётся индекс).
+- `COMPLEX/adc-dac2.ewb`: `ADC` (70×120, `VIN/VREF±/SOC/OE`, `00..07/EOC`),
+  `DAC` pentagon (`0..7`, `+/-`, mark under `DAC`), two adjacent `Seg7D` frames
+  with base bars and a 10-unit gap; `adc-dac1.ewb`: `VDA` output at pentagon tip.
+- `74151.ewb`: 16 pins, numbers `1..8`/`16..9`, names
+  `D3..D0/Y/W/G'/GND` + `VCC/D4..D7/A/B/C`, bubble only on `G'`, `74151` label
+  below left.
+- `7493.ewb`: 14 pins, `CKB/RO1/RO2/NC/VCC/NC/NC` +
+  `CKA/NC/QA/QD/GND/QB/QC`, VCC lead protrudes left, `7493` label.
+- `alu'181.ewb` / `COMPLEX/freqcntr.ewb`: `74181` and `count` pin names/numbers
+  and active-low bubbles.
+- `7805.ewb`, `555VAR.EWB`, `dimmer.ewb`, `sw_modps.ewb`, `amp.ewb`: pot labels
+  `[C]/100 Ohm /40%`, `[R]/1 M Ohm /50%` (+ legacy `R0` line), `[P]/40 k Ohm /10%`,
+  `V set point` + `[K]/1 k Ohm /75%`, `10 k` + `[D]/1 M Ohm /15%`; wiper arrow
+  follows percent value.
+- `rectfier.ewb`: `fwb` diamond bridge with four filled diodes, transformers
+  labelled `10_to_1`, A/V meters (110×30 double rectangle with `A`/`V`).
+  `polysrc.ewb`: `poly` formulas `V1+V3`, `V1V2`, `V1^2`; `am-mod.ewb`/`ampdiv.ewb`:
+  `mult` rot0/rot6 with `1 V/V/0 V`; `dig_ana.ewb`: `beeper` `200 Hz`.
+- `COMPLEX/faltalrm.ewb`: `Time delay`/`0.1 s`, `TD`, relay `0.01 A`, bulb
+  `10 W/25 V` with filament, switch `[Space]`; `dimmer.ewb`: bulb rot3
+  `200 W/170 V`; `dig_osc.ewb`: time-delay `0.001 s`; `shuntreg.ewb`: zener `5.1`
+  and A/V meters.
+- Press a switch hotkey (e.g. `R`/`Space` on `dimmer.ewb`, `5` on
+  `varik18_6_na_1.ewb`): status toggles 1↔2, blade changes throws, and Simulate
+  connects the corresponding pin.
 
-### 6. Импорт старых схем
-- Открой `EWB512/CIRCUITS/555-1.ewb` и `EWB512/CIRCUITS/COMPLEX/ua741.ewb` —
-  схема рисуется, провода на местах, в панели видно `CRC-32 OK`,
+### 4d. Wires: press-hold-drag and detaching
+
+- **Drag wiring**: in `Wire` (or Select in Combined mode), press and hold on a
+  pin, drag to another pin and release — a wire is created. Releasing on empty
+  sheet cancels the drag. Click pin → click pin still works.
+- **Detach without deleting**: click a wire in Select mode (endpoint circles
+  appear), drag an endpoint circle off its pin into empty space — the wire stays,
+  the end becomes free and the net opens. Drag the free end onto any pin to
+  reattach. `Alt`+drag any wire end works without prior selection. Right-click a
+  wire opens “Detach from …”, “Detach both ends”, “Delete wire”.
+- **Shift+Delete**: select a component with wires and press `Shift+Delete` (or
+  `Shift` + Delete button). Component is removed, wires stay at old pin
+  coordinates detached. Normal Delete removes component together with wires.
+- Detached wires survive `.ecsch` save/load, do not count in nets/simulation and
+  are omitted from `.ewb` export.
+
+### 4e. Wave 3 symbols (21 elements)
+
+- `COMPLEX/faltalrm.ewb`: `ANALOG:scr` with gate pin; `dimmer.ewb`:
+  `ANALOG:diac` and `ANALOG:triac` with third gate pin; `voltreg.ewb`/`7805.ewb`:
+  `ANALOG:polcap` labelled `200 uF`/`1 uF`; `amdetect.ewb`: circle `+`/`AM` and
+  label `2 V/500 kHz/5 kHz`; `bargrph2.ewb`: `bar` 20 pins, 10 segments, `2 V`;
+  `bargrph1.ewb`: two `dbar` with 2 bottom pins each, 10 segments, `1 V`/`11 V`.
+- `rf_front.ewb`, `fet_curv.ewb`, `ana_dig.ewb`, `bootstra.ewb`, `chop.ewb`,
+  `higain.ewb`, `videoamp.ewb`: N-JFET (`2N5457`), N-enhancement MOSFET;
+  `fet_curv.ewb` includes `35` CCVS labelled `1 Ohm`; `ideal` models draw no blue
+  label. `26/27/30/31` 4-terminal MOSFETs place from Transistors palette.
+- `sw_modps.ewb`: `varl` labelled `[C]/400 uH/100%`; `lossxlin.ewb`: `lotra`
+  with internal zigzag and label `ltline1`; `translin.ewb`: `trans` without
+  zigzag and label `tline1`.
+- Rotate `polcap`, `diac/triac/scr`, `varl`, `lotra/trans` and JFETs/MOSFETs/CCVS
+  with `R`: pin tables cover all 8 orientation codes.
+
+### 5. Wire colors
+
+- Double-click a wire in Select → 10 basic colors + **Custom color (11th)…**
+  (HSV/HEX picker); Apply custom or basic color applies immediately.
+- Color persists in `.ecsch`; `.ewb` export keeps only the palette index.
+
+### 6. Importing legacy schematics
+
+- Open `EWB512/CIRCUITS/555-1.ewb` and `EWB512/CIRCUITS/COMPLEX/ua741.ewb`:
+  rendered schematics, wires attached, Browser badges `CRC-32 OK`,
   `doc roundtrip exact`.
-- `ua741.ewb` — большая схема (121 компонент), удобно проверить зум/панораму.
+- `ua741.ewb` is large (121 components), good for zoom/pan checks.
 
-### 7. Настройки, язык, питание схемы, режимы управления, CLI и MCP
+### 7. Settings, language, power, control modes, CLI and MCP
 
-- **Питание схемы**: в правом верхнем углу верхней панели переключатель
-  `⏻ OFF/ON`. Открой `samples/divider.ecsch`: изначально `OFF`; нажми на
-  переключатель — станет `ON` и запустится DC-расчёт (в Simulate видно 5 В).
-  Нажми ещё раз — `OFF`, результат очищен. Чисто цифровая схема (например,
-  `AND` + `ProbeR`) при включении автоматически считает в режиме `Digital`;
-  `Burst`/`Run` в приборных окнах также включают питание.
-- **Режим управления**: `Settings → Управление схемой`.
-  - `Раздельный` — как раньше: `Select` перемещает компоненты/тянет сегменты
-    проводов, `Wire` (или `W`) соединяет выводы.
-  - `Комбинированный` — выбери `Select` и попробуй на схеме: перетащи корпус
-    компонента (он сдвинется), затем кликни по одному выводу и по другому —
-    провод добавится без переключения на `Wire`; `Esc`/ПКМ отменяет начатый
-    провод. Перетаскивание сегмента провода тоже работает. Режим сохраняется
-    в файл настроек и восстанавливается после перезапуска.
+- **Power switch**: top-right `⏻ OFF/ON`. Open `samples/divider.ecsch`: starts
+  `OFF`; click → `ON`, DC simulation runs (5 V in Simulate). Click again → `OFF`
+  clears result. Pure digital sheet (e.g. `AND` + `ProbeR`) automatically selects
+  `Digital` when switched on; `Burst`/`Run` in instrument windows also turn
+  power on.
+- **Control modes**: Settings → Schematic Control.
+  - `Separate` (classic): Select moves/reroutes, Wire (or `W`) connects pins.
+  - `Combined`: in Select, drag component bodies and click pin → pin to create
+    wires without switching to `Wire`; Esc/right-click cancels an in-progress
+    wire; dragging wire segments works too. Mode persists in settings.
+- **Settings/language**: open Settings (`Ctrl+,`), switch to Русский — toolbar,
+  browser, status/hints, Settings, Help, file/props/simulation dialogs change
+  immediately; switch back to English. Restart app: language, symbol style,
+  control mode, grid and snap restore from `~/.config/electriccraft/settings.json`
+  (or `$XDG_CONFIG_HOME/electriccraft/settings.json`). Restore defaults resets.
+  Test `EC_LANG=ru EC_GOST=1` without touching config. Disable snap to place
+  components off-grid.
+- **CLI**: `dist/ec --help`, `info EWB512/CIRCUITS/555-1.ewb`,
+  `nets EWB512/CIRCUITS/555-1.ewb`, `sim samples/divider.ecsch --mode dc` (5 V),
+  `convert EWB512/CIRCUITS/555-1.ewb -o /tmp/555.ecsch`,
+  `check labs_for_tests/lr4/kn -v`; exit code 0, errors printed `Error: …` without
+  panic.
+- **MCP (experimental)**: run `dist/ec mcp` and send JSON-RPC lines
+  `initialize`, `notifications/initialized`, `tools/list`, `tools/call`
+  (`ec_version`, `ec_sim`, `ec_info`). Notifications get no response; unknown
+  tool/method returns an error; tool failures use `isError: true`.
 
-- Открой **Settings** (кнопка или `Ctrl+,`; `Esc` закрывает). Переключи язык на **Русский** — сразу меняются кнопки
-  верхней панели (`Создать`, `Открыть`, …), заголовки браузера, подсказки,
-  окно настроек, справка `F1`, диалоги открытия/сохранения, свойства
-  компонента и панель **Симуляция**. Переключи обратно на **English** — строки
-  возвращаются без перезапуска. Закрой и снова открой приложение: выбранный
-  язык, стиль символов (`EWB` / `GOST (ГОСТ)`), сетка и привязка должны
-  восстановиться из `~/.config/electriccraft/settings.json` (или
-  `$XDG_CONFIG_HOME/electriccraft/settings.json`). Кнопка **Restore defaults**
-  сбрасывает настройки. Для проверки без файла: `EC_LANG=ru EC_GOST=1`.
-- Выключи `Snap to 10-unit grid`: размещаемый компонент ставится в точку клика
-  без округления до 10; включи обратно — привязка возвращается.
-- CLI: `dist/ec --help`, `dist/ec info EWB512/CIRCUITS/555-1.ewb`,
-  `dist/ec nets EWB512/CIRCUITS/555-1.ewb`,
-  `dist/ec sim samples/divider.ecsch --mode dc` (средний узел 5 В),
-  `dist/ec convert EWB512/CIRCUITS/555-1.ewb -o /tmp/555.ecsch`,
-  `dist/ec check labs_for_tests/lr4/kn -v`. Во всех случаях код возврата 0 и
-  нет паник; ошибки на неверных путях/форматах печатаются как `Error: …`.
-- MCP (экспериментально): запусти `dist/ec mcp` и передай построчно JSON-RPC
-  `initialize`, `notifications/initialized`, `tools/list`, затем
-  `tools/call` с `ec_version`, `ec_sim` или `ec_info`. Сервер отвечает
-  `jsonrpc: "2.0"` с тем же `id`, на уведомление без `id` не отвечает;
-  неизвестный инструмент/метод даёт ошибку (`isError: true` для инструмента
-  или JSON-RPC error для метода). MCP — preview без гарантии стабильности.
+### 8. Installation packages and release assets
 
-## Известные ограничения (это не баги)
+- From GitHub Release `v<ver>`, verify `SHA256SUMS.txt` checksums for every
+  archive/installer.
+- **Linux x86_64**: `tar.gz` runs after extracting; `.deb` installs with
+  `sudo apt install ./ElectricCraft-<ver>-linux-x86_64.deb` (or `dpkg -i`),
+  `.rpm` with `sudo dnf install ./ElectricCraft-<ver>-linux-x86_64.rpm`; check
+  `/usr/bin/electriccraft`, `/usr/bin/ec`, desktop entry and icon in the app
+  menu; launch app and `ec --version` / `ec sim samples/divider.ecsch --mode dc`.
+- **Windows x86_64**: `.zip` is portable; `.msi` installs per-user without UAC
+  into `%LOCALAPPDATA%\Programs\ElectricCraft`, creates Start menu and desktop
+  shortcuts with the app icon, and uninstalls from Apps & features. `electriccraft.exe`
+  and `ec.exe` start without a console window for the GUI; `ec.exe` runs in a
+  terminal.
+- **macOS universal (open-only)**: `.dmg` contains an ad-hoc signed,
+  **not notarized / not Developer ID signed** `ElectricCraft.app` (arm64+x86_64).
+  Drag to Applications; on first launch use right-click → Open (or clear
+  quarantine) because Gatekeeper warns. `tar.gz` is the portable alternative.
+  ArtCraft Launcher treats macOS as open-only (`mac_team = None`) and does not
+  auto-install the DMG.
+- Check icon proposals in `assets/icons/proposals/preview.png`: four 512×512 PNG
+  options; the default packaging icon corresponds to option A.
 
-- **Симулятор**: макроблоки `ANALOG:*` (555, макромодели ОУ), MOSFET/JFET,
-  управляемые источники и последовательностные цифровые ячейки (`DIGITAL:DN`,
-  `JK`/`JK3`) пока не моделируются — выводится предупреждение в окне
-  симуляции/CLI. Ключи `Switch` (38) используют `status` 1/2 (pin 1/pin 2).
-- **Цифровые входы**: у Word Generator используются только подключённые выводы;
-  значения задаются паттерном Word Generator (загружаемым из `.ewb` и
-  редактируемым в окне прибора), а при закрытом приборе — галочками в панели
-  симуляции.
-- **Приборы**: размещать из палитры можно все, но подключать/симулировать
-  реально только `Word Generator` и `Logic Analyzer` (у них есть геометрия
-  выводов). Осциллограф/генератор/мультиметр как элементы схемы пока
-  декоративные; для измерений используй встроенные `Voltmeter`/`Ammeter` и
-  панель симуляции.
-- **Экспорт `.ewb`**: генерируется корректный контейнер Project_5_1 с CRC,
-  который открывается самим ElectricCraft; проверка в оригинальном EWB 5.12
-  под Wine не автоматизирована. Кастомный цвет проводов (11-й) в `.ewb` не
-  переносится произвольным RGB. Отсоединённые (свободные) концы проводов
-  (`free_from`/`free_to`) хранятся только в `.ecsch`, не участвуют в цепях и
-  пропускаются при экспорте в `.ewb`.
-- **Приборные окна**: интерактивны Word Generator и Logic Analyzer; окна
-  осциллографа, генератора сигналов, Bode plotter и мультиметра пока не
-  реализованы — на листе они рисуются символами EWB.
-- **Мелочи UI**: в диалогах файлов пока нет поиска и создания папок; Drag&Drop
-  работает.
-- **CLI/MCP (preview)**: `ec` и `ec mcp` — ранние интерфейсы для агентных
-  сценариев; стабильность API, набора MCP-инструментов и протокола не
-  гарантируется. MCP-сервер работает только через stdio и не заменяет
-  проверку результата человеком.
+## Known limitations (not bugs)
 
-## Что писать в отзыве
+- **Simulator**: `ANALOG:*` macro blocks (555, op-amp macromodels), MOSFET/JFET
+  models, controlled sources and sequential digital cells (`DIGITAL:DN`,
+  `JK`/`JK3`, counters) are not simulated yet and emit warnings. `Switch` (38)
+  uses `status` 1/2 (pin 1/pin 2).
+- **Digital inputs/Word Generator**: only wired Word Generator pins are used;
+  values come from its pattern/window or Simulate checkboxes when closed.
+- **Instruments**: only Word Generator and Logic Analyzer are interactive;
+  oscilloscope/function generator/multimeter/Bode plotter are schematic symbols
+  only.
+- **`.ewb` export**: container/CRC is valid and reopens in ElectricCraft;
+  automated verification in original EWB 5.12 is not in CI. Custom wire colors
+  (11th) do not transfer arbitrary RGB to `.ewb`. Detached wire ends
+  (`free_from`/`free_to`) exist only in `.ecsch`, are ignored by simulation and
+  omitted from `.ewb`.
+- **Packages**: Windows MSI/zip are unsigned; macOS DMG is open-only/unsigned
+  (no Developer ID/notarization); Linux packages are `.deb`/`.rpm`/`tar.gz`.
+- **UI details**: file dialogs have no search or new-folder button; drag & drop
+  works.
+- **CLI/MCP (preview)**: early agent interfaces; API/tool stability is not
+  guaranteed. MCP uses stdio only.
 
-Если что-то не так — укажи: что делал(а), какой файл/схема, что ожидал(а) и что
-увидел(а) (можно скриншот). Особенно интересны: неудобные места в редакторе,
-непонятные подсказки, ошибки симуляции на твоих лабораторных, странное
-отображение старых `.ewb`.
+## What to include in feedback
+
+If something is wrong, say what you did, which file/schematic, what you expected
+and what you saw (a screenshot helps). Especially useful: inconvenient editor
+actions, unclear hints, simulation errors on your lab files, strange rendering of
+legacy `.ewb` schematics.

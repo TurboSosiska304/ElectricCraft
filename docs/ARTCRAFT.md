@@ -1,107 +1,144 @@
-# ElectricCraft и экосистема ArtCraft: что нужно для community app
+# ElectricCraft and the ArtCraft ecosystem: community app readiness
 
-Проверено 21 декабря 2026 по публичным репозиториям `storytold/craft-launcher`,
-`storytold/craft-wiki` и сайту `craft.ing`.
+Checked on 21 December 2026 against the public repositories
+`storytold/craft-launcher`, `storytold/craft-wiki` and `craft.ing`.
+Russian version: [`ARTCRAFT_ru.md`](ARTCRAFT_ru.md).
 
-## Короткий вывод
+## Short answer
 
-Да, предложить ElectricCraft как community-проект/приложение можно, но есть два
-разных уровня, и они требуют разных действий:
+Yes, ElectricCraft can be proposed as a community project/app, at two levels:
 
-1. **Crafting Hub (`craft.ing`) — можно предложить уже сейчас.** На
-   `https://craft.ing/submit` есть варианты «GitHub» (заполнить листинг из
-   публичного GitHub-репозитория), «GitCraft», «Upload a file» и «List a project»
-   (ссылка на проект). ElectricCraft — публичный репозиторий с MPL-2.0, README и
-   скриншотами, так что он подходит для листинга в Hub/Extensions. Для отправки
-   нужен вход в аккаунт Crafting Hub через браузер; автоматического API-токена
-   для отправки у нас нет, поэтому заявку нужно отправить вручную (или дать
-   доступ к аккаунту).
-2. **ArtCraft Launcher — только после ревью мейнтейнеров.** Community-приложения
-   (сейчас SolidCraft, MailCraft, NoteCraft) не добавляются автоматически:
-   их записи (`CraftApp { kind: Community, repo: "...", ... }`) лежат в
-   `crates/core/src/catalog.rs` репозитория `storytold/craft-launcher`, а
-   подписанный каталог и правила `hosted-catalog.md` прямо говорят, что
-   добавление/изменение community-приложения требует ревью мейнтейнеров и
-   релиза лаунчера (`storytold/craft-launcher`). То есть нужно подготовить
-   релизы/упаковку/иконку и связаться с командой ArtCraft (issue/PR в
-   `craft-launcher` или Discord `discord.gg/artcraft`).
+1. **Crafting Hub (`craft.ing`) — ready to submit.** On
+   `https://craft.ing/submit` there are options to start from a public GitHub
+   repository ("GitHub" / GitCraft), upload a file, or list an external project
+   link. ElectricCraft is public, MPL-2.0, has README/screenshots/icon/releases
+   and is suitable for a Hub/Extensions listing. Submission requires signing in
+   to a Crafting Hub account in a browser; there is no public submission token in
+   this repository, so the form has not been auto-submitted.
+2. **ArtCraft Launcher community app — possible after maintainer review.** The
+   current community apps (SolidCraft, MailCraft, NoteCraft) are pinned entries
+   in `storytold/craft-launcher` (`crates/core/src/catalog.rs`, `CraftApp` with
+   `AppKind::Community`). The signed/hosted catalog documentation
+   (`docs/hosted-catalog.md`) states that adding or changing a community app
+   requires maintainer review and a Launcher release. We cannot self-add an
+   entry by changing metadata only; we need to prepare packages and contact the
+   ArtCraft maintainers (issue/PR in `storytold/craft-launcher` or Discord
+   `discord.gg/artcraft`).
 
-## Что требует ArtCraft Launcher от community app
+## What ArtCraft Launcher requires from a community app
 
-По `docs/install-sources.md`, `docs/hosted-catalog.md`, `docs/releasing.md` и
-`crates/core/src/catalog.rs` лаунчера:
+From `docs/install-sources.md`, `docs/hosted-catalog.md`, `docs/releasing.md`
+and `crates/core/src/catalog.rs`:
 
-- **Свой публичный GitHub-репозиторий** (не `storytold/*`), релизы берутся с
-  `https://github.com/<owner>/<repo>/releases`. У ElectricCraft уже есть
+- **Own public GitHub repository** (not under `storytold/*`); releases are read
+  from `https://github.com/<owner>/<repo>/releases`. ElectricCraft is at
   `TurboSosiska304/ElectricCraft`.
-- **`SHA256SUMS.txt` в каждом GitHub Release.** Лаунчер сверяет каждый
-  скачиваемый файл с контрольной суммой, в том числе для community app. Наш
-  release-workflow уже генерирует `SHA256SUMS.txt` при пуше тега `v*`.
-- **Платформенные пакеты.** Сейчас наш workflow даёт переносимые архивы
-  (`tar.gz` для Linux/macOS, `zip` для Windows). Для полноценной установки
-  через лаунчер понадобятся как минимум поддерживаемые им форматы:
-  - Windows — MSI (с publisher-информацией; для community app проверяется
-    подпись/издатель по правилам лаунчера);
-  - Linux — `.deb` / `.rpm` / AppImage / Flatpak / `tar.gz` (tarball в основном
-    используется внутри sandbox-сценария Flatpak-лаунчера);
-  - macOS — DMG с Developer ID-подписью команды (`CraftApp::mac_team`). Если
-    `mac_team = None`, лаунчер не устанавливает приложение на macOS, а только
-    открывает уже установленную копию (так сейчас у MailCraft и NoteCraft).
-    У ElectricCraft пока нет Apple Developer ID, поэтому на первом этапе
-    возможен вариант «macOS open-only» или подпись/нотаризация в будущем.
-- **Иконка приложения** PNG до 512×512 и до 256 KiB (для hosted-каталога
-  используются имена с SHA-256), скриншоты/описание, издатель, категория,
-  bundle id (например `io.github.turbosos...` или собственный), опционально
-  сайт. Сейчас в репозитории есть скриншоты и README, но нет отдельной
-  иконки приложения и метаданных пакетов.
-- **Ревью и релиз лаунчера.** Запись в `SUITE` и подписанный
-  `launcher-catalog.toml` меняют мейнтейнеры; идентичность community app
-  (repo, bundle id, publisher, macOS team) фиксируется после одобрения.
+- **`SHA256SUMS.txt` in every GitHub Release.** The launcher verifies every
+  download against it, community apps included. Our release workflow generates
+  and publishes it for every `v*` tag.
+- **Supported installers per platform.** ArtCraft Launcher installs official or
+  approved community packages such as MSI on Windows, `.deb`/`.rpm`/AppImage/
+  Flatpak/tar.gz on Linux, and DMG on macOS when a Developer ID signature is
+  registered:
+  - Windows — MSI; the launcher records publisher `TurboSosiska304`
+    (`msi_publisher`) and verifies the checksum;
+  - Linux — `.deb` and `.rpm` (plus portable `.tar.gz`);
+  - macOS — DMG must be signed with the team in `CraftApp::mac_team`. If
+    `mac_team = None` (as with MailCraft and NoteCraft), the launcher does **not
+    install** the app on macOS; it can only open a copy the user installed
+    manually and links to releases. We intentionally use `mac_team = None`
+    (**open-only**) until an Apple Developer ID certificate is available.
+- **App icon and listing assets** — PNG up to 512×512 and 256 KiB, screenshots,
+  description, publisher, category, bundle id, optional website. ElectricCraft's
+  listing metadata is in [`../artcraft/listing.json`](../artcraft/listing.json);
+  proposed Launcher values are in
+  [`../artcraft/launcher-entry.toml`](../artcraft/launcher-entry.toml).
+- **Review and Launcher release.** A maintainer adds the `CraftApp` entry to
+  the Launcher suite; the hosted signed catalog then includes it. Identity
+  fields (repo, bundle id, publisher, macOS team) are fixed after onboarding.
 
-## Что уже готово у ElectricCraft
+## Current ElectricCraft release assets
 
-- Публичный GitHub-репозиторий `TurboSosiska304/ElectricCraft`, лицензия
-  MPL-2.0, автор указан, README/TESTING/AGENTS и скриншоты в репозитории.
-- CI на Linux/Windows/macOS и кросс-проверка компиляции под
-  Windows/macOS-цели (`.github/workflows/ci.yml`).
-- Release-workflow (`.github/workflows/release.yml`): при теге `v*` собирает
-  `linux-x86_64.tar.gz`, `windows-x86_64.zip`, `macos-universal.tar.gz` и
-  `SHA256SUMS.txt`, публикует GitHub Release.
-- CLI `ec` и экспериментальный `ec mcp` (stdio JSON-RPC) — полезно для
-  интеграции с Crafting Hub / агентными инструментами, но MCP пока preview.
+Starting from the installer-enabled release (`v0.0.2`), each `v*` Release has:
 
-## Чего не хватает для Launcher community app
+| Platform | Assets |
+|---|---|
+| Linux x86_64 | `ElectricCraft-<ver>-linux-x86_64.tar.gz`, `.deb`, `.rpm` |
+| Windows x86_64 | `ElectricCraft-<ver>-windows-x86_64.zip`, `.msi` |
+| macOS universal | `ElectricCraft-<ver>-macos-universal.tar.gz`, `.dmg` (open-only, ad-hoc signed) |
+| All | `SHA256SUMS.txt` |
 
-1. Иконка приложения (PNG 512×512) и метаданные листинга (название, краткое
-   описание, категория, теги, ссылки, скриншоты).
-2. Установочные пакеты: Windows MSI, Linux `.deb`/`.rpm` или AppImage/Flatpak,
-   macOS DMG (и, для установки на macOS, Developer ID-подпись/нотаризация).
-3. Проверка, что релизные asset-имена и структура пакетов соответствуют
-   ожиданиям лаунчера (лаунчер определяет пакет по релизу и `SHA256SUMS.txt`).
-4. Заявка/PR мейнтейнерам ArtCraft: issue или PR в
-   `storytold/craft-launcher` с записью `CraftApp` (или предварительный запрос
-   в Discord/обсуждении), плюс при желании страница в `storytold/craft-wiki`
-   в блоке «Third-Party Apps» (сейчас там SolidCraft и MailCraft).
+Details:
 
-## Практический план
+- Linux `.deb`/`.rpm` install `/usr/bin/electriccraft`, `/usr/bin/ec`, desktop
+  entry, 512×512 icon and docs/samples.
+- Windows `.msi` is a per-user installer into
+  `%LOCALAPPDATA%\Programs\ElectricCraft` with Start-menu/desktop shortcuts,
+  `ec.exe`, README, LICENSE and samples. It is not Authenticode-signed; publisher
+  metadata is `TurboSosiska304`.
+- macOS `.dmg` contains a universal `ElectricCraft.app` with `Info.plist`, icon,
+  ad-hoc signature and Applications shortcut. It is **not Developer ID signed or
+  notarized**; users open it manually (right-click → Open). `mac_team = None` in
+  `launcher-entry.toml` marks it open-only.
+- `SHA256SUMS.txt` covers all seven files.
 
-1. **Сейчас:** отправить проект на `https://craft.ing/submit` через
-   GitHub-импорт (нужен вход в Crafting Hub). Это даёт листинг в Crafting
-   Hub/Extensions, но не установку через Launcher.
-2. **Параллельно:** подготовить иконку и описание, добавить в release-workflow
-   сборку MSI/DEB/RPM/AppImage (и DMG, если появится подпись Apple), проверить
-   `SHA256SUMS.txt` в первом тестовом релизе `v0.0.1`.
-3. **После этого:** открыть issue/обсуждение с мейнтейнерами ArtCraft
-   (`storytold/craft-launcher` или Discord) с предложением добавить
-   ElectricCraft в community-каталог; приложить ссылки на репозиторий,
-   релизы, `SHA256SUMS.txt`, иконку и скриншоты.
+## Icon proposals
 
-## Полезные ссылки
+Four 512×512 icon concepts are in
+[`../assets/icons/proposals/`](../assets/icons/proposals/README.md) with a
+contact sheet `preview.png`:
 
-- Crafting Hub / отправка проекта: https://craft.ing/submit
+- **A — Circuit Bolt** (selected as temporary packaging default):
+  deep-blue/cyan rounded square, white lightning bolt and circuit traces.
+- **B — Chip & Bolt**: indigo/cyan chip outline with yellow bolt.
+- **C — Terminal E**: PCB-trace letter E with terminals and an orange/amber
+  spark.
+- **D — Signal Probe**: oscilloscope grid, mixed square/sine waveform, red/blue
+  probe dots.
+
+Selected default assets used by installers and Launcher metadata:
+`assets/icons/electriccraft.png` (512×512), `assets/icons/electriccraft-1024.png`
+(for `.icns`) and `assets/icons/electriccraft.ico` (Windows shortcuts/MSI).
+Replacing them with another proposal requires only re-running packaging.
+
+## Submission metadata
+
+Ready-to-use files:
+
+- [`../artcraft/listing.json`](../artcraft/listing.json) — name, summary,
+  description, category `developer-tools`, version, license, publisher, URLs,
+  platforms, tags, icon, screenshots, installer names, `mac_team: null`,
+  `open_only: true`.
+- [`../artcraft/launcher-entry.toml`](../artcraft/launcher-entry.toml) —
+  proposed `CraftApp` fields (`kind = "community"`, repo, bundle id, colors,
+  `mac_team = ""` / open-only).
+- [`../artcraft/SUBMISSION.md`](../artcraft/SUBMISSION.md) and
+  [`../artcraft/SUBMISSION_ru.md`](../artcraft/SUBMISSION_ru.md) — copy-paste
+  submission texts and step-by-step instructions.
+
+## Recommended plan
+
+1. Open the latest `v*` release and verify `SHA256SUMS.txt`, Linux `.deb`/`.rpm`,
+   Windows `.msi`, macOS open-only `.dmg` and the chosen application icon.
+2. Sign in at `https://craft.ing/submit`, choose GitHub import / "List a project"
+   and submit using the fields from `artcraft/listing.json` (source, license,
+   icon, screenshots, tags, description). This creates a Crafting Hub listing,
+   not automatic Launcher installation.
+3. For Launcher onboarding, open an issue/discussion or PR in
+   `storytold/craft-launcher` (or ask in Discord) with the repository, releases,
+   `SHA256SUMS.txt`, the proposed `CraftApp` entry and the explicit note that
+   macOS is open-only (`mac_team = None`). Optionally propose an addition to the
+   "Third-Party Apps" section of `storytold/craft-wiki`.
+4. In the future, if an Apple Developer ID becomes available, sign/notarize the
+   macOS app and update `mac_team` + metadata; then macOS installation can be
+   enabled in the Launcher.
+
+## Links
+
+- Crafting Hub submit page: https://craft.ing/submit
 - ArtCraft: https://getartcraft.com/
 - ArtCraft Launcher: https://github.com/storytold/craft-launcher
-- Правила источников и подписанного каталога:
-  `docs/install-sources.md`, `docs/hosted-catalog.md` в `storytold/craft-launcher`
-- Вики Craft Apps: https://github.com/storytold/craft-wiki
-- Discord ArtCraft: https://discord.gg/artcraft
+- Source and signed catalog rules: `docs/install-sources.md`,
+  `docs/hosted-catalog.md` in `storytold/craft-launcher`
+- Craft Apps wiki: https://github.com/storytold/craft-wiki
+- ArtCraft Discord: https://discord.gg/artcraft

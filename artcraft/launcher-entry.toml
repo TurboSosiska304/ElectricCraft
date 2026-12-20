@@ -1,0 +1,38 @@
+# Proposed ArtCraft Launcher catalog entry (CraftApp in
+# storytold/craft-launcher crates/core/src/catalog.rs).
+#
+# Community entries are pinned in the launcher and require maintainer review
+# plus a launcher release. Field names mirror CraftApp; color/ink values are
+# taken from the default icon gradient.
+id = "electriccraft"
+name = "ElectricCraft"
+tagline = "Schematic editor and circuit simulator"
+kind = "community"
+publisher = "TurboSosiska304"
+repo = "TurboSosiska304/ElectricCraft"
+former_repo = ""
+former_ids = []
+former_names = []
+mac_bundle_name = "ElectricCraft"
+msi_publisher = "TurboSosiska304"
+bundle = "io.github.turbososka304.electriccraft"
+former_bundles = []
+site = "https://github.com/TurboSosiska304/ElectricCraft"
+# Open-only on macOS for now: no Apple Developer ID signature yet.
+# The launcher will open an already installed copy and link to releases,
+# but will not install the unsigned DMG automatically.
+mac_team = ""
+
+color = [11, 59, 140]      # #0b3b8c
+ink_light = [11, 59, 140]  # #0b3b8c
+ink_dark = [56, 189, 248]  # #38bdf8
+
+# Expected release assets (per release, plus SHA256SUMS.txt):
+#   ElectricCraft-<ver>-linux-x86_64.tar.gz
+#   ElectricCraft-<ver>-linux-x86_64.deb
+#   ElectricCraft-<ver>-linux-x86_64.rpm
+#   ElectricCraft-<ver>-windows-x86_64.zip
+#   ElectricCraft-<ver>-windows-x86_64.msi
+#   ElectricCraft-<ver>-macos-universal.tar.gz
+#   ElectricCraft-<ver>-macos-universal.dmg
+#   SHA256SUMS.txt

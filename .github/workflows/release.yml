@@ -65,6 +65,16 @@ jobs:
             libxcursor-dev libxi-dev libxrandr-dev libxinerama-dev \
             libgl1-mesa-dev
 
+      - name: Install nFPM (Linux packaging)
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p "$RUNNER_TEMP/nfpm"
+          curl -fsSL -o "$RUNNER_TEMP/nfpm.tar.gz" \
+            https://github.com/goreleaser/nfpm/releases/download/v2.49.2/nfpm_2.49.2_Linux_x86_64.tar.gz
+          tar -xzf "$RUNNER_TEMP/nfpm.tar.gz" -C "$RUNNER_TEMP/nfpm"
+          chmod +x "$RUNNER_TEMP/nfpm/nfpm"
+          echo "$RUNNER_TEMP/nfpm" >> "$GITHUB_PATH"
+
       - name: Build Linux binaries
         if: runner.os == 'Linux'
         run: cargo build --release --locked --workspace --target ${{ matrix.target }}
@@ -100,6 +110,24 @@ jobs:
             --bin-dir "$BIN_DIR" \
             --ext "${{ matrix.exe_ext }}" \
             --out-dir dist/release
+
+      - name: Package Linux installers (.deb / .rpm)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          bash scripts/package-linux.sh "target/${{ matrix.target }}/release" dist/release
+
+      - name: Package Windows MSI installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          ./scripts/package-windows.ps1 -BinDir "target\${{ matrix.target }}\release" -OutDir "dist\release"
+
+      - name: Package macOS open-only DMG
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          bash scripts/package-macos.sh dist/macos-universal-bin dist/release
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4

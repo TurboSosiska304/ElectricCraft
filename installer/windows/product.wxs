@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="*"
+           Name="ElectricCraft"
+           Language="1033"
+           Version="$(var.Version)"
+           Manufacturer="TurboSosiska304"
+           UpgradeCode="8D7A2F0E-5B8E-4A5C-9D3D-4E1C2B7A6F01">
+    <Package InstallerVersion="500"
+             Compressed="yes"
+             InstallScope="perUser"
+             Platform="x64"
+             Description="ElectricCraft schematic editor, simulator and virtual instruments"
+             Comments="MPL-2.0, Copyright (c) 2026 TurboSosiska304" />
+    <MajorUpgrade DowngradeErrorMessage="A newer version of ElectricCraft is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+    <Icon Id="ElectricCraftIcon" SourceFile="$(var.IconFile)" />
+    <Property Id="ARPPRODUCTICON" Value="ElectricCraftIcon" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/TurboSosiska304/ElectricCraft" />
+    <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER" />
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="LocalAppDataFolder">
+        <Directory Id="ProgramsFolder" Name="Programs">
+          <Directory Id="INSTALLFOLDER" Name="ElectricCraft">
+            <Component Id="MainExecutable" Guid="E9B0C2A1-7C34-4D5F-8A11-3F0D6E9B2C11">
+              <File Id="ElectricCraftExe" Name="electriccraft.exe" Source="$(var.AppExe)" KeyPath="yes">
+                <Shortcut Id="StartMenuShortcut" Directory="ProgramMenuFolder" Name="ElectricCraft" Description="ElectricCraft schematic editor and simulator" WorkingDirectory="INSTALLFOLDER" Icon="ElectricCraftIcon" Advertise="yes" />
+                <Shortcut Id="DesktopShortcut" Directory="DesktopFolder" Name="ElectricCraft" Description="ElectricCraft schematic editor and simulator" WorkingDirectory="INSTALLFOLDER" Icon="ElectricCraftIcon" Advertise="yes" />
+              </File>
+            </Component>
+            <Component Id="CliExecutable" Guid="A4F7D3B2-1E55-4C6A-9B22-6D8E0F1A3C22">
+              <File Id="EcExe" Name="ec.exe" Source="$(var.CliExe)" KeyPath="yes" />
+            </Component>
+            <Component Id="ReadmeFile" Guid="B5C8E4D3-2F66-4D7B-AC33-7E9F1A2B4D33">
+              <File Id="ReadmeFile" Name="README.md" Source="$(var.Readme)" KeyPath="yes" />
+            </Component>
+            <Component Id="LicenseFile" Guid="C6D9F5E4-3A77-4E8C-BD44-8FA02B3C5E44">
+              <File Id="LicenseFile" Name="LICENSE" Source="$(var.License)" KeyPath="yes" />
+            </Component>
+            <Component Id="SamplesComponent" Guid="D7EAF6F5-4B88-4F9D-CE55-90B13C4D6F55">
+              <File Id="DividerSample" Name="divider.ecsch" Source="$(var.SamplesDir)\divider.ecsch" KeyPath="yes" />
+              <File Id="RcSample" Name="rc_lowpass.ecsch" Source="$(var.SamplesDir)\rc_lowpass.ecsch" />
+            </Component>
+          </Directory>
+        </Directory>
+      </Directory>
+      <Directory Id="ProgramMenuFolder" />
+      <Directory Id="DesktopFolder" Name="Desktop" />
+    </Directory>
+    <Feature Id="ProductFeature" Title="ElectricCraft" Level="1">
+      <ComponentRef Id="MainExecutable" />
+      <ComponentRef Id="CliExecutable" />
+      <ComponentRef Id="ReadmeFile" />
+      <ComponentRef Id="LicenseFile" />
+      <ComponentRef Id="SamplesComponent" />
+    </Feature>
+  </Product>
+</Wix>

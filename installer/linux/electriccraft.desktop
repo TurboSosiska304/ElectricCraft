@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=ElectricCraft
+GenericName=Schematic Editor and Circuit Simulator
+Comment=Open, edit and simulate Electronics Workbench 5.12 (.ewb) schematics
+Exec=electriccraft %F
+Icon=electriccraft
+Terminal=false
+Categories=Development;Electronics;Science;Engineering;
+Keywords=electronics;schematic;circuit;simulator;EWB;spice;
+StartupNotify=true

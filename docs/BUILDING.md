@@ -1,12 +1,14 @@
-# Сборка и релизы ElectricCraft
+# Building and releasing ElectricCraft
 
-Проект собирается как обычный Cargo workspace и не требует системных библиотек
-кроме тех, что нужны `eframe`/`wgpu`/`winit` на Linux. Один и тот же код
-собирается под Linux, Windows и macOS.
+ElectricCraft builds as a normal Cargo workspace. Linux, Windows and macOS use
+the same source; platform-specific dependencies are limited to `eframe`/`wgpu`/
+`winit` requirements.
 
-## Требования
+Russian version: [`BUILDING_ru.md`](BUILDING_ru.md).
 
-- Rust stable (проверено на `rustc 1.98.1`), компоненты `rustup` и `cargo`.
+## Requirements
+
+- Rust stable (tested with `rustc 1.98.1`) with `cargo` and `rustup`.
 - **Linux (Ubuntu/Debian):**
   ```bash
   sudo apt-get update
@@ -15,41 +17,44 @@
     libxcursor-dev libxi-dev libxrandr-dev libxinerama-dev \
     libgl1-mesa-dev
   ```
-  На системах с Wayland/X11 нужны соответствующие runtime-библиотеки; Vulkan
-  или программный лавапайп (`mesa-vulkan-drivers`) используются через `wgpu`.
-- **Windows:** Rust MSVC toolchain (`x86_64-pc-windows-msvc`) и Build Tools for
-  Visual Studio с Windows SDK. Дополнительные библиотеки не требуются.
-- **macOS:** Xcode Command Line Tools (`xcode-select --install`), Rust stable.
-  Универсальная сборка (`aarch64-apple-darwin` + `x86_64-apple-darwin`)
-  собирается через `lipo` на Apple Silicon runner.
+  Wayland/X11 runtime libraries are required depending on the session; `wgpu`
+  uses Vulkan or a software Vulkan driver (`mesa-vulkan-drivers`).
+- **Windows:** Rust MSVC toolchain (`x86_64-pc-windows-msvc`) and Visual Studio
+  Build Tools with the Windows SDK. For MSI packaging, WiX Toolset v3
+  (`candle.exe`/`light.exe`, present on GitHub `windows-latest` runners).
+- **macOS:** Xcode Command Line Tools (`xcode-select --install`) and Rust
+  stable. The universal build (`aarch64-apple-darwin` + `x86_64-apple-darwin`)
+  is combined with `lipo`.
 
-## Локальная сборка
+## Local build
 
 ```bash
-# тесты всего workspace (72 теста; корпусные тесты пропускаются, если нет ../EWB512)
+# all workspace tests (72 tests; corpus tests are skipped when ../EWB512 is missing)
 cargo test --locked --workspace
 
-# отладочная сборка
+# debug build
 cargo build --locked --workspace
 
-# релизная сборка
+# release build
 cargo build --release --locked --workspace
+cargo build --release --locked --workspace --target x86_64-unknown-linux-gnu
+cargo build --release --locked --workspace --target x86_64-pc-windows-msvc
 ```
 
-Бинарники после `cargo build --release`:
+Binary locations after `cargo build --release`:
 
-| Платформа | Приложение | CLI |
+| Platform | Desktop app | CLI |
 |---|---|---|
 | Linux | `target/release/electriccraft` | `target/release/ec` |
 | Windows | `target\x86_64-pc-windows-msvc\release\electriccraft.exe` | `target\x86_64-pc-windows-msvc\release\ec.exe` |
 | macOS | `target/<target>/release/electriccraft` | `target/<target>/release/ec` |
 
-В репозитории уже лежат готовые бинарники Linux x86_64 в `dist/electriccraft`
-и `dist/ec`; `./run-electriccraft.sh <файл>` запускает приложение из `dist/`.
+The repository already contains Linux x86_64 binaries in `dist/electriccraft`
+and `dist/ec`; `./run-electriccraft.sh <file>` launches the `dist/` app.
 
-### Кросс-проверка компиляции
+### Cross-target compile checks
 
-На Linux-хосте можно проверить остальные цели без линковки:
+On a Linux host you can check the other targets without linking:
 
 ```bash
 rustup target add x86_64-pc-windows-msvc aarch64-apple-darwin x86_64-apple-darwin
@@ -58,71 +63,124 @@ cargo check --locked --workspace --target aarch64-apple-darwin
 cargo check --locked --workspace --target x86_64-apple-darwin
 ```
 
-Именно эти команды выполняет job `cross-check` в CI.
+The `cross-check` job in CI runs these commands.
+
+## Packaging
+
+### Portable archives
+
+```bash
+python3 scripts/package.py --platform linux-x86_64 --bin-dir target/release
+python3 scripts/package.py --platform windows-x86_64 \
+  --bin-dir target/x86_64-pc-windows-msvc/release --ext .exe
+python3 scripts/package.py --platform macos-universal --bin-dir dist/macos-universal-bin
+```
+
+Archives include `electriccraft`, `ec`, README/LICENSE/TESTING/AGENTS,
+`docs/format-notes.md` and `samples/`; Linux/macOS also include
+`run-electriccraft.sh`. Output defaults to `dist/release/`.
+
+### Linux `.deb` and `.rpm`
+
+Packaging uses [nFPM](https://nfpm.goreleaser.com/) (`nfpm` binary on `PATH` or
+`NFPM_BIN=/path/to/nfpm`):
+
+```bash
+scripts/package-linux.sh target/x86_64-unknown-linux-gnu/release dist/release
+```
+
+Outputs:
+
+- `ElectricCraft-<ver>-linux-x86_64.deb`
+- `ElectricCraft-<ver>-linux-x86_64.rpm`
+
+Both install `/usr/bin/electriccraft`, `/usr/bin/ec`, a desktop entry
+(`/usr/share/applications/electriccraft.desktop`), 512×512 icon
+(`/usr/share/icons/hicolor/512x512/apps/electriccraft.png`), README, LICENSE and
+`samples/` under `/usr/share/doc/electriccraft/`. `Depends: libc6` only.
+
+### Windows `.msi`
+
+```powershell
+pwsh scripts/package-windows.ps1 -BinDir target\x86_64-pc-windows-msvc\release -OutDir dist\release
+```
+
+The WiX v3 source is `installer/windows/product.wxs`. It builds a per-user MSI
+(`InstallScope="perUser"`, no UAC) into
+`%LOCALAPPDATA%\Programs\ElectricCraft`, with Start-menu and desktop shortcuts
+using `assets/icons/electriccraft.ico`, plus `ec.exe`, README, LICENSE and sample
+schematics. Uninstall is available from Windows Apps & features. The MSI is not
+Authenticode-signed; publisher metadata is `TurboSosiska304`.
+
+### macOS open-only DMG
+
+```bash
+scripts/package-macos.sh dist/macos-universal-bin dist/release
+```
+
+Builds `ElectricCraft.app` containing the universal `electriccraft` and `ec`
+binaries, `Info.plist` (bundle id `io.github.turbososka304.electriccraft`), an
+`.icns` generated from `assets/icons/electriccraft-1024.png`, and a DMG with an
+`Applications` shortcut. It is **ad-hoc signed only, not Developer ID signed or
+notarized**. The app is intentionally open-only for ArtCraft Launcher
+(`mac_team = None`): users install the DMG manually and open it with
+right-click → Open / removing quarantine if Gatekeeper warns.
 
 ## CI: `.github/workflows/ci.yml`
 
-Запускается на push и pull request в `main` и `dev`, а также вручную
-(`workflow_dispatch`):
+Runs on pushes/PRs to `main` and `dev`, and manually (`workflow_dispatch`):
 
-- `test` — матрица `ubuntu-latest`, `windows-latest`, `macos-latest`:
-  `cargo test --locked --workspace` и
-  `cargo check --locked --workspace --all-targets`; на Linux доустанавливаются
-  зависимости X11/Wayland/GL.
-- `cross-check` — на `ubuntu-latest` проверяет компиляцию под
-  `x86_64-pc-windows-msvc` и обе macOS-цели (`aarch64-apple-darwin`,
-  `x86_64-apple-darwin`).
+- `test` — matrix `ubuntu-latest`, `windows-latest`, `macos-latest`:
+  `cargo test --locked --workspace` and
+  `cargo check --locked --workspace --all-targets`; Linux installs X11/Wayland/GL
+  build dependencies.
+- `cross-check` — `ubuntu-latest` compiles for `x86_64-pc-windows-msvc`,
+  `aarch64-apple-darwin` and `x86_64-apple-darwin`.
 
 ## CD: `.github/workflows/release.yml`
 
-Запускается по тегу `v*` (например `v0.0.1`) или вручную через
-`workflow_dispatch` (в ручном режиме только собирает артефакты, без создания
-релиза).
+Triggered by a `v*` tag or manually (`workflow_dispatch`; manual runs build
+artifacts without creating a release).
 
-Сборка идёт на нативных runner'ах:
+Builds run on native runners:
 
-| Платформа | Runner | Команда | Архив |
+| Platform | Runner | Build | Release assets |
 |---|---|---|---|
-| Linux x86_64 | `ubuntu-latest` | `cargo build --release --locked --workspace --target x86_64-unknown-linux-gnu` | `ElectricCraft-<ver>-linux-x86_64.tar.gz` |
-| Windows x86_64 | `windows-latest` | `cargo build --release --locked --workspace --target x86_64-pc-windows-msvc` | `ElectricCraft-<ver>-windows-x86_64.zip` |
-| macOS universal | `macos-latest` | сборка под `aarch64-apple-darwin` и `x86_64-apple-darwin`, затем `lipo -create` | `ElectricCraft-<ver>-macos-universal.tar.gz` |
+| Linux x86_64 | `ubuntu-latest` | `cargo build --release --locked --workspace --target x86_64-unknown-linux-gnu` | `ElectricCraft-<ver>-linux-x86_64.tar.gz`, `.deb`, `.rpm` |
+| Windows x86_64 | `windows-latest` | `cargo build --release --locked --workspace --target x86_64-pc-windows-msvc` | `ElectricCraft-<ver>-windows-x86_64.zip`, `.msi` |
+| macOS universal | `macos-latest` | build `aarch64-apple-darwin` + `x86_64-apple-darwin`, `lipo -create` | `ElectricCraft-<ver>-macos-universal.tar.gz`, `.dmg` |
 
-Упаковка выполняется скриптом `scripts/package.py`: внутрь архива попадают
-`electriccraft`, `ec`, `README.md`, `LICENSE`, `TESTING.md`, `AGENTS.md`,
-`docs/format-notes.md` и `samples/`. На Linux/macOS добавляется
-`run-electriccraft.sh`. Проверить упаковку локально:
+Linux additionally downloads nFPM 2.49.2 and runs `scripts/package-linux.sh`.
+Windows runs `scripts/package-windows.ps1` with the preinstalled WiX v3.
+macOS runs `scripts/package-macos.sh`.
 
-```bash
-python3 scripts/package.py --platform linux-x86_64 --bin-dir target/release --out-dir /tmp/ec-pkg
-```
+When a `v*` tag is pushed, the `release` job downloads all archives/installers,
+verifies the tag matches `[workspace.package].version` in `Cargo.toml`, writes
+`SHA256SUMS.txt`, and publishes GitHub Release `ElectricCraft v<version>`
+(re-running updates an existing release).
 
-При пуше тега `v*` job `release`:
+### How to publish a version
 
-1. скачивает все архивы;
-2. проверяет, что версия тега совпадает с `[workspace.package].version` в
-   `Cargo.toml`;
-3. создаёт `SHA256SUMS.txt`;
-4. публикует GitHub Release `ElectricCraft v<version>` с архивами и
-   контрольными суммами (повторный запуск обновляет существующий релиз).
-
-### Как выпустить новую версию
-
-1. Обновить версию в `Cargo.toml` (`[workspace.package] version`), при
-   необходимости `Cargo.lock`.
-2. Прогнать `cargo test --locked --workspace` и `cargo build --release --locked --workspace`.
-3. Закоммитить изменения и поставить тег:
+1. Bump `[workspace.package] version` in `Cargo.toml` (and `Cargo.lock`), update
+   `artcraft/listing.json` asset filenames/version and docs.
+2. Run `cargo test --locked --workspace` and
+   `cargo build --release --locked --workspace`; refresh `dist/electriccraft` and
+   `dist/ec` on Linux.
+3. Commit, tag and push:
    ```bash
-   git tag v0.0.1
-   git push origin v0.0.1
+   git tag v0.0.2
+   git push origin v0.0.2
    ```
-4. Дождаться job'ов `Release` в GitHub Actions; проверить, что в релизе есть три
-   архива и `SHA256SUMS.txt`.
+4. Watch the `Release` workflow; verify the release contains all seven
+   archives/installers plus `SHA256SUMS.txt`.
 
-## Ограничения текущей упаковки
+## Current packaging limitations
 
-- Windows-архив — переносимый `.zip` с `.exe`, без MSI/подписи Authenticode.
-- macOS-архив — неподписанный универсальный бинарник (без Developer ID /
-  notarization); Gatekeeper может попросить подтверждение при первом запуске.
-- Linux-архив — `tar.gz`; `.deb`/`.rpm`/AppImage/Flatpak пока не собираются.
-- Это важно для добавления в каталог ArtCraft Launcher — см.
-  [`ARTCRAFT.md`](ARTCRAFT.md).
+- Windows packages are unsigned (no Authenticode certificate).
+- macOS DMG/app are ad-hoc signed and open-only (no Developer ID/notarization).
+  The Launcher entry uses `mac_team = None` until a Developer ID is available.
+- Linux packages are x86_64 `.deb`/`.rpm`/`tar.gz`; AppImage/Flatpak/arm64 Linux
+  are not built yet.
+- Only `id` values in `artcraft/listing.json` / `launcher-entry.toml` describe
+  the community proposal; actual Launcher onboarding needs maintainer review —
+  see [`ARTCRAFT.md`](ARTCRAFT.md).
