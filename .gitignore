@@ -1,4 +1,6 @@
 /target
+/dist/release/
+/dist/macos-universal-bin/
 *.bak
 *.swp
 .DS_Store

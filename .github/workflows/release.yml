@@ -1,0 +1,161 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build (${{ matrix.platform }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            platform: linux-x86_64
+            target: x86_64-unknown-linux-gnu
+            exe_ext: ""
+          - os: windows-latest
+            platform: windows-x86_64
+            target: x86_64-pc-windows-msvc
+            exe_ext: ".exe"
+          - os: macos-latest
+            platform: macos-universal
+            target: universal
+            exe_ext: ""
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Add Rust build target(s)
+        shell: bash
+        run: |
+          if [ "${{ matrix.target }}" = "universal" ]; then
+            rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          else
+            rustup target add "${{ matrix.target }}"
+          fi
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libxkbcommon-dev libwayland-dev libx11-dev \
+            libxcursor-dev libxi-dev libxrandr-dev libxinerama-dev \
+            libgl1-mesa-dev
+
+      - name: Build Linux binaries
+        if: runner.os == 'Linux'
+        run: cargo build --release --locked --workspace --target ${{ matrix.target }}
+
+      - name: Build Windows binaries
+        if: runner.os == 'Windows'
+        run: cargo build --release --locked --workspace --target ${{ matrix.target }}
+
+      - name: Build macOS universal binaries
+        if: runner.os == 'macOS'
+        run: |
+          cargo build --release --locked --workspace --target aarch64-apple-darwin
+          cargo build --release --locked --workspace --target x86_64-apple-darwin
+          mkdir -p dist/macos-universal-bin
+          lipo -create -output dist/macos-universal-bin/electriccraft \
+            target/aarch64-apple-darwin/release/electriccraft \
+            target/x86_64-apple-darwin/release/electriccraft
+          lipo -create -output dist/macos-universal-bin/ec \
+            target/aarch64-apple-darwin/release/ec \
+            target/x86_64-apple-darwin/release/ec
+          file dist/macos-universal-bin/electriccraft dist/macos-universal-bin/ec
+
+      - name: Package archive
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            BIN_DIR="dist/macos-universal-bin"
+          else
+            BIN_DIR="target/${{ matrix.target }}/release"
+          fi
+          python scripts/package.py \
+            --platform "${{ matrix.platform }}" \
+            --bin-dir "$BIN_DIR" \
+            --ext "${{ matrix.exe_ext }}" \
+            --out-dir dist/release
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ElectricCraft-${{ matrix.platform }}
+          path: dist/release/ElectricCraft-*
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          pattern: ElectricCraft-*
+          merge-multiple: true
+
+      - name: Verify tag against Cargo.toml version
+        shell: bash
+        run: |
+          VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          if [ "$VERSION" != "$TAG_VERSION" ]; then
+            echo "Tag version $TAG_VERSION does not match Cargo.toml version $VERSION" >&2
+            exit 1
+          fi
+
+      - name: Generate SHA256SUMS.txt
+        shell: bash
+        run: |
+          cd release-assets
+          ls -la
+          sha256sum ElectricCraft-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG" release-assets/* \
+              --repo "$GITHUB_REPOSITORY" \
+              --verify-tag \
+              --title "ElectricCraft $TAG" \
+              --generate-notes
+          fi

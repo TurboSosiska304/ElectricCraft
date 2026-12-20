@@ -1,5 +1,8 @@
 # ElectricCraft
 
+[![CI](https://github.com/TurboSosiska304/ElectricCraft/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/TurboSosiska304/ElectricCraft/actions/workflows/ci.yml)
+[![Release](https://github.com/TurboSosiska304/ElectricCraft/actions/workflows/release.yml/badge.svg)](https://github.com/TurboSosiska304/ElectricCraft/actions/workflows/release.yml)
+
 Нативное приложение на Rust в духе «Craft Apps»: редактор электрических схем,
 смешанный симулятор и виртуальные приборы, умеющее открывать старые файлы
 **Electronics Workbench 5.12** (`.ewb`).
@@ -414,6 +417,28 @@ cargo build --release
 | Сетка / браузер | `G` / `B` |
 | Настройки | **Settings** или `Ctrl+,` |
 | Закрыть режим / диалог | `Esc` |
+
+## Сборка, CI/CD и релизы
+
+Проект собирается под **Linux x86_64**, **Windows x86_64** и **macOS
+universal** (Apple Silicon + Intel). Подробности, зависимости и команды — в
+[`docs/BUILDING.md`](docs/BUILDING.md).
+
+- `.github/workflows/ci.yml` — тесты и проверка сборки на Linux/Windows/macOS,
+  плюс кросс-проверка компиляции под Windows и обе macOS-цели с Linux.
+- `.github/workflows/release.yml` — при пуше тега `v*` (или вручную) собирает
+  архивы `ElectricCraft-<ver>-linux-x86_64.tar.gz`,
+  `ElectricCraft-<ver>-windows-x86_64.zip`,
+  `ElectricCraft-<ver>-macos-universal.tar.gz`, создаёт `SHA256SUMS.txt` и
+  публикует GitHub Release. Ручной запуск (`workflow_dispatch`) только собирает
+  артефакты.
+- Локальная упаковка: `python3 scripts/package.py --platform linux-x86_64
+  --bin-dir target/release`.
+- Ветки: `main` — стабильная, `dev` — интеграционная.
+
+Возможность публикации в экосистеме ArtCraft (Crafting Hub `craft.ing` и
+community-каталог ArtCraft Launcher) и чек-лист требований описаны в
+[`docs/ARTCRAFT.md`](docs/ARTCRAFT.md).
 
 ## CLI
 
