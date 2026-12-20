@@ -1,6 +1,7 @@
 /target
 /dist/release/
 /dist/macos-universal-bin/
+__pycache__/
 *.bak
 *.swp
 .DS_Store
