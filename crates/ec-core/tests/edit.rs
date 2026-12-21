@@ -795,3 +795,58 @@ fn builtin_mosfet4_varl_and_transmission_line_pins_and_labels() {
         None
     );
 }
+
+#[test]
+fn copy_paste_component_and_wire_fragments() {
+    use ec_core::edit::SchematicFragment;
+    use ec_core::{Endpoint, Point, Schematic};
+
+    let mut sch = Schematic::default();
+    let a = sch.add_builtin(1, Point::new(100, 100), 0);
+    let b = sch.add_builtin(1, Point::new(200, 100), 0);
+    sch.components[a].ref_id = "R1".into();
+    sch.components[b].ref_id = "R2".into();
+    sch.add_wire(
+        Endpoint { element: a, pin: 1 },
+        Endpoint { element: b, pin: 0 },
+    );
+
+    // Single-component copy/paste offsets and assigns R3.
+    let comp_frag = sch.copy_component_fragment(a).unwrap();
+    assert_eq!(comp_frag.components.len(), 1);
+    assert!(comp_frag.wires.is_empty());
+    let pasted = sch.paste_fragment(&comp_frag, Point::new(40, 40));
+    assert_eq!(pasted, vec![2]);
+    assert_eq!(sch.components[2].id, 2);
+    assert_eq!(sch.components[2].ref_id, "R3");
+    assert_eq!(sch.components[2].position, Point::new(140, 140));
+
+    // Wire copy includes both endpoint components and the wire, and remaps ids.
+    let wire_frag = sch.copy_wire_fragment(0).unwrap();
+    assert_eq!(wire_frag.components.len(), 2);
+    assert_eq!(wire_frag.wires.len(), 1);
+    let pasted2 = sch.paste_fragment(&wire_frag, Point::new(10, 60));
+    assert_eq!(pasted2, vec![3, 4]);
+    assert_eq!(sch.components.len(), 5);
+    assert_eq!(sch.components[3].ref_id, "R4");
+    assert_eq!(sch.components[4].ref_id, "R5");
+    assert_eq!(sch.components[3].position, Point::new(110, 160));
+    assert_eq!(sch.components[4].position, Point::new(210, 160));
+    assert_eq!(sch.wires.len(), 2);
+    assert_eq!(sch.wires[1].from, Endpoint { element: 3, pin: 1 });
+    assert_eq!(sch.wires[1].to, Endpoint { element: 4, pin: 0 });
+    // The copied wire still routes between the shifted pins.
+    let pts = sch.wire_points(&sch.wires[1]);
+    assert_eq!(pts.first().copied(), sch.pin_position(3, 1));
+    assert_eq!(pts.last().copied(), sch.pin_position(4, 0));
+
+    // External cells keep their own prefix and get fresh numbers.
+    let lib = ec_core::edit::make_external("DIGITAL", "And2", 0, Point::new(300, 100));
+    let frag = SchematicFragment {
+        components: vec![lib],
+        wires: Vec::new(),
+    };
+    let ids = sch.paste_fragment(&frag, Point::new(20, 0));
+    assert_eq!(ids.len(), 1);
+    assert!(sch.components[ids[0]].ref_id.starts_with('U'));
+}

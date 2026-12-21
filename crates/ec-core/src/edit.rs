@@ -1116,6 +1116,95 @@ impl Schematic {
         });
         index
     }
+
+    /// Copy a single component into a reusable clipboard fragment.
+    pub fn copy_component_fragment(&self, id: usize) -> Option<SchematicFragment> {
+        let comp = self.components.get(id)?.clone();
+        Some(SchematicFragment {
+            components: vec![comp],
+            wires: Vec::new(),
+        })
+    }
+
+    /// Copy a wire together with both endpoint components into a fragment.
+    /// Endpoints that are detached or reference missing elements are skipped.
+    pub fn copy_wire_fragment(&self, wire_index: usize) -> Option<SchematicFragment> {
+        let wire = self.wires.get(wire_index)?.clone();
+        if wire.is_detached() {
+            return None;
+        }
+        let mut ids = vec![wire.from.element, wire.to.element];
+        ids.sort_unstable();
+        ids.dedup();
+        let mut components = Vec::new();
+        for id in ids {
+            components.push(self.components.get(id)?.clone());
+        }
+        Some(SchematicFragment {
+            components,
+            wires: vec![wire],
+        })
+    }
+
+    /// Paste a fragment shifted by `offset` (schematic units). Components get
+    /// fresh sequential ids and reference designators, wires are remapped to
+    /// the new elements and detached endpoints shift together with them.
+    /// Returns the new component ids in fragment order.
+    pub fn paste_fragment(&mut self, fragment: &SchematicFragment, offset: Point) -> Vec<usize> {
+        let mut id_map: HashMap<usize, usize> = HashMap::new();
+        let mut new_ids = Vec::with_capacity(fragment.components.len());
+        for orig in &fragment.components {
+            let new_id = self.components.len();
+            let mut comp = orig.clone();
+            comp.id = new_id;
+            comp.position = comp.position.offset(offset.x, offset.y);
+            comp.ref_id = self.next_fragment_ref_id(&comp);
+            self.components.push(comp);
+            id_map.insert(orig.id, new_id);
+            new_ids.push(new_id);
+        }
+        for wire in &fragment.wires {
+            let (Some(&from_el), Some(&to_el)) = (
+                id_map.get(&wire.from.element),
+                id_map.get(&wire.to.element),
+            ) else {
+                continue;
+            };
+            let mut nw = wire.clone();
+            nw.from.element = from_el;
+            nw.to.element = to_el;
+            if let Some(p) = nw.free_from {
+                nw.free_from = Some(p.offset(offset.x, offset.y));
+            }
+            if let Some(p) = nw.free_to {
+                nw.free_to = Some(p.offset(offset.x, offset.y));
+            }
+            self.wires.push(nw);
+        }
+        new_ids
+    }
+
+    fn next_fragment_ref_id(&self, comp: &Component) -> String {
+        match &comp.kind {
+            ElementKind::Builtin(pn) => self.next_ref_id(*pn),
+            ElementKind::External { .. } => {
+                let prefix: String = comp
+                    .ref_id
+                    .chars()
+                    .take_while(|ch| ch.is_ascii_alphabetic())
+                    .collect();
+                self.next_ref_prefix(if prefix.is_empty() { "U" } else { &prefix })
+            }
+            ElementKind::Instrument(_) | ElementKind::Macro { .. } => comp.ref_id.clone(),
+        }
+    }
+}
+
+/// A reusable clipboard fragment (components and the wires between them).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SchematicFragment {
+    pub components: Vec<Component>,
+    pub wires: Vec<Wire>,
 }
 
 /// Remove duplicate / collinear interior points from an orthogonal polyline.

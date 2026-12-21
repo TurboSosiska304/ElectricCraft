@@ -634,6 +634,23 @@ struct WireContextMenu {
     screen_pos: Pos2,
 }
 
+/// Clipboard holds a fragment copied from the schematic plus how many times it
+/// has been pasted (used to offset successive pastes).
+#[derive(Clone)]
+struct ClipboardState {
+    fragment: ec_core::SchematicFragment,
+    paste_count: u32,
+}
+
+/// Destructive action waiting for the user's answer in the unsaved-changes dialog.
+#[derive(Clone, PartialEq, Eq, Debug)]
+enum PendingAction {
+    New,
+    OpenPicker,
+    OpenPath(PathBuf),
+    Quit,
+}
+
 struct App {
     doc: Option<LoadedDoc>,
     error: Option<String>,
@@ -675,6 +692,10 @@ struct App {
     sim: SimPanel,
     wordgen: WordGenUi,
     logic_analyzer: LogicAnalyzerUi,
+    clipboard: Option<ClipboardState>,
+    recent_files: Vec<PathBuf>,
+    pending_action: Option<PendingAction>,
+    after_save_action: Option<PendingAction>,
 }
 
 fn default_start_dir() -> PathBuf {
@@ -773,9 +794,13 @@ fn install_style(ctx: &egui::Context) {
 impl App {
     fn new(cc: &eframe::CreationContext<'_>, initial: Option<PathBuf>, start_blank: bool) -> Self {
         install_style(&cc.egui_ctx);
-        let mut app = Self::fresh(initial);
+        let initial_path = initial.clone();
+        let mut app = Self::fresh(None);
         let saved = AppSettings::load();
         app.apply_settings(&saved);
+        if let Some(path) = initial_path {
+            app.load_path(&path);
+        }
         if std::env::var_os("EC_GOST").is_some() {
             app.gost_style = true;
         }
@@ -819,6 +844,7 @@ impl App {
         }
         self.show_grid = s.show_grid;
         self.grid_snap = s.grid_snap;
+        self.recent_files = s.recent_files.clone();
         if self.doc.is_none() {
             self.status = tr(
                 self.lang,
@@ -836,6 +862,7 @@ impl App {
             control_mode: self.control_mode,
             show_grid: self.show_grid,
             grid_snap: self.grid_snap,
+            recent_files: self.recent_files.clone(),
         }
     }
 
@@ -884,6 +911,10 @@ impl App {
             sim: SimPanel::default(),
             wordgen: WordGenUi::default(),
             logic_analyzer: LogicAnalyzerUi::default(),
+            clipboard: None,
+            recent_files: Vec::new(),
+            pending_action: None,
+            after_save_action: None,
         };
         if let Some(path) = initial {
             app.load_path(&path);
@@ -1006,6 +1037,7 @@ impl App {
                     self.wordgen_burst();
                 }
                 self.error = None;
+                self.record_recent(path);
             }
             Err(e) => {
                 let msg = format!("Failed to open {}: {e}", path.display());
@@ -1313,9 +1345,322 @@ impl App {
         self.wordgen = WordGenUi::default();
         self.logic_analyzer = LogicAnalyzerUi::default();
         self.error = None;
+        self.pending_action = None;
+        self.after_save_action = None;
         self.status =
             "New schematic — pick a component in the palette and click the sheet to place it"
                 .to_string();
+    }
+
+    // ───────────── recent files and unsaved-changes guard ─────────────
+
+    fn record_recent(&mut self, path: &Path) {
+        let abs = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        self.recent_files.retain(|p| p != &abs);
+        self.recent_files.insert(0, abs);
+        self.recent_files.truncate(6);
+    }
+
+    fn has_unsaved_changes(&self) -> bool {
+        match &self.doc {
+            None => false,
+            Some(doc) => {
+                let pristine_new = doc.is_new
+                    && doc.schematic.components.is_empty()
+                    && doc.schematic.wires.is_empty();
+                doc.modified && !pristine_new
+            }
+        }
+    }
+
+    fn execute_action(&mut self, ctx: &egui::Context, action: PendingAction) {
+        match action {
+            PendingAction::New => self.new_blank(),
+            PendingAction::OpenPicker => self.open_picker(),
+            PendingAction::OpenPath(path) => {
+                self.load_path(&path);
+                self.save_settings();
+            }
+            PendingAction::Quit => {
+                if let Some(doc) = &mut self.doc {
+                    doc.modified = false;
+                }
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
+    }
+
+    fn request_action(&mut self, ctx: &egui::Context, action: PendingAction) {
+        if self.has_unsaved_changes() {
+            self.pending_action = Some(action);
+            self.status = tr(
+                self.lang,
+                "Unsaved changes — Save, Discard or Cancel before continuing",
+                "Есть несохранённые изменения — выберите «Сохранить», «Не сохранять» или «Отмена»",
+            )
+            .to_string();
+            ctx.request_repaint();
+        } else {
+            self.execute_action(ctx, action);
+        }
+    }
+
+    fn show_unsaved_dialog(&mut self, ctx: &egui::Context) {
+        let Some(action) = self.pending_action.clone() else {
+            return;
+        };
+        let lang = self.lang;
+        let file_name = self
+            .doc
+            .as_ref()
+            .map(|d| {
+                if d.is_new {
+                    "untitled.ecsch".to_string()
+                } else {
+                    d.path
+                        .file_name()
+                        .map(|s| s.to_string_lossy().to_string())
+                        .unwrap_or_else(|| "untitled.ecsch".to_string())
+                }
+            })
+            .unwrap_or_else(|| "untitled.ecsch".to_string());
+        let mut chosen: Option<u8> = None;
+        egui::Window::new(tr(lang, "Unsaved changes", "Несохранённые изменения"))
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.label(
+                    RichText::new(tr(
+                        lang,
+                        "This schematic has unsaved changes.",
+                        "В схеме есть несохранённые изменения.",
+                    ))
+                    .strong()
+                    .color(TEXT),
+                );
+                ui.label(RichText::new(file_name).monospace().size(12.0).color(AMBER));
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new(format!("  {}  ", tr(lang, "Save", "Сохранить")))
+                                    .color(Color32::from_rgb(8, 22, 36)),
+                            )
+                            .fill(ACCENT)
+                            .stroke(Stroke::NONE)
+                            .corner_radius(6),
+                        )
+                        .clicked()
+                    {
+                        chosen = Some(0);
+                    }
+                    if ui.button(tr(lang, "Discard", "Не сохранять")).clicked() {
+                        chosen = Some(1);
+                    }
+                    if ui.button(tr(lang, "Cancel", "Отмена")).clicked() {
+                        chosen = Some(2);
+                    }
+                });
+            });
+        match chosen {
+            Some(0) => {
+                self.pending_action = None;
+                let can_save_in_place = self
+                    .doc
+                    .as_ref()
+                    .map(|d| {
+                        !d.is_new
+                            && !d.path.as_os_str().is_empty()
+                            && d.path
+                                .extension()
+                                .map(|e| e.eq_ignore_ascii_case("ecsch"))
+                                .unwrap_or(false)
+                    })
+                    .unwrap_or(false);
+                self.after_save_action = Some(action);
+                if can_save_in_place {
+                    self.save_quick();
+                    if !self.has_unsaved_changes() {
+                        if let Some(next) = self.after_save_action.take() {
+                            self.execute_action(ctx, next);
+                        }
+                    } else {
+                        self.after_save_action = None;
+                    }
+                } else {
+                    self.open_save_dialog(SaveFormat::Ecsch);
+                }
+            }
+            Some(1) => {
+                self.pending_action = None;
+                self.execute_action(ctx, action);
+            }
+            Some(2) => {
+                self.pending_action = None;
+                self.after_save_action = None;
+            }
+            _ => {}
+        }
+    }
+
+    // ───────────── clipboard / duplicate ─────────────
+
+    fn copy_selection(&mut self) {
+        let Some(sel) = self.selection else {
+            self.status = tr(
+                self.lang,
+                "Select a component or wire to copy",
+                "Выберите компонент или провод для копирования",
+            )
+            .to_string();
+            return;
+        };
+        let Some(doc) = self.doc.as_ref() else { return };
+        let fragment = match sel {
+            Selection::Component(id) => doc.schematic.copy_component_fragment(id),
+            Selection::Wire(i) => doc.schematic.copy_wire_fragment(i),
+        };
+        match fragment {
+            Some(fragment) => {
+                let ncomp = fragment.components.len();
+                let nwires = fragment.wires.len();
+                self.clipboard = Some(ClipboardState {
+                    fragment,
+                    paste_count: 0,
+                });
+                self.status = format!(
+                    "{}: {} {}, {} {}",
+                    tr(self.lang, "Copied", "Скопировано"),
+                    ncomp,
+                    tr(self.lang, "component(s)", "компонент(ов)"),
+                    nwires,
+                    tr(self.lang, "wire(s)", "провод(ов)"),
+                );
+            }
+            None => {
+                self.status = tr(
+                    self.lang,
+                    "Cannot copy a detached or incomplete wire; select a component or an attached wire",
+                    "Нельзя скопировать отсоединённый или неполный провод; выберите компонент или подключённый провод",
+                )
+                .to_string();
+            }
+        }
+    }
+
+    fn paste_clipboard(&mut self) {
+        let Some(clip) = self.clipboard.clone() else {
+            self.status = tr(
+                self.lang,
+                "Clipboard is empty — copy a component or wire first (Ctrl+C)",
+                "Буфер пуст — сначала скопируйте компонент или провод (Ctrl+C)",
+            )
+            .to_string();
+            return;
+        };
+        if self.doc.is_none() {
+            return;
+        }
+        self.push_undo();
+        let paste_no = self
+            .clipboard
+            .as_mut()
+            .map(|c| {
+                c.paste_count += 1;
+                c.paste_count
+            })
+            .unwrap_or(1) as i32;
+        let offset = Point::new(40 * paste_no, 40 * paste_no);
+        let new_ids = self
+            .doc
+            .as_mut()
+            .map(|d| d.schematic.paste_fragment(&clip.fragment, offset))
+            .unwrap_or_default();
+        let ncomp = clip.fragment.components.len();
+        let nwires = clip.fragment.wires.len();
+        if let Some(&first) = new_ids.first() {
+            self.selection = Some(Selection::Component(first));
+        } else {
+            self.selection = None;
+        }
+        self.tool = Tool::Select;
+        self.wire_start = None;
+        self.drag = None;
+        self.wire_drag = None;
+        self.wire_end_drag = None;
+        self.wire_drag_pin = false;
+        self.wire_context_menu = None;
+        self.wire_color_popup = None;
+        self.component_props = None;
+        self.mark_changed();
+        self.refresh_sim_targets();
+        if self.circuit_power_on {
+            let sch = self.doc.as_ref().map(|d| d.schematic.clone());
+            run_simulation(&mut self.sim, sch.as_ref());
+        }
+        self.status = format!(
+            "{}: {} {}, {} {}",
+            tr(self.lang, "Pasted", "Вставлено"),
+            ncomp,
+            tr(self.lang, "component(s)", "компонент(ов)"),
+            nwires,
+            tr(self.lang, "wire(s)", "провод(ов)"),
+        );
+    }
+
+    fn edit_duplicate(&mut self) {
+        let Some(Selection::Component(id)) = self.selection else {
+            self.status = tr(
+                self.lang,
+                "Select a component to duplicate (Ctrl+D)",
+                "Выберите компонент для дублирования (Ctrl+D)",
+            )
+            .to_string();
+            return;
+        };
+        let Some(fragment) = self
+            .doc
+            .as_ref()
+            .and_then(|d| d.schematic.copy_component_fragment(id))
+        else {
+            return;
+        };
+        self.push_undo();
+        let new_ids = self
+            .doc
+            .as_mut()
+            .map(|d| d.schematic.paste_fragment(&fragment, Point::new(40, 40)))
+            .unwrap_or_default();
+        if let Some(&new_id) = new_ids.first() {
+            self.selection = Some(Selection::Component(new_id));
+            let name = self
+                .doc
+                .as_ref()
+                .and_then(|d| d.schematic.element(new_id))
+                .map(|c| c.ref_id.clone())
+                .unwrap_or_default();
+            self.status = format!(
+                "{} {name}",
+                tr(self.lang, "Duplicated as", "Создана копия")
+            );
+        }
+        self.tool = Tool::Select;
+        self.wire_start = None;
+        self.drag = None;
+        self.wire_drag = None;
+        self.wire_end_drag = None;
+        self.wire_drag_pin = false;
+        self.wire_context_menu = None;
+        self.wire_color_popup = None;
+        self.component_props = None;
+        self.mark_changed();
+        self.refresh_sim_targets();
+        if self.circuit_power_on {
+            let sch = self.doc.as_ref().map(|d| d.schematic.clone());
+            run_simulation(&mut self.sim, sch.as_ref());
+        }
     }
 
     fn open_picker(&mut self) {
@@ -1629,11 +1974,13 @@ impl App {
                 }
             }
         }
+        self.record_recent(&path);
+        self.save_settings();
         Ok(path)
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
-        let typing = ctx.wants_keyboard_input();
+        let typing = ctx.wants_keyboard_input() || self.pending_action.is_some();
         let mut open = false;
         let mut fit = false;
         let mut grid = false;
@@ -1648,6 +1995,9 @@ impl App {
         let mut save = false;
         let mut save_as = false;
         let mut export = false;
+        let mut copy = false;
+        let mut paste = false;
+        let mut duplicate = false;
         let mut help = false;
         let mut settings_toggle = false;
         let mut nudge = (0i32, 0i32);
@@ -1717,6 +2067,15 @@ impl App {
                     if i.key_pressed(egui::Key::E) {
                         export = true;
                     }
+                    if i.key_pressed(egui::Key::C) {
+                        copy = true;
+                    }
+                    if i.key_pressed(egui::Key::V) {
+                        paste = true;
+                    }
+                    if i.key_pressed(egui::Key::D) {
+                        duplicate = true;
+                    }
                 }
             }
         });
@@ -1770,7 +2129,10 @@ impl App {
         }
         if esc {
             self.palette_drag = None;
-            if self.picker.open {
+            if self.pending_action.is_some() {
+                self.pending_action = None;
+                self.after_save_action = None;
+            } else if self.picker.open {
                 self.picker.open = false;
             } else if self.wire_color_popup.is_some() {
                 self.wire_color_popup = None;
@@ -1788,6 +2150,7 @@ impl App {
                 self.logic_analyzer.open = false;
             } else if self.save_dialog.is_some() {
                 self.save_dialog = None;
+                self.after_save_action = None;
             } else if self.tool != Tool::Select {
                 self.tool = Tool::Select;
                 self.wire_start = None;
@@ -1804,7 +2167,7 @@ impl App {
             }
         }
         if open && !self.picker.open {
-            self.open_picker();
+            self.request_action(ctx, PendingAction::OpenPicker);
         }
         if fit {
             self.view.fit_pending = true;
@@ -1856,6 +2219,15 @@ impl App {
         if export {
             self.export_quick_dialog();
         }
+        if copy {
+            self.copy_selection();
+        }
+        if paste {
+            self.paste_clipboard();
+        }
+        if duplicate {
+            self.edit_duplicate();
+        }
     }
 
     fn handle_dropped(&mut self, ctx: &egui::Context) {
@@ -1868,7 +2240,7 @@ impl App {
         });
         if let Some(p) = dropped.first() {
             let p = p.clone();
-            self.load_path(&p);
+            self.request_action(ctx, PendingAction::OpenPath(p));
         }
     }
 
@@ -2380,6 +2752,10 @@ fn make_ghost(sch: &Schematic, item: PaletteItem, pos: Point, quarter: u32) -> e
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if ctx.input(|i| i.viewport().close_requested()) && self.has_unsaved_changes() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.pending_action = Some(PendingAction::Quit);
+        }
         self.draw_app(ctx);
     }
 }
@@ -2441,6 +2817,15 @@ impl App {
                     }
                     if tb_button(ui, tr(lang, "Export .ewb", "Экспорт .ewb"), false, tr(lang, "Export as Electronics Workbench 5 .ewb (Ctrl+E)", "Экспорт в Electronics Workbench 5 .ewb (Ctrl+E)")).clicked() {
                         do_export = true;
+                    }
+                    if tb_button(ui, tr(lang, "Copy", "Копировать"), false, tr(lang, "Copy selected component or wire (Ctrl+C)", "Копировать выбранный компонент или провод (Ctrl+C)")).clicked() {
+                        self.copy_selection();
+                    }
+                    if tb_button(ui, tr(lang, "Paste", "Вставить"), false, tr(lang, "Paste clipboard with offset (Ctrl+V)", "Вставить из буфера со смещением (Ctrl+V)")).clicked() {
+                        self.paste_clipboard();
+                    }
+                    if tb_button(ui, tr(lang, "Duplicate", "Дублировать"), false, tr(lang, "Duplicate selected component (Ctrl+D)", "Дублировать выбранный компонент (Ctrl+D)")).clicked() {
+                        self.edit_duplicate();
                     }
                     ui.separator();
                     if tb_button(ui, tr(lang, "Fit", "Вписать"), false, tr(lang, "Zoom to fit schematic (F)", "Вписать схему в окно (F)")).clicked() {
@@ -3007,7 +3392,15 @@ impl App {
                             *palette_drag = None;
                         }
                         if let Some(sample) =
-                            draw_empty_state(ui, &painter, rect, &self.samples, &mut open_request, self.lang)
+                            draw_empty_state(
+                                ui,
+                                &painter,
+                                rect,
+                                &self.samples,
+                                &self.recent_files,
+                                &mut open_request,
+                                self.lang,
+                            )
                         {
                             pending_open = Some(sample);
                         }
@@ -3785,10 +4178,10 @@ impl App {
             self.sync_la_connected();
         }
         if do_new {
-            self.new_blank();
+            self.request_action(ctx, PendingAction::New);
         }
         if do_open || open_request {
-            self.open_picker();
+            self.request_action(ctx, PendingAction::OpenPicker);
         }
         if do_save {
             self.save_quick();
@@ -3853,6 +4246,9 @@ impl App {
         self.show_wordgen(ctx);
         self.show_logic_analyzer(ctx);
 
+        // ── unsaved-changes confirmation ──
+        self.show_unsaved_dialog(ctx);
+
         // ── error window ──
         if let Some(err) = self.error.clone() {
             egui::Window::new(tr(lang, "Notice", "Уведомление"))
@@ -3869,7 +4265,7 @@ impl App {
         }
 
         if let Some(p) = pending_open {
-            self.load_path(&p);
+            self.request_action(ctx, PendingAction::OpenPath(p));
         }
     }
 }
@@ -7079,6 +7475,7 @@ impl App {
                             "• Индикаторы ProbeR/ProbeB загораются только когда на входе логическая 1.",
                             "• Двойной клик по проводу — палитра цветов: 10 базовых + Custom (любой цвет); перетаскивание сегмента провода — изменение трассы.",
                             "• Ctrl+Z / Ctrl+Y — undo/redo; Ctrl+S — сохранить; Ctrl+E / Export .ewb — экспорт в формат EWB 5.12; Open (O) — диалог файлов.",
+                            "• Ctrl+C / Ctrl+V / Ctrl+D — копировать, вставить со смещением и дублировать выбранный компонент (при копировании провода копируются и два его компонента-конца); New/Open/Close спрашивают перед потерей несохранённых изменений.",
                         ]
                     } else {
                         &[
@@ -7097,6 +7494,7 @@ impl App {
                             "• ProbeR/ProbeB indicators light only when their input is logic 1.",
                             "• Double-click a wire for the color palette: 10 basic colors + Custom (any RGB); drag a wire segment to reroute it.",
                             "• Ctrl+Z / Ctrl+Y — undo/redo; Ctrl+S — save; Ctrl+E / Export .ewb — export to EWB 5.12; Open (O) — file dialog.",
+                            "• Ctrl+C / Ctrl+V / Ctrl+D — copy, paste with offset and duplicate the selected component (copying a wire also copies its two endpoint components); New/Open/Close ask before discarding unsaved changes.",
                         ]
                     };
                     for line in editor_lines { ui.label(RichText::new(*line).size(12.5).color(MUTED)); }
@@ -7158,6 +7556,7 @@ impl App {
         let Some(mut sd) = self.save_dialog.take() else { return };
         let mut keep_open = true;
         let mut save_clicked = false;
+        let mut saved_ok = false;
         egui::Window::new(tr(lang, "Save schematic", "Сохранить схему"))
             .collapsible(false)
             .resizable(true)
@@ -7306,6 +7705,7 @@ impl App {
                     self.status = format!("Saved {}", path.display());
                     self.error = None;
                     keep_open = false;
+                    saved_ok = true;
                 }
                 Err(e) => {
                     sd.error = Some(e);
@@ -7314,6 +7714,13 @@ impl App {
         }
         if keep_open {
             self.save_dialog = Some(sd);
+        } else if !saved_ok {
+            self.after_save_action = None;
+        }
+        if saved_ok {
+            if let Some(next) = self.after_save_action.take() {
+                self.execute_action(ctx, next);
+            }
         }
     }
 }
@@ -8231,13 +8638,26 @@ fn draw_empty_state(
     painter: &egui::Painter,
     rect: Rect,
     samples: &[(String, PathBuf)],
+    recent_files: &[PathBuf],
     open_request: &mut bool,
     lang: Lang,
 ) -> Option<PathBuf> {
     let mut chosen: Option<PathBuf> = None;
     let center = rect.center();
     let card_w = 520.0f32.min(rect.width() - 40.0);
-    let card_h = if samples.is_empty() { 250.0 } else { 350.0 };
+    let recent: Vec<PathBuf> = recent_files
+        .iter()
+        .filter(|p| p.is_file())
+        .take(4)
+        .cloned()
+        .collect();
+    let samples_visible: Vec<&(String, PathBuf)> =
+        samples.iter().filter(|(_, p)| p.is_file()).take(5).collect();
+    let rows = recent.len() + samples_visible.len();
+    let card_h = (300.0 + rows as f32 * 31.0
+        + if recent.is_empty() { 0.0 } else { 22.0 }
+        + if samples_visible.is_empty() { 0.0 } else { 22.0 })
+    .min((rect.height() - 24.0).max(260.0));
     let card = Rect::from_center_size(center, Vec2::new(card_w, card_h));
     painter.rect_filled(card, CornerRadius::same(16), Color32::WHITE);
     painter.rect_stroke(
@@ -8279,15 +8699,47 @@ fn draw_empty_state(
     if btn.clicked() {
         *open_request = true;
     }
-    if !samples.is_empty() {
-        child.add_space(16.0);
+    if !recent.is_empty() {
+        child.add_space(10.0);
+        child.label(
+            RichText::new(tr(lang, "recent files", "недавние файлы"))
+                .size(12.0)
+                .color(Color32::from_rgb(120, 134, 154)),
+        );
+        child.add_space(1.0);
+        for path in &recent {
+            let file_name = path
+                .file_name()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_else(|| path.display().to_string());
+            let parent = path
+                .parent()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default();
+            let resp = child.add(
+                egui::Button::new(
+                    RichText::new(format!("{file_name}   ·   {parent}"))
+                        .size(12.5)
+                        .color(Color32::from_rgb(24, 64, 110)),
+                )
+                .fill(Color32::from_rgb(238, 245, 253))
+                .stroke(Stroke::new(1.0_f32, Color32::from_rgb(206, 224, 244)))
+                .corner_radius(6),
+            );
+            if resp.clicked() {
+                chosen = Some(path.clone());
+            }
+        }
+    }
+    if !samples_visible.is_empty() {
+        child.add_space(10.0);
         child.label(
             RichText::new(tr(lang, "or try a bundled sample", "или выберите готовый пример"))
                 .size(12.0)
                 .color(Color32::from_rgb(120, 134, 154)),
         );
-        child.add_space(2.0);
-        for (label, path) in samples {
+        child.add_space(1.0);
+        for (label, path) in samples_visible {
             let resp = child.add(
                 egui::Button::new(
                     RichText::new(format!(
@@ -9904,6 +10356,7 @@ mod tests {
             control_mode: ControlMode::Combined,
             show_grid: true,
             grid_snap: false,
+            recent_files: Vec::new(),
         };
         app.apply_settings(&s);
         assert_eq!(app.lang, Lang::Ru);
@@ -10236,6 +10689,128 @@ mod tests {
         assert_eq!(sch.components.len(), 1);
         assert_eq!(sch.wires.len(), 1, "Shift+Delete preserves attached wires");
         assert!(sch.wires[0].is_detached());
+    }
+
+    #[test]
+    fn ui_copy_paste_duplicate_and_undo() {
+        let ctx = test_ctx();
+        let mut app = App::fresh(None);
+        app.new_blank();
+        {
+            let doc = app.doc.as_mut().unwrap();
+            let a = doc.schematic.add_builtin(1, Point::new(100, 100), 0);
+            let b = doc.schematic.add_builtin(1, Point::new(200, 100), 0);
+            doc.schematic.components[a].ref_id = "R1".into();
+            doc.schematic.components[b].ref_id = "R2".into();
+            doc.schematic.add_wire(
+                Endpoint { element: a, pin: 1 },
+                Endpoint { element: b, pin: 0 },
+            );
+            doc.nets = doc.schematic.nets();
+            doc.modified = false;
+        }
+        for _ in 0..3 {
+            frame_plain(&ctx, &mut app);
+        }
+        app.selection = Some(Selection::Component(0));
+        let ctrl = egui::Modifiers {
+            ctrl: true,
+            ..egui::Modifiers::NONE
+        };
+        frame(&ctx, &mut app, vec![key_ev(egui::Key::C, ctrl)], ctrl);
+        assert!(app.clipboard.is_some(), "clipboard populated");
+        frame(&ctx, &mut app, vec![key_ev(egui::Key::V, ctrl)], ctrl);
+        {
+            let doc = app.doc.as_ref().unwrap();
+            assert_eq!(doc.schematic.components.len(), 3);
+            let pasted = &doc.schematic.components[2];
+            assert_eq!(pasted.ref_id, "R3");
+            assert_eq!(pasted.position, Point::new(140, 140));
+            assert!(doc.modified);
+        }
+        assert_eq!(app.selection, Some(Selection::Component(2)));
+        frame(&ctx, &mut app, vec![key_ev(egui::Key::D, ctrl)], ctrl);
+        {
+            let doc = app.doc.as_ref().unwrap();
+            assert_eq!(doc.schematic.components.len(), 4);
+            assert_eq!(doc.schematic.components[3].ref_id, "R4");
+            assert_eq!(doc.schematic.components[3].position, Point::new(180, 180));
+        }
+        app.selection = Some(Selection::Wire(0));
+        app.copy_selection();
+        assert_eq!(app.clipboard.as_ref().unwrap().fragment.wires.len(), 1);
+        app.paste_clipboard();
+        {
+            let doc = app.doc.as_ref().unwrap();
+            assert_eq!(doc.schematic.components.len(), 6);
+            assert_eq!(doc.schematic.wires.len(), 2);
+            assert_eq!(doc.schematic.wires[1].from.element, 4);
+            assert_eq!(doc.schematic.wires[1].to.element, 5);
+        }
+        app.edit_undo();
+        app.edit_undo();
+        app.edit_undo();
+        let doc = app.doc.as_ref().unwrap();
+        assert_eq!(doc.schematic.components.len(), 2);
+        assert_eq!(doc.schematic.wires.len(), 1);
+        app.selection = None;
+        app.copy_selection();
+        assert!(app.clipboard.is_some(), "old clipboard remains after empty copy");
+    }
+
+    #[test]
+    fn ui_unsaved_changes_guard_blocks_new_and_discard_continues() {
+        let ctx = test_ctx();
+        let mut app = App::fresh(None);
+        app.new_blank();
+        assert!(!app.has_unsaved_changes());
+        app.request_action(&ctx, PendingAction::New);
+        assert!(app.pending_action.is_none());
+
+        {
+            let doc = app.doc.as_mut().unwrap();
+            doc.schematic.add_builtin(1, Point::new(100, 100), 0);
+            doc.modified = true;
+        }
+        assert!(app.has_unsaved_changes());
+        app.request_action(&ctx, PendingAction::New);
+        assert_eq!(app.pending_action, Some(PendingAction::New));
+        assert_eq!(app.doc.as_ref().unwrap().schematic.components.len(), 1);
+        frame_plain(&ctx, &mut app);
+        assert_eq!(app.pending_action, Some(PendingAction::New));
+        frame(
+            &ctx,
+            &mut app,
+            vec![key_ev(egui::Key::Escape, egui::Modifiers::NONE)],
+            egui::Modifiers::NONE,
+        );
+        assert!(app.pending_action.is_none());
+        assert_eq!(app.doc.as_ref().unwrap().schematic.components.len(), 1);
+        app.request_action(&ctx, PendingAction::New);
+        let action = app.pending_action.take().unwrap();
+        app.execute_action(&ctx, action);
+        assert!(app.doc.as_ref().unwrap().schematic.components.is_empty());
+        assert!(app.doc.as_ref().unwrap().is_new);
+    }
+
+    #[test]
+    fn recent_files_are_deduped_and_capped() {
+        let mut app = App::fresh(None);
+        for i in 0..9 {
+            app.record_recent(Path::new(&format!("/tmp/ec_recent_{i}.ewb")));
+        }
+        assert_eq!(app.recent_files.len(), 6);
+        assert!(app.recent_files[0].ends_with("ec_recent_8.ewb"));
+        app.record_recent(Path::new("/tmp/ec_recent_4.ewb"));
+        assert_eq!(app.recent_files.len(), 6);
+        assert!(app.recent_files[0].ends_with("ec_recent_4.ewb"));
+        assert_eq!(
+            app.recent_files
+                .iter()
+                .filter(|p| p.ends_with("ec_recent_4.ewb"))
+                .count(),
+            1
+        );
     }
 
 }

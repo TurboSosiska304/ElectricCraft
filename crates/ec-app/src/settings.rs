@@ -65,6 +65,9 @@ pub struct AppSettings {
     pub control_mode: ControlMode,
     pub show_grid: bool,
     pub grid_snap: bool,
+    /// Recently opened/saved schematic files, newest first.
+    #[serde(default)]
+    pub recent_files: Vec<PathBuf>,
 }
 
 impl Default for AppSettings {
@@ -75,6 +78,7 @@ impl Default for AppSettings {
             control_mode: ControlMode::default(),
             show_grid: false,
             grid_snap: true,
+            recent_files: Vec::new(),
         }
     }
 }
@@ -151,6 +155,7 @@ mod tests {
             control_mode: ControlMode::Combined,
             show_grid: true,
             grid_snap: false,
+            recent_files: vec![PathBuf::from("/tmp/a.ewb"), PathBuf::from("/tmp/b.ecsch")],
         };
         s.save_to(&path).unwrap();
         let loaded = AppSettings::load_from(&path);
@@ -159,6 +164,10 @@ mod tests {
         assert_eq!(loaded.control_mode, ControlMode::Combined);
         assert!(loaded.show_grid);
         assert!(!loaded.grid_snap);
+        assert_eq!(
+            loaded.recent_files,
+            vec![PathBuf::from("/tmp/a.ewb"), PathBuf::from("/tmp/b.ecsch")]
+        );
         assert_eq!(tr(Lang::En, "Settings", "Настройки"), "Settings");
         assert_eq!(tr(Lang::Ru, "Settings", "Настройки"), "Настройки");
         let _ = std::fs::remove_dir_all(&dir);

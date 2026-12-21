@@ -6,6 +6,7 @@ pub mod model;
 pub mod project;
 
 pub use catalog::{PartGroup, PartInfo};
+pub use edit::SchematicFragment;
 pub use model::{
     Component, ElementKind, Endpoint, InstrumentSettings, LogicAnalyzerSettings, Net, Point,
     Schematic, Wire, WordGenSettings,
