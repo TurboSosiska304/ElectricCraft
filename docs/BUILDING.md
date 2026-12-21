@@ -168,8 +168,8 @@ verifies the tag matches `[workspace.package].version` in `Cargo.toml`, writes
    `dist/ec` on Linux.
 3. Commit, tag and push:
    ```bash
-   git tag v0.0.3
-   git push origin v0.0.3
+   git tag v0.0.4
+   git push origin v0.0.4
    ```
 4. Watch the `Release` workflow; verify the release contains all seven
    archives/installers plus `SHA256SUMS.txt`.

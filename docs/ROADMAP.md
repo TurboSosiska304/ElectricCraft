@@ -2,7 +2,7 @@
 
 Russian version: [`ROADMAP_ru.md`](ROADMAP_ru.md).
 
-Current line: `0.0.x` (latest `0.0.3`).  
+Current line: `0.0.x` (latest `0.0.4`).  
 Target: **`0.1.0` — first broadly usable public preview**, not a 1.0 stability
 promise. The goal is that a student, engineer or lab user can install
 ElectricCraft with a package manager, open common EWB 5.12 lab schematics, edit
