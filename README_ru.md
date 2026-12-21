@@ -276,8 +276,13 @@ Logic Analyzer пишет диаграммы:
     прямоугольные вентили с `&`/`1`/`=1`, резисторы прямоугольником, катушки,
     конденсаторы, ключи, источники, JK-триггеры и т. д.;
   - изменения применяются мгновенно ко всем открытым схемам и сохраняются в
-    JSON-файл настроек (`$XDG_CONFIG_HOME/electriccraft/settings.json`, иначе
-    `~/.config/electriccraft/settings.json`; путь переопределяется `EC_CONFIG`);
+    JSON-файл настроек в платформенной папке конфигурации: Linux
+    `$XDG_CONFIG_HOME/electriccraft/settings.json` (иначе
+    `~/.config/electriccraft/settings.json`), macOS
+    `~/Library/Application Support/electriccraft/settings.json`, Windows
+    `%APPDATA%\electriccraft\settings.json` (старый `~/.config` читается как
+    fallback; путь переопределяется `EC_CONFIG`); запись атомарная, «Сбросить
+    настройки» сохраняет список недавних файлов;
     есть кнопка сброса к значениям по умолчанию;
 - **современные приборные окна Function Generator, MultiMeter и Oscilloscope**:
   - `Function Generator`: синус / прямоугольник / треугольник, амплитуда,
@@ -353,9 +358,9 @@ Logic Analyzer пишет диаграммы:
   - Ограничения текущей версии: макроблоки `ANALOG:*` (555, ОУ-макромодели),
     управляемые источники и последовательностные цифровые ячейки
     (`DIGITAL:DN`, `JK`/`JK3`, счётчики) пока не моделируются — выводятся
-    предупреждения (комбинационные `HA`/`FA` уже моделируются). Осциллограф, генератор сигналов, Bode plotter и
-    мультиметр рисуются как символы EWB, но их интерактивные окна пока не
-    реализованы (для измерений — встроенные V/A и панель Simulate).
+    предупреждения (комбинационные `HA`/`FA` уже моделируются). Function
+    Generator, MultiMeter, Oscilloscope, Word Generator и Logic Analyzer имеют
+    интерактивные окна; Bode Plotter пока рисуется только как символ EWB.
     Windows MSI/zip не подписаны; macOS DMG — open-only (без Developer ID и
     notarization); Linux — `.deb`/`.rpm`/`.tar.gz`.
 
@@ -372,7 +377,7 @@ Logic Analyzer, захват диаграмм, стили EWB/ГОСТ, реса
 и аналоговых блоков, ключи/реле/трансформаторы/лампы, undo/redo, сохранение и
 экспорт, переключатель питания схемы, раздельный/комбинированный режим,
 провод «нажать-удерживать-тянуть», отсоединение/переприсоединение проводов,
-`Shift+Delete` с сохранением проводов, третья волна символов) — **84 теста**.
+`Shift+Delete` с сохранением проводов, третья волна символов, групповое выделение, файловый менеджер, приборные окна и MCP) — все тесты workspace зелёные.
 
 ### Настройки и язык
 
@@ -503,12 +508,12 @@ cargo build --release
 ## CLI
 
 ```text
-ec info   <file.ewb>     сведения о контейнере, CRC, документе и схеме
+ec info   <file>        сведения о контейнере/проекте, CRC и схеме
 ec dump   <file.ewb>     печать декодированного дерева Project_5_1
 ec decode <file.ewb> -o doc.txt
 ec encode doc.txt -o out.ewb [--encryption-type 2]
-ec nets   <file.ewb>     список цепей (union-find по проводам)
-ec json   <file.ewb>     модель схемы в JSON
+ec nets   <file>         список цепей (union-find по проводам)
+ec json   <file>         модель схемы в JSON
 ec check  <dir> [-v]     рекурсивная проверка всех .ewb
 ec convert <in> -o <out> конвертация .ewb ⇄ .ecsch (или пересборка .ewb)
 ec sim <file> --mode dc|tran|digital [--dt 1e-4 --tstop 0.01 --uic]
@@ -520,12 +525,16 @@ ec mcp                   экспериментальный MCP-сервер ove
 ### CLI и MCP (экспериментально)
 
 CLI `ec` покрывает базовый сценарий: `info`, `dump`, `decode`, `encode`,
-`nets`, `json`, `pins`, `check`, `convert`, `sim`, `parts`. Команды для `.ewb`
-проверены на корпусе; `sim` и `convert` также принимают `.ecsch`. Это ранний
-интерфейс: аргументы, вывод и коды ошибок могут меняться.
+`nets`, `json`, `pins`, `check`, `convert`, `sim`, `parts`. `info`, `nets`,
+`json`, `pins`, `convert` и `sim` принимают и `.ewb`, и `.ecsch`; выходные
+файлы и CSV пишутся атомарно. Это ранний интерфейс: аргументы, вывод и коды
+ошибок могут меняться.
 
 `ec mcp` поднимает **экспериментальный** MCP-сервер (Model Context Protocol,
 JSON-RPC 2.0, newline-delimited JSON поверх stdio) для агентных интеграций.
+Инструменты работают в процессе через ту же библиотеку `ops`, что и CLI (без
+запуска дочернего процесса `ec` на каждый вызов), а `ec_info`/`ec_nets`/
+`ec_json`/`ec_pins`/`ec_convert`/`ec_sim` принимают и `.ewb`, и `.ecsch`.
 Протокол и набор инструментов не считаются стабильными; MCP пока не стоит
 использовать как единственный способ управления схемой без проверки результата.
 

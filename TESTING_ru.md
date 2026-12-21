@@ -353,9 +353,12 @@ cd /home/nik/drives/HDD/Craft_craft/ElectricCraft/Electric_Craft
   компонента и панель **Симуляция**. Переключи обратно на **English** — строки
   возвращаются без перезапуска. Закрой и снова открой приложение: выбранный
   язык, стиль символов (`EWB` / `GOST (ГОСТ)`), сетка и привязка должны
-  восстановиться из `~/.config/electriccraft/settings.json` (или
-  `$XDG_CONFIG_HOME/electriccraft/settings.json`). Кнопка **Restore defaults**
-  сбрасывает настройки. Для проверки без файла: `EC_LANG=ru EC_GOST=1`.
+  восстановиться из платформенного файла настроек (Linux
+  `$XDG_CONFIG_HOME/electriccraft/settings.json` или `~/.config/...`, macOS
+  `~/Library/Application Support/electriccraft/settings.json`, Windows
+  `%APPDATA%\electriccraft\settings.json`). Кнопка **Restore defaults**
+  сбрасывает настройки, но сохраняет список недавних файлов. Для проверки без
+  файла: `EC_LANG=ru EC_GOST=1`.
 - Выключи `Snap to 10-unit grid`: размещаемый компонент ставится в точку клика
   без округления до 10; включи обратно — привязка возвращается.
 - CLI: `dist/ec --help`, `dist/ec info EWB512/CIRCUITS/555-1.ewb`,
@@ -366,10 +369,12 @@ cd /home/nik/drives/HDD/Craft_craft/ElectricCraft/Electric_Craft
   нет паник; ошибки на неверных путях/форматах печатаются как `Error: …`.
 - MCP (экспериментально): запусти `dist/ec mcp` и передай построчно JSON-RPC
   `initialize`, `notifications/initialized`, `tools/list`, затем
-  `tools/call` с `ec_version`, `ec_sim` или `ec_info`. Сервер отвечает
-  `jsonrpc: "2.0"` с тем же `id`, на уведомление без `id` не отвечает;
-  неизвестный инструмент/метод даёт ошибку (`isError: true` для инструмента
-  или JSON-RPC error для метода). MCP — preview без гарантии стабильности.
+  `tools/call` с `ec_version`, `ec_sim` или `ec_info` (в том числе на
+  `.ecsch`). Инструменты выполняются в процессе без запуска дочернего `ec`.
+  Сервер отвечает `jsonrpc: "2.0"` с тем же `id`, на уведомление без `id` не
+  отвечает; неизвестный инструмент/метод даёт ошибку (`isError: true` для
+  инструмента или JSON-RPC error для метода). MCP — preview без гарантии
+  стабильности.
 
 ### 8. Установочные пакеты и релизные файлы
 

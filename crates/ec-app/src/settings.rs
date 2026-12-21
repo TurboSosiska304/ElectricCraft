@@ -91,29 +91,103 @@ pub fn tr<'a>(lang: Lang, en: &'a str, ru: &'a str) -> &'a str {
     }
 }
 
+/// Compute the per-user settings path for a platform. Separated from
+/// [`config_path`] so Windows/macOS layouts can be unit-tested on any host.
+pub fn settings_path_for(
+    home: Option<&std::path::Path>,
+    xdg_config_home: Option<&std::path::Path>,
+    appdata: Option<&std::path::Path>,
+    macos: bool,
+    windows: bool,
+) -> Option<PathBuf> {
+    fn non_empty(p: Option<&std::path::Path>) -> Option<&std::path::Path> {
+        p.filter(|p| !p.as_os_str().is_empty())
+    }
+    if windows {
+        if let Some(appdata) = non_empty(appdata) {
+            return Some(appdata.join("electriccraft").join("settings.json"));
+        }
+        if let Some(home) = non_empty(home) {
+            return Some(
+                home.join("AppData")
+                    .join("Roaming")
+                    .join("electriccraft")
+                    .join("settings.json"),
+            );
+        }
+        return None;
+    }
+    if macos {
+        if let Some(home) = non_empty(home) {
+            return Some(
+                home.join("Library")
+                    .join("Application Support")
+                    .join("electriccraft")
+                    .join("settings.json"),
+            );
+        }
+        return None;
+    }
+    if let Some(xdg) = non_empty(xdg_config_home) {
+        return Some(xdg.join("electriccraft").join("settings.json"));
+    }
+    non_empty(home).map(|h| {
+        h.join(".config")
+            .join("electriccraft")
+            .join("settings.json")
+    })
+}
+
 pub fn config_path() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("EC_CONFIG") {
-        return Some(PathBuf::from(p));
-    }
-    if let Some(dir) = std::env::var_os("XDG_CONFIG_HOME") {
-        if !dir.is_empty() {
-            return Some(PathBuf::from(dir).join("electriccraft").join("settings.json"));
+        if !p.is_empty() {
+            return Some(PathBuf::from(p));
         }
     }
-    std::env::var_os("HOME")
-        .filter(|h| !h.is_empty())
-        .map(|h| PathBuf::from(h).join(".config").join("electriccraft").join("settings.json"))
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from);
+    let xdg = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
+    let appdata = std::env::var_os("APPDATA").map(PathBuf::from);
+    settings_path_for(
+        home.as_deref(),
+        xdg.as_deref(),
+        appdata.as_deref(),
+        cfg!(target_os = "macos"),
+        cfg!(target_os = "windows"),
+    )
+}
+
+fn legacy_config_path() -> Option<PathBuf> {
+    if cfg!(any(target_os = "macos", target_os = "windows")) {
+        let home = std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(PathBuf::from)?;
+        return Some(home.join(".config").join("electriccraft").join("settings.json"));
+    }
+    None
 }
 
 impl AppSettings {
     pub fn load() -> Self {
-        let Some(path) = config_path() else {
-            return Self::default();
-        };
-        std::fs::read(&path)
-            .ok()
-            .and_then(|raw| serde_json::from_slice::<AppSettings>(&raw).ok())
-            .unwrap_or_default()
+        if let Some(path) = config_path() {
+            if let Some(s) = std::fs::read(&path)
+                .ok()
+                .and_then(|raw| serde_json::from_slice::<AppSettings>(&raw).ok())
+            {
+                return s;
+            }
+        }
+        // Migration fallback for older macOS/Windows builds that used ~/.config.
+        if let Some(legacy) = legacy_config_path() {
+            if let Some(s) = std::fs::read(&legacy)
+                .ok()
+                .and_then(|raw| serde_json::from_slice::<AppSettings>(&raw).ok())
+            {
+                return s;
+            }
+        }
+        Self::default()
     }
 
     #[cfg(test)]
@@ -132,11 +206,30 @@ impl AppSettings {
     }
 
     pub fn save_to(&self, path: &std::path::Path) -> Result<(), String> {
+        use std::io::Write;
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
         }
         let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
-        std::fs::write(path, json).map_err(|e| e.to_string())
+        let file_name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .ok_or_else(|| format!("invalid settings path: {}", path.display()))?;
+        let tmp = path.with_file_name(format!(".{file_name}.tmp-{}", std::process::id()));
+        let write_result = (|| -> std::io::Result<()> {
+            let mut file = std::fs::File::create(&tmp)?;
+            file.write_all(json.as_bytes())?;
+            file.sync_all()?;
+            drop(file);
+            std::fs::rename(&tmp, path)
+        })();
+        if let Err(e) = write_result {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(format!("cannot write {}: {e}", path.display()));
+        }
+        Ok(())
     }
 }
 
@@ -170,6 +263,54 @@ mod tests {
         );
         assert_eq!(tr(Lang::En, "Settings", "Настройки"), "Settings");
         assert_eq!(tr(Lang::Ru, "Settings", "Настройки"), "Настройки");
+        // Atomic overwrite leaves valid JSON and no temp files behind.
+        let updated = AppSettings {
+            language: Lang::En,
+            ..AppSettings::default()
+        };
+        updated.save_to(&path).unwrap();
+        assert_eq!(AppSettings::load_from(&path).language, Lang::En);
+        let leftovers: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp-"))
+            .collect();
+        assert!(leftovers.is_empty(), "temp files: {leftovers:?}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn platform_specific_settings_paths() {
+        let home = PathBuf::from("home").join("user");
+        let xdg = PathBuf::from("config-root");
+        let appdata = PathBuf::from("appdata-root").join("Roaming");
+        assert_eq!(
+            settings_path_for(Some(&home), Some(&xdg), None, false, false).unwrap(),
+            xdg.join("electriccraft").join("settings.json")
+        );
+        assert_eq!(
+            settings_path_for(Some(&home), None, None, false, false).unwrap(),
+            home.join(".config").join("electriccraft").join("settings.json")
+        );
+        assert_eq!(
+            settings_path_for(Some(&home), None, None, true, false).unwrap(),
+            home.join("Library")
+                .join("Application Support")
+                .join("electriccraft")
+                .join("settings.json")
+        );
+        assert_eq!(
+            settings_path_for(Some(&home), None, Some(&appdata), false, true).unwrap(),
+            appdata.join("electriccraft").join("settings.json")
+        );
+        assert_eq!(
+            settings_path_for(Some(&home), None, None, false, true).unwrap(),
+            home.join("AppData")
+                .join("Roaming")
+                .join("electriccraft")
+                .join("settings.json")
+        );
+        assert!(settings_path_for(None, None, None, true, false).is_none());
+        assert!(settings_path_for(None, None, None, false, true).is_none());
     }
 }

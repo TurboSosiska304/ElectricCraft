@@ -542,6 +542,7 @@ dependencies = [
  "ec-sim",
  "eframe",
  "egui",
+ "image",
  "serde",
  "serde_json",
 ]

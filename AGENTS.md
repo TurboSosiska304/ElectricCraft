@@ -62,9 +62,19 @@ dist/       built release binaries
   `values[0]` is power (W) and `values[1]` is rated voltage (V); switch `status`
   1/2 selects pin 1/pin 2.
 - User-facing UI strings need an English/Russian pair through
-  `settings::tr(lang, en, ru)`. Language, control mode, symbol style, grid and
-  snap are saved in `$XDG_CONFIG_HOME/electriccraft/settings.json` (fallback
-  `~/.config/electriccraft/settings.json`; override with `EC_CONFIG`).
+  `settings::tr(lang, en, ru)`. Language, control mode, symbol style, grid,
+  snap and recent files are saved atomically in the platform config path:
+  Linux `$XDG_CONFIG_HOME/electriccraft/settings.json` / `~/.config/...`,
+  macOS `~/Library/Application Support/electriccraft/settings.json`, Windows
+  `%APPDATA%\electriccraft\settings.json` (legacy `~/.config` migration
+  fallback; override with `EC_CONFIG`).
+- Project files and exports are written with `ec_core::project::write_atomic`
+  (temp file + fsync + rename); `.ecsch` ignores a leading UTF-8 BOM. Save
+  filenames reject Windows/macOS/Linux-invalid characters, trailing space/dot
+  and reserved Windows device names (`CON`, `NUL`, `COM1`, ...).
+- MCP tools run in-process through `ec-cli/src/ops.rs` (do not spawn `ec` per
+  tool call); `ops` is shared with the CLI so `.ewb`/`.ecsch` behavior stays
+  identical.
 - Settings apply immediately without restart. Control modes: `Separate`
   (Select moves/reroutes, Wire connects) and `Combined` (in Select, drag bodies
   and click pin → pin to wire). The top-right power switch `ON/OFF` activates or

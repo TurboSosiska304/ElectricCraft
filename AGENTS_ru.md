@@ -65,9 +65,19 @@ dist/       собранные релизные бинарники
   напряжение (V); у ключа `status` 1/2 выбирает pin 1/pin 2.
 - Новые UI-строки, которые видит пользователь, добавляйте с парой
   English/Русский через `settings::tr(lang, en, ru)`. Язык и стиль символов
-  сохраняются в `$XDG_CONFIG_HOME/electriccraft/settings.json` (или
-  `~/.config/electriccraft/settings.json`; путь можно переопределить
-  `EC_CONFIG`).
+  сохраняются атомарно в платформенном пути: Linux
+  `$XDG_CONFIG_HOME/electriccraft/settings.json` / `~/.config/...`, macOS
+  `~/Library/Application Support/electriccraft/settings.json`, Windows
+  `%APPDATA%\electriccraft\settings.json` (старый `~/.config` читается как
+  fallback; путь можно переопределить `EC_CONFIG`).
+- Файлы проектов и экспорт пишутся через `ec_core::project::write_atomic`
+  (временный файл + fsync + rename); `.ecsch` игнорирует ведущий UTF-8 BOM.
+  Имена файлов при сохранении отклоняют недопустимые для Windows/macOS/Linux
+  символы, пробел/точку в конце и зарезервированные имена (`CON`, `NUL`,
+  `COM1`, ...).
+- Инструменты MCP работают в процессе через `ec-cli/src/ops.rs` (без запуска
+  дочернего `ec` на каждый вызов); `ops` общий с CLI, чтобы поведение
+  `.ewb`/`.ecsch` было одинаковым.
 - Настройки и язык должны применяться сразу, без перезапуска. В настройках
   есть режим управления схемой: `Separate` (Выбор двигает/разводит провода,
   Провод соединяет) и `Combined` (в Выборе можно и двигать корпуса, и кликать

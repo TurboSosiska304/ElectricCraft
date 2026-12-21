@@ -876,3 +876,37 @@ fn copy_multi_selection_fragment_includes_internal_wires() {
     // Empty selection yields no fragment.
     assert!(sch.copy_selection_fragment(&[], &[]).is_none());
 }
+
+#[test]
+fn project_bom_and_atomic_write_roundtrip() {
+    let dir = std::env::temp_dir().join(format!("ec_project_atomic_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("demo.ecsch");
+    let mut sch = Schematic::default();
+    let r = sch.add_builtin(1, Point::new(100, 100), 0);
+    sch.components[r].ref_id = "R1".into();
+    ec_core::project::save_project(&path, &sch, "atomic test").unwrap();
+    // Overwrite atomically with an updated project.
+    sch.components[r].ref_id = "R2".into();
+    ec_core::project::save_project(&path, &sch, "atomic test 2").unwrap();
+    let (loaded, desc) = ec_core::project::load_project(&path).unwrap();
+    assert_eq!(loaded.components[0].ref_id, "R2");
+    assert_eq!(desc, "atomic test 2");
+    // UTF-8 BOM (e.g. saved by a Windows editor) is accepted.
+    let json = ec_core::project::to_json(&sch, "bom").unwrap();
+    let (from_bom, desc2) = ec_core::project::from_json(&format!("\u{feff}{json}")).unwrap();
+    assert_eq!(from_bom.components[0].ref_id, "R2");
+    assert_eq!(desc2, "bom");
+    // No temp files left behind.
+    let leftovers: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().contains(".tmp-"))
+        .collect();
+    assert!(leftovers.is_empty(), "temp files left: {leftovers:?}");
+    // Writing into a missing directory fails cleanly.
+    let err = ec_core::project::write_atomic(&dir.join("missing/out.ecsch"), b"{}").unwrap_err();
+    assert!(err.contains("directory not found"), "{err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

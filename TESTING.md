@@ -236,19 +236,22 @@ cargo build --release --locked
 - **Settings/language**: open Settings (`Ctrl+,`), switch to Русский — toolbar,
   browser, status/hints, Settings, Help, file/props/simulation dialogs change
   immediately; switch back to English. Restart app: language, symbol style,
-  control mode, grid and snap restore from `~/.config/electriccraft/settings.json`
-  (or `$XDG_CONFIG_HOME/electriccraft/settings.json`). Restore defaults resets.
-  Test `EC_LANG=ru EC_GOST=1` without touching config. Disable snap to place
-  components off-grid.
+  control mode, grid and snap restore from the platform config path (Linux
+  `$XDG_CONFIG_HOME/electriccraft/settings.json` or `~/.config/...`, macOS
+  `~/Library/Application Support/electriccraft/settings.json`, Windows
+  `%APPDATA%\electriccraft\settings.json`). Restore defaults resets preferences
+  but keeps recent files. Test `EC_LANG=ru EC_GOST=1` without touching config.
+  Disable snap to place components off-grid.
 - **CLI**: `dist/ec --help`, `info EWB512/CIRCUITS/555-1.ewb`,
-  `nets EWB512/CIRCUITS/555-1.ewb`, `sim samples/divider.ecsch --mode dc` (5 V),
+  `info samples/divider.ecsch`, `nets EWB512/CIRCUITS/555-1.ewb`,
+  `sim samples/divider.ecsch --mode dc` (5 V),
   `convert EWB512/CIRCUITS/555-1.ewb -o /tmp/555.ecsch`,
   `check labs_for_tests/lr4/kn -v`; exit code 0, errors printed `Error: …` without
-  panic.
+  panic. Saves/CSV leave no `.tmp-*` files after success.
 - **MCP (experimental)**: run `dist/ec mcp` and send JSON-RPC lines
   `initialize`, `notifications/initialized`, `tools/list`, `tools/call`
-  (`ec_version`, `ec_sim`, `ec_info`). Notifications get no response; unknown
-  tool/method returns an error; tool failures use `isError: true`.
+  (`ec_version`, `ec_sim`, `ec_info` on `.ecsch`). Notifications get no response;
+  unknown tool/method returns an error; tool failures use `isError: true`.
 
 ### 8. Installation packages and release assets
 

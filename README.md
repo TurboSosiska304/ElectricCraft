@@ -278,19 +278,30 @@ The Settings button (`Ctrl+,`) opens the preferences window. Language
 (`EWB / non-GOST` / `GOST (ГОСТ)`), grid and grid snap are applied immediately
 without restarting. Language covers the workbench chrome, browser, start screen,
 tooltips/status, Settings, Help, file/save/properties/simulation dialogs; the
-technical instrument windows keep EWB labels. Settings persist in
-`$XDG_CONFIG_HOME/electriccraft/settings.json` (fallback
-`~/.config/electriccraft/settings.json`; override with `EC_CONFIG`).
+technical instrument windows keep EWB labels. Settings persist atomically in
+the platform config directory: Linux `$XDG_CONFIG_HOME/electriccraft/settings.json`
+(fallback `~/.config/electriccraft/settings.json`), macOS
+`~/Library/Application Support/electriccraft/settings.json`, Windows
+`%APPDATA%\electriccraft\settings.json` (legacy `~/.config` files are read as
+a migration fallback; override with `EC_CONFIG`). Restore defaults keeps the
+recent-files list.
+
+Project saves are atomic (temporary file + fsync + rename) for `.ecsch`, `.ewb`
+exports, CLI conversions and CSV output; `.ecsch` accepts a UTF-8 BOM from
+Windows editors. Save dialogs reject Windows/macOS/Linux-invalid names
+(`< > : " | ? *`, control characters, trailing space/dot, reserved device names
+such as `CON`/`NUL`/`COM1`). The window icon is embedded from
+`assets/icons/electriccraft.png`.
 
 ## CLI
 
 ```text
-ec info   <file.ewb>     container info, CRC, roundtrip and schematic summary
+ec info   <file>        container/project info, CRC, roundtrip and schematic summary
 ec dump   <file.ewb>     print decoded Project_5_1 tree
 ec decode <file.ewb> -o doc.txt
 ec encode doc.txt -o out.ewb [--encryption-type 2]
-ec nets   <file.ewb>     list connected nets (union-find over wires)
-ec json   <file.ewb>     schematic model as JSON
+ec nets   <file>         list connected nets (union-find over wires)
+ec json   <file>         schematic model as JSON
 ec check  <dir> [-v]     recursively verify every .ewb
 ec convert <in> -o <out> convert .ewb ⇄ .ecsch (or rebuild .ewb)
 ec sim <file> --mode dc|tran|digital [--dt 1e-4 --tstop 0.01 --uic]
@@ -302,13 +313,18 @@ ec mcp                   experimental MCP server over stdio (preview)
 ### CLI and MCP (experimental)
 
 The `ec` CLI covers `info`, `dump`, `decode`, `encode`, `nets`, `json`, `pins`,
-`check`, `convert`, `sim` and `parts`. It is an early interface: arguments,
-output and error codes may change.
+`check`, `convert`, `sim` and `parts`. `info`, `nets`, `json`, `pins`, `convert`
+and `sim` accept both `.ewb` and `.ecsch`; output files and CSV are written
+atomically. It is an early interface: arguments, output and error codes may
+change.
 
 `ec mcp` starts an **experimental** Model Context Protocol server (JSON-RPC 2.0,
-newline-delimited JSON over stdio) for agent integrations. Protocol and tool
-surface are unstable previews and should not be relied on as the only way to
-control schematics without checking results.
+newline-delimited JSON over stdio) for agent integrations. Tools run in-process
+against the same `ops` library as the CLI (no child `ec` process is spawned per
+call), and `ec_info`/`ec_nets`/`ec_json`/`ec_pins`/`ec_convert`/`ec_sim` accept
+both `.ewb` and `.ecsch`. Protocol and tool surface are unstable previews and
+should not be relied on as the only way to control schematics without checking
+results.
 
 Tools: `ec_info`, `ec_nets`, `ec_json`, `ec_pins`, `ec_parts`, `ec_check`,
 `ec_convert`, `ec_sim`, `ec_version`. Example:
