@@ -61,8 +61,9 @@ cargo build --release --locked
 - Unsaved guard and recent files: modify a schematic → New/Open or close the
   window asks Save / Discard / Cancel (Esc cancels); after saving or opening a
   file it appears on the start screen under recent files.
-- Wire hover on a gate body shows a ghost input; click adds an input
-  (`AND → AND3 → AND4…`) and renumbers pins while keeping wires.
+- Wire hover on a gate body shows a ghost input; click it, or drop a dragged
+  wire on the body, to add an input (`AND → AND3 → AND4…`, up to 10 inputs) and
+  renumber pins while keeping wires.
 - Double-click a wire → color palette: 10 basic colors + Custom color picker
   (HSV/HEX), Apply custom; saved in `.ecsch`.
 

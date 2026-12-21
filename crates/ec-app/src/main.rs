@@ -3814,11 +3814,11 @@ fn hit_pin_at(sch: &Schematic, w: Vec2, tol: f32) -> Option<(Endpoint, Vec2)> {
 /// If `w` is over a dynamic DIGITAL gate body, returns
 /// `(element, new input pin, world position of that new input)`.
 fn gate_expand_target(sch: &Schematic, w: Vec2) -> Option<(usize, u32, Vec2)> {
-    for c in &sch.components {
+    for (idx, c) in sch.components.iter().enumerate() {
         let Some(n) = Schematic::gate_input_count(c) else {
             continue;
         };
-        if n >= 16 {
+        if n >= ec_core::edit::MAX_GATE_INPUTS {
             continue;
         }
         let (min, max) = symbols::component_bounds(sch, c);
@@ -3830,13 +3830,40 @@ fn gate_expand_target(sch: &Schematic, w: Vec2) -> Option<(usize, u32, Vec2)> {
         };
         let prefix = name.trim_end_matches(|ch: char| ch.is_ascii_digit());
         let new_name = format!("{}{}", if prefix.is_empty() { name.as_str() } else { prefix }, n + 1);
-        let offs = ec_core::edit::digital_pin_offsets(&new_name)?;
-        let &(_, dx, dy) = offs.iter().find(|(p, _, _)| *p == n)?;
+        let Some(offs) = ec_core::edit::digital_pin_offsets(&new_name) else {
+            continue;
+        };
+        let Some(&(_, dx, dy)) = offs.iter().find(|(p, _, _)| *p == n) else {
+            continue;
+        };
         let (dx, dy) = ec_core::orientation_transform(c.rotation, dx, dy);
         let ghost = Vec2::new((c.position.x + dx) as f32, (c.position.y + dy) as f32);
-        return Some((c.id, n, ghost));
+        return Some((idx, n, ghost));
     }
     None
+}
+
+/// Grow the dynamic gate `gid` by one input, snapshotting the schematic for
+/// undo. Returns the number of the freshly added input pin, or `None` when the
+/// element is not a growable gate (or already at `MAX_GATE_INPUTS` inputs).
+fn grow_gate_with_undo(
+    sch: &mut Schematic,
+    gid: usize,
+    undo_stack: &mut Vec<Schematic>,
+    redo_stack: &mut Vec<Schematic>,
+) -> Option<u32> {
+    let n = sch.element(gid).and_then(Schematic::gate_input_count)?;
+    if n >= ec_core::edit::MAX_GATE_INPUTS {
+        return None;
+    }
+    undo_stack.push(sch.clone());
+    let added = sch.expand_gate_inputs(gid);
+    if added.is_some() {
+        redo_stack.clear();
+    } else {
+        undo_stack.pop();
+    }
+    added
 }
 
 fn place_palette_item(sch: &mut Schematic, item: PaletteItem, pos: Point, quarter: u32) -> usize {
@@ -4765,10 +4792,31 @@ impl App {
                             {
                                 let rel = ui.input(|i| i.pointer.latest_pos()).or(pointer);
                                 let mut attached = false;
+                                let released = response.drag_stopped_by(egui::PointerButton::Primary);
                                 if let Some(p) = rel {
                                     let w = xf.world(p);
                                     if let Some((ep, _)) = hit_pin_at(sch, w, 12.0 / xf.zoom) {
                                         attached = sch.set_wire_end_pin(wi, from_side, ep);
+                                    } else if released {
+                                        // Free end dropped on a dynamic gate body: grow the
+                                        // gate by one input and attach the wire to it.
+                                        if let Some((gid, _, _)) = gate_expand_target(sch, w) {
+                                            if let Some(new_pin) = grow_gate_with_undo(
+                                                sch,
+                                                gid,
+                                                undo_stack,
+                                                redo_stack,
+                                            ) {
+                                                attached = sch.set_wire_end_pin(
+                                                    wi,
+                                                    from_side,
+                                                    Endpoint {
+                                                        element: gid,
+                                                        pin: new_pin,
+                                                    },
+                                                );
+                                            }
+                                        }
                                     }
                                 }
                                 doc.nets = sch.nets();
@@ -4986,6 +5034,22 @@ impl App {
                                         selection_set(selection, additional_selection, vec![Selection::Wire(wi)]);
                                         status_override = Some("Wire added".to_string());
                                     }
+                                } else if let Some((gid, _, _)) = gate_expand_target(sch, w) {
+                                    // Dropped on a dynamic gate body: grow it by one
+                                    // input and land the dragged wire on that input.
+                                    if let Some(new_pin) =
+                                        grow_gate_with_undo(sch, gid, undo_stack, redo_stack)
+                                    {
+                                        doc.modified = true;
+                                        let ep = Endpoint { element: gid, pin: new_pin };
+                                        let wi = sch.add_wire(start, ep);
+                                        doc.nets = sch.nets();
+                                        selection_set(selection, additional_selection, vec![Selection::Wire(wi)]);
+                                        status_override = Some(format!(
+                                            "Gate grew to {} inputs — wire added to input {new_pin}",
+                                            new_pin + 1
+                                        ));
+                                    }
                                 }
                             }
                         }
@@ -5046,10 +5110,10 @@ impl App {
                                     }
                                 }
                             } else if let Some((gid, _, _)) = expand_gate {
-                                undo_stack.push(sch.clone());
-                                redo_stack.clear();
-                                doc.modified = true;
-                                if let Some(new_pin) = sch.expand_gate_inputs(gid) {
+                                if let Some(new_pin) =
+                                    grow_gate_with_undo(sch, gid, undo_stack, redo_stack)
+                                {
+                                    doc.modified = true;
                                     doc.nets = sch.nets();
                                     let ep = Endpoint { element: gid, pin: new_pin };
                                     match *wire_start {
@@ -9205,7 +9269,7 @@ impl App {
                             "• Двойной клик по Word Generator или Logic Analyzer открывает современные тёмные приборные окна (перетаскиваются за заголовок, изменяются по размеру за правый нижний угол, любой край или угол). Word Generator: паттерн из .ewb загружается в список слов, двойной клик по строке открывает встроенное редактирование слова (ввод 10 → 0010, ABC → 0ABC); поля Edit/Initial/Final/Frequency редактируются, LED-биты и биты в Binary/ASCII меняют слово по адресу Edit, Pattern... показывает буфер слов и пресеты (Clear/Up/Down/Shift); Step/Burst/Cycle/Breakpoint реально прогоняют последовательность.",
                             "• Двойной клик по Function Generator, MultiMeter или Oscilloscope открывает их рабочие окна: генератор (синус/прямоугольник/треугольник, амплитуда, частота, DC-смещение; COM — средний вывод, + правый, − левый), мультиметр (напряжение/ток/сопротивление, DC или AC RMS) и осциллограф (4 канала, dt/tstop, синхронизация по фронту/спаду, курсор по наведению).",
                             "• Logic Analyzer: масштаб Clocks per division редактируется и сжимает/растягивает диаграммы; показываются только подключённые каналы, при переполнении — вертикальная прокрутка; курсоры T1/T2 перетаскиваются и показывают время и слово канала; Clock Set задаёт период/канал, External/Qualifier управляют захватом; Trigger Set задаёт шаблон и фронт, Run/Reset/Stop работают; переключатель Scrollbar скрывает/показывает синюю горизонтальную полосу прокрутки.",
-                            "• Палитра Digital: Not, AND, NAND, OR, NOR, XOR, XNOR, ProbeR, ProbeB, Volt — по одному динамическому элементу на тип. Наведи Wire на корпус вентиля — появится призрак нового входа; клик добавляет вход (AND → AND3 → AND4…), перенумеровывает выводы и переносит провода.",
+                            "• Палитра Digital: Not, AND, NAND, OR, NOR, XOR, XNOR, ProbeR, ProbeB, Volt — по одному динамическому элементу на тип. Наведи Wire на корпус вентиля — появится призрак нового входа; кликни по нему или перетащи провод на корпус — добавится вход (AND → AND3 → AND4…, максимум 10 входов), выводы перенумеруются, провода сохранятся.",
                             "• Верхний правый угол — переключатель питания схемы (⏻ ON/OFF): ON активирует схему и запускает моделирование по выбранному режиму (чисто цифровая схема автоматически получает Digital), OFF останавливает расчёт и гасит индикаторы/Logic Analyzer.",
                             "• Settings: язык интерфейса (English / Русский), режим управления схемой — Раздельный (Выбор двигает, Провод соединяет) или Комбинированный (в режиме Выбор можно перетаскивать корпуса и кликать вывод→вывод для прокладки проводов), стиль символов EWB / non-GOST или GOST, сетка и привязка к сетке; сохраняется в файл настроек.",
                             "• Выделенный компонент подсвечивается красным контуром без заливки, как в EWB; служебные NODE-маркеры скрыты. Провода рисуются поверх корпусов и входят прямо в кружки-выводы приборов.",
@@ -9226,7 +9290,7 @@ impl App {
                             "• Double-click Word Generator or Logic Analyzer to open modern dark instrument windows (drag by the title bar, resize from any edge/corner or the painted bottom-right grip). Word Generator: the .ewb pattern loads into the word buffer, double-click a row to edit inline (10 → 0010, ABC → 0ABC); Edit/Initial/Final/Frequency fields are editable, LED and Binary/ASCII bits change the word at Edit, Pattern... shows the 16-bit buffer and presets (Clear/Up/Down/Shift); Step/Burst/Cycle/Breakpoint actually run the sequence.",
                             "• Double-click Function Generator, MultiMeter or Oscilloscope to open their working windows: generator (sine/square/triangle, amplitude, frequency, DC offset; COM is the centre pin, + right, − left), multimeter (voltage/current/resistance, DC or AC RMS) and oscilloscope (4 channels, dt/tstop, rising/falling trigger, hover cursor readout).",
                             "• Logic Analyzer: Clocks per division is editable and rescales the traces; only wired channels are shown, with vertical scrolling on overflow; T1/T2 cursors are draggable and show time/channel word; Clock Set configures period/channel, External/Qualifier control capture; Trigger Set configures pattern/edge, Run/Reset/Stop work; the Scrollbar toggle shows/hides the blue horizontal scroll strip.",
-                            "• Digital palette: Not, AND, NAND, OR, NOR, XOR, XNOR, ProbeR, ProbeB, Volt — one dynamic element per type. Hover Wire over a gate body to see a new-input ghost; click to add an input (AND → AND3 → AND4…), renumbering pins and preserving wires.",
+                            "• Digital palette: Not, AND, NAND, OR, NOR, XOR, XNOR, ProbeR, ProbeB, Volt — one dynamic element per type. Hover Wire over a gate body to see a new-input ghost; click it, or drop a dragged wire on the body, to add an input (AND → AND3 → AND4…, up to 10 inputs), renumbering pins and preserving wires.",
                             "• Top-right power switch (⏻ ON/OFF): ON activates the schematic and runs the selected simulation mode (purely digital sheets switch to Digital automatically); OFF stops simulation and clears lit probes/Logic Analyzer outputs.",
                             "• Settings: interface language (English / Русский), schematic control mode — Separate (Select moves, Wire connects) or Combined (in Select mode drag bodies and click pin→pin to wire), symbol style EWB / non-GOST or GOST, grid and grid snapping; saved to the settings file.",
                             "• A selected component is highlighted with a red outline, no fill, like EWB; internal NODE markers are hidden. Wires are drawn above bodies and enter instrument terminal circles directly.",
@@ -12453,6 +12517,138 @@ mod tests {
             Some(3)
         );
         frame_plain(&ctx, &mut app);
+    }
+
+    /// Bringing a wire to a gate that can take more inputs (click on the body or
+    /// press-hold-drag onto it) grows the gate by one input and lands the wire
+    /// there; growth stops at `MAX_GATE_INPUTS`.
+    #[test]
+    fn wire_to_gate_body_grows_the_input_count() {
+        let ctx = test_ctx();
+        let mut app = App::fresh(None);
+        app.new_blank();
+        app.tool = Tool::Wire;
+        let (gate, src0, src1, src2) = {
+            let doc = app.doc.as_mut().unwrap();
+            let s0 = doc.schematic.add_builtin(1, Point::new(-260, -80), 0);
+            let s1 = doc.schematic.add_builtin(1, Point::new(-260, 80), 0);
+            let s2 = doc.schematic.add_builtin(1, Point::new(-260, 240), 0);
+            doc.schematic.components[s0].ref_id = "R1".into();
+            doc.schematic.components[s1].ref_id = "R2".into();
+            doc.schematic.components[s2].ref_id = "R3".into();
+            let g = doc.schematic.add_external("DIGITAL", "AND", Point::new(100, 100));
+            doc.nets = doc.schematic.nets();
+            (g, s0, s1, s2)
+        };
+        for _ in 0..4 {
+            frame_plain(&ctx, &mut app);
+        }
+        let gate_name = |app: &App| -> String {
+            match &app.doc.as_ref().unwrap().schematic.components[gate].kind {
+                ElementKind::External { name, .. } => name.clone(),
+                other => panic!("gate became {other:?}"),
+            }
+        };
+        let click_at = |app: &mut App, p: Point| {
+            let xf = xf_of(app);
+            click(&ctx, app, xf.p(p));
+        };
+        let body = Point::new(100, 100);
+        let (p0, p1, p2, p2_other) = {
+            let sch = &app.doc.as_ref().unwrap().schematic;
+            (
+                sch.pin_position(src0, 1).unwrap(),
+                sch.pin_position(src1, 1).unwrap(),
+                sch.pin_position(src2, 1).unwrap(),
+                sch.pin_position(src2, 0).unwrap(),
+            )
+        };
+        let in0 = app.doc.as_ref().unwrap().schematic.pin_position(gate, 0).unwrap();
+        let in1 = app.doc.as_ref().unwrap().schematic.pin_position(gate, 1).unwrap();
+        // Two inputs wired — the reported situation.
+        click_at(&mut app, p0);
+        click_at(&mut app, in0);
+        click_at(&mut app, p1);
+        click_at(&mut app, in1);
+        {
+            let sch = &app.doc.as_ref().unwrap().schematic;
+            assert_eq!(sch.wires.len(), 2, "both gate inputs are wired");
+            assert_eq!(Schematic::gate_input_count(&sch.components[gate]), Some(2));
+            let (gid, new_pin, _) = gate_expand_target(sch, Vec2::new(100.0, 100.0))
+                .expect("hovering the body offers one more input");
+            assert_eq!(gid, gate);
+            assert_eq!(new_pin, 2);
+        }
+        // Press-hold-drag the third wire onto the body: the gate grows and the
+        // wire lands on the input that appeared.
+        let xf = xf_of(&app);
+        let (sp, gp) = (xf.p(p2), xf.p(body));
+        frame(&ctx, &mut app, vec![Event::PointerMoved(sp)], egui::Modifiers::NONE);
+        frame(&ctx, &mut app, vec![pointer_btn(sp, true)], egui::Modifiers::NONE);
+        frame(
+            &ctx,
+            &mut app,
+            vec![Event::PointerMoved(sp + (gp - sp) * 0.5)],
+            egui::Modifiers::NONE,
+        );
+        frame(&ctx, &mut app, vec![Event::PointerMoved(gp)], egui::Modifiers::NONE);
+        frame(&ctx, &mut app, vec![pointer_btn(gp, false)], egui::Modifiers::NONE);
+        for _ in 0..3 {
+            frame_plain(&ctx, &mut app);
+        }
+        {
+            let sch = &app.doc.as_ref().unwrap().schematic;
+            assert_eq!(gate_name(&app), "AND3", "dropping a wire grows the gate");
+            assert_eq!(sch.wires.len(), 3);
+            let w = sch.wires.last().unwrap();
+            assert_eq!(w.from, Endpoint { element: src2, pin: 1 });
+            assert_eq!(
+                w.to,
+                Endpoint { element: gate, pin: 2 },
+                "the dragged wire became the third input"
+            );
+        }
+        // Click flow: grow first, then finish the wire on a free pin.
+        click_at(&mut app, body);
+        assert_eq!(gate_name(&app), "AND4");
+        assert!(
+            app.wire_start.is_some(),
+            "growing by click arms the new input"
+        );
+        click_at(&mut app, p2_other);
+        {
+            let sch = &app.doc.as_ref().unwrap().schematic;
+            assert_eq!(sch.wires.len(), 4);
+            let w = sch.wires.last().unwrap();
+            assert_eq!(w.from, Endpoint { element: gate, pin: 3 });
+            assert_eq!(w.to, Endpoint { element: src2, pin: 0 });
+        }
+        // Growth stops at MAX_GATE_INPUTS and the hover ghost disappears with it.
+        {
+            let doc = app.doc.as_mut().unwrap();
+            let sch = &mut doc.schematic;
+            while Schematic::gate_input_count(&sch.components[gate])
+                .map_or(false, |n| n < ec_core::edit::MAX_GATE_INPUTS)
+            {
+                assert!(sch.expand_gate_inputs(gate).is_some());
+            }
+            assert_eq!(
+                Schematic::gate_input_count(&sch.components[gate]),
+                Some(ec_core::edit::MAX_GATE_INPUTS)
+            );
+            assert!(sch.expand_gate_inputs(gate).is_none(), "the cap holds");
+            assert!(
+                gate_expand_target(sch, Vec2::new(100.0, 100.0)).is_none(),
+                "no ghost once the gate is full"
+            );
+        }
+        // One undo reverts the last growth (the programmatic ones push nothing).
+        let mut ctrl = egui::Modifiers::NONE;
+        ctrl.ctrl = true;
+        frame(&ctx, &mut app, vec![key_ev(egui::Key::Z, ctrl)], ctrl);
+        frame_plain(&ctx, &mut app);
+        assert_eq!(gate_name(&app), "AND3", "undo reverts the growth");
+        assert_eq!(app.doc.as_ref().unwrap().schematic.wires.len(), 3);
     }
 
     #[test]

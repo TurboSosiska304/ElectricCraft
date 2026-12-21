@@ -125,6 +125,10 @@ pub fn make_component(partnum: u32, id: usize, position: Point, quarter_turns: u
 }
 
 
+/// Upper bound of inputs a dynamic gate may grow to in the editor.
+/// (`digital_gate_inputs` still parses larger suffixed names from EWB files.)
+pub const MAX_GATE_INPUTS: u32 = 10;
+
 /// Input count for combinational DIGITAL library cells (NOT, AND4, NAND3, ...).
 pub fn digital_gate_inputs(name: &str) -> Option<(bool, usize)> {
     // returns (is_single_signal_gate, input_count); single-signal gates are NOT/BUF.
@@ -850,7 +854,7 @@ impl Schematic {
     pub fn expand_gate_inputs(&mut self, id: usize) -> Option<u32> {
         let comp = self.components.get(id)?.clone();
         let old_n = Self::gate_input_count(&comp)?;
-        if old_n >= 16 {
+        if old_n >= MAX_GATE_INPUTS {
             return None;
         }
         let ElementKind::External { name, .. } = &comp.kind else {

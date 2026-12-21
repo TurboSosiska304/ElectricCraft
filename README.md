@@ -114,6 +114,11 @@ See [`TESTING.md`](TESTING.md) for the manual testing checklist.
 - **Press-and-hold wiring**: in the `Wire` tool or combined `Select` mode, press
   and hold on a pin, drag to the second pin and release to create a wire; the
   classic click pin → click pin flow also works.
+- **Dynamic logic gates**: the Digital palette carries one element per type
+  (`Not`, `AND`, `NAND`, `OR`, `NOR`, `XOR`, `XNOR`, …). Hovering `Wire` over a
+  gate body shows the ghost of the next input; click it, or drag a wire and drop
+  it on the body, to grow the gate (`AND → AND3 → AND4…`, at most 10 inputs)
+  while pin numbers are renumbered and the attached wires are kept.
 - **Non-destructive wire detaching**: selected wires show endpoint handles.
   Drag a handle off its pin to detach an end while keeping the wire; drag a free
   end onto another pin to reattach it. `Alt`+drag works on any wire endpoint
