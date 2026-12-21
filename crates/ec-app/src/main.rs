@@ -1579,6 +1579,9 @@ struct App {
     tool: Tool,
     place_rotation: u32,
     wire_start: Option<Endpoint>,
+    /// True when the armed `wire_start` came from growing a gate, which already
+    /// pushed the pre-growth snapshot; completing the wire must not push again.
+    wire_start_from_growth: bool,
     undo_stack: Vec<Schematic>,
     redo_stack: Vec<Schematic>,
     drag: Option<DragState>,
@@ -1803,6 +1806,7 @@ impl App {
             tool: Tool::Select,
             place_rotation: 0,
             wire_start: None,
+            wire_start_from_growth: false,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
             drag: None,
@@ -4520,6 +4524,7 @@ impl App {
                 tool,
                 place_rotation,
                 wire_start,
+                wire_start_from_growth,
                 undo_stack,
                 redo_stack,
                 drag,
@@ -4752,6 +4757,7 @@ impl App {
                                 // to complete the wire (click-click still works too).
                                 if let Some((ep, _)) = hit_pin_at(sch, w, 10.0 / xf.zoom) {
                                     *wire_start = Some(ep);
+                                    *wire_start_from_growth = false;
                                     *wire_drag_pin = true;
                                     *drag = None;
                                     *wire_drag = None;
@@ -5054,6 +5060,7 @@ impl App {
                             }
                         }
                         *wire_start = None;
+                        *wire_start_from_growth = false;
                         *wire_drag_pin = false;
                     }
 
@@ -5091,20 +5098,25 @@ impl App {
                                 match *wire_start {
                                     None => {
                                         *wire_start = Some(ep);
+                                        *wire_start_from_growth = false;
                                         *wire_drag_pin = false;
                                     }
                                     Some(start) if start == ep => {
                                         *wire_start = None;
+                                        *wire_start_from_growth = false;
                                         *wire_drag_pin = false;
                                     }
                                     Some(start) => {
-                                        undo_stack.push(sch.clone());
-                                        redo_stack.clear();
-                                        doc.modified = true;
+                                        if !*wire_start_from_growth {
+                                            undo_stack.push(sch.clone());
+                                            redo_stack.clear();
+                                            doc.modified = true;
+                                        }
                                         let wi = sch.add_wire(start, ep);
                                         doc.nets = sch.nets();
                                         selection_set(selection, additional_selection, vec![Selection::Wire(wi)]);
                                         *wire_start = None;
+                                        *wire_start_from_growth = false;
                                         *wire_drag_pin = false;
                                         status_override = Some("Wire added".to_string());
                                     }
@@ -5119,6 +5131,7 @@ impl App {
                                     match *wire_start {
                                         None => {
                                             *wire_start = Some(ep);
+                                            *wire_start_from_growth = true;
                                             *wire_drag_pin = false;
                                             status_override = Some(format!(
                                                 "Added input pin {} to dynamic gate — click the other pin",
@@ -5127,6 +5140,7 @@ impl App {
                                         }
                                         Some(start) if start == ep => {
                                             *wire_start = None;
+                                            *wire_start_from_growth = false;
                                             *wire_drag_pin = false;
                                         }
                                         Some(start) => {
@@ -5134,6 +5148,7 @@ impl App {
                                             doc.nets = sch.nets();
                                             selection_set(selection, additional_selection, vec![Selection::Wire(wi)]);
                                             *wire_start = None;
+                                            *wire_start_from_growth = false;
                                             *wire_drag_pin = false;
                                             status_override = Some(
                                                 "Wired to new gate input".to_string(),
@@ -5143,6 +5158,7 @@ impl App {
                                 }
                             } else if wire_start.is_some() {
                                 *wire_start = None;
+                                *wire_start_from_growth = false;
                                 *wire_drag_pin = false;
                             }
                         } else {
