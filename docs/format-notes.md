@@ -122,6 +122,11 @@ JSON document:
 - `custom_color` — optional RGB (`0xRRGGBB`) custom wire color; overrides
   `color` index (0..9 basic colors, 10 custom slot). `.ewb` cannot represent
   arbitrary color, so export writes only `colour`.
+- Virtual instrument components store editable settings in `values` (no format
+  version bump): Function Generator `[waveform (0 sine, 1 square, 2 triangle),
+  amplitude V, frequency Hz, DC offset V]`; MultiMeter `[mode (0 voltage,
+  1 current, 2 resistance)]`. Empty `values` means the defaults (sine, 1 V,
+  1 kHz, 0 V offset; voltage mode).
 - `derived_pins` is not serialized and is recomputed on load.
 - `.ewb` export builds a minimal `Project_5_1` (`CircuitHeader`,
   `Circuit/Preferences`, `Elements`, `Wires`) and encodes it as EncryptionType 2.

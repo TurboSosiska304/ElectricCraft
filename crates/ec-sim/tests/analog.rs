@@ -266,3 +266,70 @@ fn dc_voltmeter_and_ammeter() {
     assert!((aread - 0.005).abs() < 1e-7, "I = {aread}");
     let _ = (vm, am, sch);
 }
+
+#[test]
+fn function_generator_waveforms_and_multimeter_current_mode() {
+    let mut sch = Schematic::default();
+    let fg = sch.add_instrument(2, Point::new(100, 100));
+    // Default values: sine 1 V, 1 kHz, 0 V offset. Connect + (pin 2) to COM (pin 1) via 1 kΩ.
+    sch.components[fg].values = vec![0.0, 2.0, 1000.0, 0.5];
+    let r = sch.add_builtin(1, Point::new(250, 100), 0);
+    let gnd = sch.add_builtin(8, Point::new(100, 300), 0);
+    wire(&mut sch, (fg, 2), (r, 0));
+    wire(&mut sch, (r, 1), (fg, 1));
+    wire(&mut sch, (fg, 1), (gnd, 0));
+    let opts = SimOptions {
+        dt: 1e-5,
+        tstop: 1e-3,
+        ..SimOptions::default()
+    };
+    let circuit = build_circuit(&sch, &opts);
+    assert!(circuit.warnings.is_empty(), "FG netlist warnings: {:?}", circuit.warnings);
+    // DC operating point uses the configured offset.
+    let dc = solve_dc(&circuit, &opts).unwrap();
+    let n_r = *circuit.pin_node.get(&(r, 0)).unwrap();
+    assert!((dc.node_voltages[n_r] - 0.5).abs() < 1e-5);
+    // Transient sine has peaks around 0.5 +/- 2 V.
+    let tr = solve_transient(&circuit, &opts).unwrap();
+    let trace = &tr.node_voltages[n_r];
+    let min = trace.iter().cloned().fold(f64::INFINITY, f64::min);
+    let max = trace.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+    assert!(min < -1.4 && max > 2.4, "sine range {min}..{max}");
+    // Square wave at 1 kHz.
+    sch.components[fg].values[0] = 1.0;
+    let circuit = build_circuit(&sch, &opts);
+    let tr = solve_transient(&circuit, &opts).unwrap();
+    let n_r = *circuit.pin_node.get(&(r, 0)).unwrap();
+    let trace = &tr.node_voltages[n_r];
+    assert!(
+        trace.iter().any(|&v| (v - 2.5).abs() < 1e-4)
+            && trace.iter().any(|&v| (v + 1.5).abs() < 1e-4),
+        "square wave reaches both levels"
+    );
+    // Triangle wave.
+    sch.components[fg].values[0] = 2.0;
+    let circuit = build_circuit(&sch, &opts);
+    let tr = solve_transient(&circuit, &opts).unwrap();
+    let n_r = *circuit.pin_node.get(&(r, 0)).unwrap();
+    let trace = &tr.node_voltages[n_r];
+    assert!(trace.iter().any(|&v| v > 1.5) && trace.iter().any(|&v| v < -0.5));
+
+    // MultiMeter in current mode inserts an ammeter branch and reports current.
+    let mut sch2 = Schematic::default();
+    let bat = sch2.add_builtin(2, Point::new(100, 100), 0);
+    sch2.components[bat].values[0] = 10.0;
+    let mm = sch2.add_instrument(3, Point::new(200, 100));
+    sch2.components[mm].values = vec![1.0]; // current mode
+    let rr = sch2.add_builtin(1, Point::new(300, 100), 0);
+    sch2.components[rr].values[0] = 2.0; // 2 kOhm -> 5 mA
+    let gnd = sch2.add_builtin(8, Point::new(100, 300), 0);
+    wire(&mut sch2, (bat, 0), (mm, 0));
+    wire(&mut sch2, (mm, 1), (rr, 0));
+    wire(&mut sch2, (rr, 1), (bat, 1));
+    wire(&mut sch2, (bat, 1), (gnd, 0));
+    let opts = SimOptions::default();
+    let c2 = build_circuit(&sch2, &opts);
+    let dc = solve_dc(&c2, &opts).unwrap();
+    let reading = dc.meters.iter().find(|m| m.element == mm).expect("ammeter reading");
+    assert!((reading.value - 0.005).abs() < 1e-7, "I = {}", reading.value);
+}

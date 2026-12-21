@@ -34,6 +34,12 @@ cargo build --release --locked
   `Delete` removes; `Ctrl+Z`/`Ctrl+Y` undo/redo; Browser panel rows select and
   center components; collapse/reopen Browser with `◀`/`▶`/`B`; drag its edge to
   resize.
+- Copy/paste/duplicate: select a component and press `Ctrl+C`, `Ctrl+V` (R1 →
+  R2/R3, pasted at +40/+40 each time), `Ctrl+D`; select a wire and copy/paste
+  to duplicate both endpoint components and the wire. Undo reverts each paste.
+- Unsaved guard and recent files: modify a schematic → New/Open or close the
+  window asks Save / Discard / Cancel (Esc cancels); after saving or opening a
+  file it appears on the start screen under recent files.
 - Wire hover on a gate body shows a ghost input; click adds an input
   (`AND → AND3 → AND4…`) and renumbers pins while keeping wires.
 - Double-click a wire → color palette: 10 basic colors + Custom color picker
@@ -68,6 +74,20 @@ cargo build --release --locked
   painted bottom-right grip; contents reflow.
 - Close with `X`/`Esc`; double-click the Word Generator or Logic Analyzer symbol
   on the sheet to reopen.
+- **Function Generator / MultiMeter / Oscilloscope**: build a loop with
+  Function Generator (`+` pin2 → 1 kΩ resistor → `COM` pin1 → ground), attach
+  Oscilloscope CH1 (pin0) to the resistor output and CH2 (pin1) to ground, and
+  MultiMeter `+` (pin1) / `−` (pin0) across the resistor. Double-click each
+  symbol:
+  - Function Generator: switch Sine/Square/Triangle, amplitude 2 V, frequency
+    1 kHz, DC offset 0.5 V; values persist in the component when saved to
+    `.ecsch`.
+  - Oscilloscope: Run captures CH1/CH2; set Trigger to CH1, level 0.5 V, rising;
+    hover the plot for time/voltage readout; unconnected channels are disabled.
+  - MultiMeter: Voltage DC shows the offset (0.5 V), AC RMS shows ~1.41 V for a
+    2 V sine; Current mode inserts an ammeter and reports DC current; Resistance
+    zeroes independent sources and reports e.g. 500 Ω for two 1 kΩ resistors in
+    parallel (2 kΩ divider).
 
 ### 4a. Lab 1 checks (variants 7 and 8)
 
@@ -239,9 +259,11 @@ cargo build --release --locked
   uses `status` 1/2 (pin 1/pin 2).
 - **Digital inputs/Word Generator**: only wired Word Generator pins are used;
   values come from its pattern/window or Simulate checkboxes when closed.
-- **Instruments**: only Word Generator and Logic Analyzer are interactive;
-  oscilloscope/function generator/multimeter/Bode plotter are schematic symbols
-  only.
+- **Instruments**: Word Generator, Logic Analyzer, Function Generator,
+  MultiMeter and Oscilloscope are interactive; Bode Plotter is still a schematic
+  symbol only. Oscilloscope captures transient node voltages (no automatic
+  measurements/FFT); MultiMeter supports DC/AC RMS V, DC current and DC
+  resistance (no AC sweeps).
 - **`.ewb` export**: container/CRC is valid and reopens in ElectricCraft;
   automated verification in original EWB 5.12 is not in CI. Custom wire colors
   (11th) do not transfer arbitrary RGB to `.ewb`. Detached wire ends

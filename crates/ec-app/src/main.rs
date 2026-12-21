@@ -612,6 +612,103 @@ impl LogicAnalyzerUi {
 }
 
 #[derive(Clone)]
+struct ScopeCapture {
+    time: Vec<f64>,
+    channels: [Option<Vec<f64>>; 4],
+    warnings: Vec<String>,
+}
+
+#[derive(Clone)]
+struct OscilloscopeUi {
+    open: bool,
+    element: Option<usize>,
+    dt: f64,
+    tstop: f64,
+    show: [bool; 4],
+    trigger_channel: i64,
+    trigger_level: f64,
+    trigger_rising: bool,
+    capture: Option<ScopeCapture>,
+    error: Option<String>,
+}
+
+impl Default for OscilloscopeUi {
+    fn default() -> Self {
+        Self {
+            open: false,
+            element: None,
+            dt: 1e-5,
+            tstop: 2e-3,
+            show: [true, true, false, false],
+            trigger_channel: 0,
+            trigger_level: 0.0,
+            trigger_rising: true,
+            capture: None,
+            error: None,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct FunctionGenUi {
+    open: bool,
+    element: Option<usize>,
+    wave: i64,
+    amp: f64,
+    freq: f64,
+    offset: f64,
+}
+
+impl Default for FunctionGenUi {
+    fn default() -> Self {
+        Self {
+            open: false,
+            element: None,
+            wave: 0,
+            amp: 1.0,
+            freq: 1000.0,
+            offset: 0.0,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct MeterDisplay {
+    value: f64,
+    unit: &'static str,
+    detail: String,
+}
+
+#[derive(Clone)]
+struct MultimeterUi {
+    open: bool,
+    element: Option<usize>,
+    mode: i64,
+    ac: bool,
+    dt: f64,
+    tstop: f64,
+    reading: Option<MeterDisplay>,
+    error: Option<String>,
+    warnings: Vec<String>,
+}
+
+impl Default for MultimeterUi {
+    fn default() -> Self {
+        Self {
+            open: false,
+            element: None,
+            mode: 0,
+            ac: false,
+            dt: 1e-5,
+            tstop: 2e-2,
+            reading: None,
+            error: None,
+            warnings: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone)]
 struct WireDrag {
     wire: usize,
     seg: usize,
@@ -692,6 +789,9 @@ struct App {
     sim: SimPanel,
     wordgen: WordGenUi,
     logic_analyzer: LogicAnalyzerUi,
+    oscilloscope: OscilloscopeUi,
+    function_gen: FunctionGenUi,
+    multimeter: MultimeterUi,
     clipboard: Option<ClipboardState>,
     recent_files: Vec<PathBuf>,
     pending_action: Option<PendingAction>,
@@ -911,6 +1011,9 @@ impl App {
             sim: SimPanel::default(),
             wordgen: WordGenUi::default(),
             logic_analyzer: LogicAnalyzerUi::default(),
+            oscilloscope: OscilloscopeUi::default(),
+            function_gen: FunctionGenUi::default(),
+            multimeter: MultimeterUi::default(),
             clipboard: None,
             recent_files: Vec::new(),
             pending_action: None,
@@ -1001,6 +1104,9 @@ impl App {
                 self.refresh_sim_targets();
                 self.wordgen = WordGenUi::default();
                 self.logic_analyzer = LogicAnalyzerUi::default();
+                self.oscilloscope = OscilloscopeUi::default();
+                self.function_gen = FunctionGenUi::default();
+                self.multimeter = MultimeterUi::default();
                 if let Some(settings) = self
                     .doc
                     .as_ref()
@@ -1043,6 +1149,151 @@ impl App {
                 let msg = format!("Failed to open {}: {e}", path.display());
                 self.error = Some(msg.clone());
                 self.status = msg;
+            }
+        }
+    }
+
+    fn open_oscilloscope(&mut self, id: usize) {
+        if self.oscilloscope.element != Some(id) {
+            let mut osc = OscilloscopeUi::default();
+            osc.element = Some(id);
+            osc.open = true;
+            self.oscilloscope = osc;
+        } else {
+            self.oscilloscope.open = true;
+        }
+        self.capture_scope();
+    }
+
+    fn capture_scope(&mut self) {
+        let Some(id) = self.oscilloscope.element else {
+            return;
+        };
+        let Some(doc) = self.doc.as_ref() else {
+            return;
+        };
+        let dt = self.oscilloscope.dt;
+        let tstop = self.oscilloscope.tstop;
+        match scope_capture(&doc.schematic, id, dt, tstop) {
+            Ok(cap) => {
+                self.oscilloscope.error = None;
+                self.oscilloscope.capture = Some(cap);
+                self.status = tr(self.lang, "Oscilloscope captured", "Осциллограф снял осциллограмму").to_string();
+            }
+            Err(e) => {
+                self.oscilloscope.error = Some(e.clone());
+                self.oscilloscope.capture = None;
+                self.status = format!("{}: {e}", tr(self.lang, "Oscilloscope", "Осциллограф"));
+            }
+        }
+    }
+
+    fn open_function_gen(&mut self, id: usize) {
+        let vals = self.doc.as_ref().and_then(|d| {
+            d.schematic
+                .components
+                .iter()
+                .find(|c| c.id == id)
+                .map(function_gen_values)
+        });
+        let (wave, amp, freq, offset) = vals.unwrap_or((0, 1.0, 1000.0, 0.0));
+        if self.function_gen.element != Some(id) {
+            self.function_gen = FunctionGenUi {
+                open: true,
+                element: Some(id),
+                wave,
+                amp,
+                freq,
+                offset,
+            };
+        } else {
+            self.function_gen.open = true;
+        }
+    }
+
+    fn apply_function_gen(&mut self, id: usize, wave: i64, amp: f64, freq: f64, offset: f64) {
+        if let Some(doc) = &mut self.doc {
+            if let Some(c) = doc.schematic.components.iter_mut().find(|c| c.id == id) {
+                c.values = vec![wave as f64, amp, freq, offset];
+                doc.modified = true;
+            }
+        }
+        self.mark_changed();
+        self.refresh_sim_targets();
+        if self.circuit_power_on {
+            let sch = self.doc.as_ref().map(|d| d.schematic.clone());
+            run_simulation(&mut self.sim, sch.as_ref());
+        }
+        self.status = format!(
+            "{}: {} · {:.3} V · {:.3} Hz · {:.3} V DC",
+            tr(self.lang, "Function Generator updated", "Генератор сигналов обновлён"),
+            match wave {
+                1 => tr(self.lang, "square", "прямоугольный"),
+                2 => tr(self.lang, "triangle", "треугольный"),
+                _ => tr(self.lang, "sine", "синус"),
+            },
+            amp,
+            freq,
+            offset
+        );
+    }
+
+    fn open_multimeter(&mut self, id: usize) {
+        let mode = self
+            .doc
+            .as_ref()
+            .and_then(|d| d.schematic.components.iter().find(|c| c.id == id))
+            .map(|c| c.values.first().copied().unwrap_or(0.0).round() as i64)
+            .unwrap_or(0);
+        if self.multimeter.element != Some(id) {
+            let mut mm = MultimeterUi::default();
+            mm.element = Some(id);
+            mm.mode = mode.clamp(0, 2);
+            mm.open = true;
+            self.multimeter = mm;
+        } else {
+            self.multimeter.open = true;
+            self.multimeter.mode = mode.clamp(0, 2);
+        }
+        self.measure_multimeter();
+    }
+
+    fn set_multimeter_mode(&mut self, id: usize, mode: i64) {
+        if let Some(doc) = &mut self.doc {
+            if let Some(c) = doc.schematic.components.iter_mut().find(|c| c.id == id) {
+                c.values = vec![mode as f64];
+                doc.modified = true;
+            }
+        }
+        self.mark_changed();
+        self.refresh_sim_targets();
+        if self.circuit_power_on {
+            let sch = self.doc.as_ref().map(|d| d.schematic.clone());
+            run_simulation(&mut self.sim, sch.as_ref());
+        }
+    }
+
+    fn measure_multimeter(&mut self) {
+        let Some(id) = self.multimeter.element else {
+            return;
+        };
+        let Some(doc) = self.doc.as_ref() else {
+            return;
+        };
+        let mode = self.multimeter.mode;
+        let ac = self.multimeter.ac && mode != 2;
+        let dt = self.multimeter.dt;
+        let tstop = self.multimeter.tstop;
+        match measure_multimeter_inner(&doc.schematic, id, mode, ac, dt, tstop) {
+            Ok((display, warnings)) => {
+                self.multimeter.reading = Some(display);
+                self.multimeter.error = None;
+                self.multimeter.warnings = warnings;
+            }
+            Err(e) => {
+                self.multimeter.reading = None;
+                self.multimeter.error = Some(e);
+                self.multimeter.warnings.clear();
             }
         }
     }
@@ -1344,6 +1595,9 @@ impl App {
         self.sim.input_pins.clear();
         self.wordgen = WordGenUi::default();
         self.logic_analyzer = LogicAnalyzerUi::default();
+        self.oscilloscope = OscilloscopeUi::default();
+        self.function_gen = FunctionGenUi::default();
+        self.multimeter = MultimeterUi::default();
         self.error = None;
         self.pending_action = None;
         self.after_save_action = None;
@@ -2148,6 +2402,12 @@ impl App {
                 self.wordgen.open = false;
             } else if self.logic_analyzer.open {
                 self.logic_analyzer.open = false;
+            } else if self.oscilloscope.open {
+                self.oscilloscope.open = false;
+            } else if self.function_gen.open {
+                self.function_gen.open = false;
+            } else if self.multimeter.open {
+                self.multimeter.open = false;
             } else if self.save_dialog.is_some() {
                 self.save_dialog = None;
                 self.after_save_action = None;
@@ -2531,6 +2791,17 @@ fn palette_item_label(item: PaletteItem) -> String {
 const DIGITAL_LIBRARY_CHIPS: [&str; 10] = [
     "Not", "AND", "NAND", "OR", "NOR", "XOR", "XNOR", "ProbeR", "ProbeB", "Volt",
 ];
+
+fn fmt_ohm(value: f64) -> String {
+    let a = value.abs();
+    if a >= 1e6 {
+        format!("{:.4} MΩ", value / 1e6)
+    } else if a >= 1e3 {
+        format!("{:.4} kΩ", value / 1e3)
+    } else {
+        format!("{:.4} Ω", value)
+    }
+}
 
 fn fmt_bytes(n: usize) -> String {
     if n >= 1024 * 1024 {
@@ -3333,6 +3604,9 @@ impl App {
         let mut open_request = false;
         let mut open_wordgen_req: Option<usize> = None;
         let mut open_la_req: Option<usize> = None;
+        let mut open_scope_req: Option<usize> = None;
+        let mut open_fg_req: Option<usize> = None;
+        let mut open_mm_req: Option<usize> = None;
         let mut open_wire_menu: Option<(usize, Pos2)> = None;
         {
             let App {
@@ -3923,6 +4197,15 @@ impl App {
                             if let Some(c) = sch.element(id) {
                                 *selection = Some(Selection::Component(id));
                                 match c.kind {
+                                    ElementKind::Instrument(2) => {
+                                        open_fg_req = Some(id);
+                                    }
+                                    ElementKind::Instrument(3) => {
+                                        open_mm_req = Some(id);
+                                    }
+                                    ElementKind::Instrument(4) => {
+                                        open_scope_req = Some(id);
+                                    }
                                     ElementKind::Instrument(6) => {
                                         open_wordgen_req = Some(id);
                                     }
@@ -4157,6 +4440,15 @@ impl App {
         if let Some(id) = open_wordgen_req {
             self.open_wordgen(id);
         }
+        if let Some(id) = open_scope_req {
+            self.open_oscilloscope(id);
+        }
+        if let Some(id) = open_fg_req {
+            self.open_function_gen(id);
+        }
+        if let Some(id) = open_mm_req {
+            self.open_multimeter(id);
+        }
         if let Some(id) = open_la_req {
             if self.logic_analyzer.element != Some(id) {
                 let pos = self.logic_analyzer.pos;
@@ -4245,6 +4537,9 @@ impl App {
         // ── EWB-style instrument windows ──
         self.show_wordgen(ctx);
         self.show_logic_analyzer(ctx);
+        self.show_oscilloscope(ctx);
+        self.show_function_gen(ctx);
+        self.show_multimeter(ctx);
 
         // ── unsaved-changes confirmation ──
         self.show_unsaved_dialog(ctx);
@@ -5086,6 +5381,475 @@ impl App {
                     c.status = if closed { 1 } else { 2 };
                     d.modified = true;
                 }
+            }
+        }
+    }
+
+    fn show_oscilloscope(&mut self, ctx: &egui::Context) {
+        if !self.oscilloscope.open {
+            return;
+        }
+        let lang = self.lang;
+        let mut osc = std::mem::take(&mut self.oscilloscope);
+        let mut open = true;
+        let mut run_clicked = false;
+        let elem_name = osc
+            .element
+            .and_then(|id| {
+                self.doc
+                    .as_ref()
+                    .and_then(|d| d.schematic.components.iter().find(|c| c.id == id))
+                    .map(|c| c.ref_id.clone())
+            })
+            .unwrap_or_else(|| "Oscilloscope".to_string());
+        egui::Window::new(format!(
+            "{} · {elem_name}",
+            tr(lang, "Oscilloscope", "Осциллограф")
+        ))
+        .id(egui::Id::new(("oscilloscope", osc.element)))
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(true)
+        .default_size([680.0, 520.0])
+        .default_pos(pos2(260.0, 330.0))
+        .show(ctx, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("dt (s):").size(11.5).color(MUTED));
+                ui.add(
+                    egui::DragValue::new(&mut osc.dt)
+                        .speed(1e-6)
+                        .range(1e-8..=1.0)
+                        .max_decimals(9),
+                );
+                ui.add_space(6.0);
+                ui.label(RichText::new("tstop (s):").size(11.5).color(MUTED));
+                ui.add(
+                    egui::DragValue::new(&mut osc.tstop)
+                        .speed(1e-4)
+                        .range(1e-7..=10.0)
+                        .max_decimals(9),
+                );
+                if ui
+                    .add(
+                        egui::Button::new(
+                            RichText::new(format!("  {}  ", tr(lang, "Run", "Запуск")))
+                                .color(Color32::from_rgb(8, 22, 36)),
+                        )
+                        .fill(ACCENT)
+                        .stroke(Stroke::NONE)
+                        .corner_radius(6),
+                    )
+                    .clicked()
+                {
+                    run_clicked = true;
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(tr(lang, "Trigger:", "Синхр.:")).size(11.5).color(MUTED));
+                egui::ComboBox::from_id_salt(("scope_trig", osc.element))
+                    .selected_text(if osc.trigger_channel <= 0 {
+                        tr(lang, "Off", "Выкл").to_string()
+                    } else {
+                        format!("CH{}", osc.trigger_channel)
+                    })
+                    .width(68.0)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut osc.trigger_channel, 0, tr(lang, "Off", "Выкл"));
+                        for ch in 1..=4i64 {
+                            ui.selectable_value(&mut osc.trigger_channel, ch, format!("CH{ch}"));
+                        }
+                    });
+                ui.add_space(4.0);
+                ui.label(RichText::new(tr(lang, "level (V):", "уровень (В):")).size(11.5).color(MUTED));
+                ui.add(
+                    egui::DragValue::new(&mut osc.trigger_level)
+                        .speed(0.05)
+                        .max_decimals(4),
+                );
+                ui.selectable_value(
+                    &mut osc.trigger_rising,
+                    true,
+                    tr(lang, "rising", "фронт"),
+                );
+                ui.selectable_value(
+                    &mut osc.trigger_rising,
+                    false,
+                    tr(lang, "falling", "спад"),
+                );
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(tr(lang, "Channels:", "Каналы:")).size(11.5).color(MUTED));
+                let connected: [bool; 4] = std::array::from_fn(|ch| {
+                    osc.capture
+                        .as_ref()
+                        .map(|c| c.channels[ch].is_some())
+                        .unwrap_or(false)
+                });
+                for ch in 0..4usize {
+                    let label = format!("CH{}", ch + 1);
+                    let resp = ui.add_enabled(
+                        connected[ch],
+                        egui::Checkbox::new(&mut osc.show[ch], RichText::new(label).size(12.0)),
+                    );
+                    if !connected[ch] {
+                        resp.on_hover_text(tr(
+                            lang,
+                            "Connect this oscilloscope input pin to a circuit node",
+                            "Подключите этот вход осциллографа к узлу схемы",
+                        ));
+                    }
+                }
+                ui.label(
+                    RichText::new(tr(
+                        lang,
+                        "CH1..CH4 are the four oscilloscope terminals; hover the plot for a cursor readout.",
+                        "CH1..CH4 — четыре вывода осциллографа; наведите курсор на график для отсчёта.",
+                    ))
+                    .size(10.5)
+                    .color(MUTED),
+                );
+            });
+            ui.separator();
+            if let Some(err) = &osc.error {
+                ui.label(RichText::new(format!("{}: {err}", tr(lang, "Capture failed", "Ошибка захвата"))).color(ERR_RED));
+            } else if let Some(cap) = &osc.capture {
+                if !cap.warnings.is_empty() {
+                    sim_warnings(ui, &cap.warnings);
+                }
+                draw_scope_plot(
+                    ui,
+                    cap,
+                    &osc.show,
+                    osc.trigger_channel,
+                    osc.trigger_level,
+                    osc.trigger_rising,
+                    lang,
+                );
+            } else {
+                ui.label(
+                    RichText::new(tr(
+                        lang,
+                        "Connect one or more oscilloscope inputs and press Run.",
+                        "Подключите один или несколько входов осциллографа и нажмите «Запуск».",
+                    ))
+                    .color(MUTED),
+                );
+            }
+        });
+        osc.open = open;
+        self.oscilloscope = osc;
+        if run_clicked {
+            self.capture_scope();
+        }
+    }
+
+    fn show_function_gen(&mut self, ctx: &egui::Context) {
+        if !self.function_gen.open {
+            return;
+        }
+        let lang = self.lang;
+        let mut fg = std::mem::take(&mut self.function_gen);
+        let mut open = true;
+        let mut changed = false;
+        let elem_name = fg
+            .element
+            .and_then(|id| {
+                self.doc
+                    .as_ref()
+                    .and_then(|d| d.schematic.components.iter().find(|c| c.id == id))
+                    .map(|c| c.ref_id.clone())
+            })
+            .unwrap_or_else(|| "Function Generator".to_string());
+        egui::Window::new(format!(
+            "{} · {elem_name}",
+            tr(lang, "Function Generator", "Генератор сигналов")
+        ))
+        .id(egui::Id::new(("function_gen", fg.element)))
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(true)
+        .default_size([400.0, 300.0])
+        .default_pos(pos2(560.0, 360.0))
+        .show(ctx, |ui| {
+            ui.label(RichText::new(tr(lang, "Waveform", "Форма сигнала")).size(12.0).color(MUTED));
+            ui.horizontal(|ui| {
+                for (code, en, ru) in [
+                    (0i64, "Sine", "Синус"),
+                    (1, "Square", "Прямоугольник"),
+                    (2, "Triangle", "Треугольник"),
+                ] {
+                    if ui
+                        .selectable_label(fg.wave == code, RichText::new(tr(lang, en, ru)).size(12.5))
+                        .clicked()
+                    {
+                        fg.wave = code;
+                        changed = true;
+                    }
+                }
+            });
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(tr(lang, "Amplitude (V):", "Амплитуда (В):")).size(12.0).color(MUTED));
+                changed |= ui
+                    .add(
+                        egui::DragValue::new(&mut fg.amp)
+                            .speed(0.05)
+                            .range(0.0..=1000.0)
+                            .max_decimals(4),
+                    )
+                    .changed();
+            });
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(tr(lang, "Frequency (Hz):", "Частота (Гц):")).size(12.0).color(MUTED));
+                changed |= ui
+                    .add(
+                        egui::DragValue::new(&mut fg.freq)
+                            .speed(10.0)
+                            .range(0.01..=1e9)
+                            .max_decimals(4),
+                    )
+                    .changed();
+            });
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(tr(lang, "DC offset (V):", "Смещение DC (В):")).size(12.0).color(MUTED));
+                changed |= ui
+                    .add(
+                        egui::DragValue::new(&mut fg.offset)
+                            .speed(0.05)
+                            .range(-1000.0..=1000.0)
+                            .max_decimals(4),
+                    )
+                    .changed();
+            });
+            ui.add_space(6.0);
+            // Small live waveform preview.
+            let width = ui.available_width().max(220.0);
+            let (rect, _) = ui.allocate_exact_size(vec2(width, 110.0), Sense::hover());
+            let painter = ui.painter_at(rect);
+            painter.rect_filled(rect, CornerRadius::same(8), Color32::from_rgb(8, 16, 26));
+            painter.rect_stroke(
+                rect,
+                CornerRadius::same(8),
+                Stroke::new(1.0_f32, BORDER),
+                StrokeKind::Inside,
+            );
+            let plot = rect.shrink2(vec2(14.0, 12.0));
+            let mid_y = plot.center().y;
+            painter.line_segment(
+                [pos2(plot.left(), mid_y), pos2(plot.right(), mid_y)],
+                Stroke::new(1.0_f32, Color32::from_rgb(34, 43, 56)),
+            );
+            let amp_px = plot.height() * 0.42;
+            let mut pts = Vec::new();
+            for k in 0..=160 {
+                let t = k as f32 / 160.0;
+                let ph = (t * 2.0 * std::f32::consts::TAU) + std::f32::consts::FRAC_PI_2;
+                let shape = match fg.wave {
+                    1 => {
+                        if ph.sin() >= 0.0 {
+                            1.0
+                        } else {
+                            -1.0
+                        }
+                    }
+                    2 => (2.0 / std::f32::consts::PI) * ph.sin().asin(),
+                    _ => ph.sin(),
+                };
+                let norm = (fg.offset / fg.amp.max(1e-9)).clamp(-1.5, 1.5) as f32;
+                let y = mid_y - (shape + norm).clamp(-1.9, 1.9) * amp_px / 1.9;
+                pts.push(pos2(plot.left() + t * plot.width(), y));
+            }
+            painter.add(Shape::line(pts, Stroke::new(2.2_f32, ACCENT)));
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new(tr(
+                    lang,
+                    "COM is the centre pin; + and − are the right and left pins. Changes update the schematic immediately and are saved in .ecsch.",
+                    "COM — средний вывод; + и − — правый и левый. Изменения сразу применяются к схеме и сохраняются в .ecsch.",
+                ))
+                .size(11.0)
+                .color(MUTED),
+            );
+        });
+        if !open {
+            fg.open = false;
+        }
+        let id = fg.element;
+        let vals = (fg.wave, fg.amp, fg.freq, fg.offset);
+        self.function_gen = fg;
+        if changed {
+            if let Some(id) = id {
+                self.apply_function_gen(id, vals.0, vals.1, vals.2, vals.3);
+            }
+        }
+    }
+
+    fn show_multimeter(&mut self, ctx: &egui::Context) {
+        if !self.multimeter.open {
+            return;
+        }
+        let lang = self.lang;
+        let mut mm = std::mem::take(&mut self.multimeter);
+        let mut open = true;
+        let mut mode_changed = false;
+        let mut measure_clicked = false;
+        let mut ac_changed = false;
+        let elem_name = mm
+            .element
+            .and_then(|id| {
+                self.doc
+                    .as_ref()
+                    .and_then(|d| d.schematic.components.iter().find(|c| c.id == id))
+                    .map(|c| c.ref_id.clone())
+            })
+            .unwrap_or_else(|| "MultiMeter".to_string());
+        egui::Window::new(format!(
+            "{} · {elem_name}",
+            tr(lang, "MultiMeter", "Мультиметр")
+        ))
+        .id(egui::Id::new(("multimeter", mm.element)))
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(true)
+        .default_size([420.0, 360.0])
+        .default_pos(pos2(600.0, 320.0))
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(tr(lang, "Mode:", "Режим:")).size(12.0).color(MUTED));
+                for (code, en, ru) in [
+                    (0i64, "Voltage", "Напряжение"),
+                    (1, "Current", "Ток"),
+                    (2, "Resistance", "Сопротивление"),
+                ] {
+                    if ui
+                        .selectable_label(mm.mode == code, RichText::new(tr(lang, en, ru)).size(12.5))
+                        .clicked()
+                        && mm.mode != code
+                    {
+                        mm.mode = code;
+                        if mm.mode == 2 {
+                            mm.ac = false;
+                        }
+                        mode_changed = true;
+                    }
+                }
+            });
+            ui.horizontal(|ui| {
+                if mm.mode != 2 {
+                    if ui.checkbox(&mut mm.ac, tr(lang, "AC RMS (transient)", "AC RMS (переходный процесс)")).changed() {
+                        ac_changed = true;
+                    }
+                    if mm.ac {
+                        ui.label(RichText::new("dt:").size(11.0).color(MUTED));
+                        ui.add(
+                            egui::DragValue::new(&mut mm.dt)
+                                .speed(1e-6)
+                                .range(1e-8..=1.0)
+                                .max_decimals(9),
+                        );
+                        ui.label(RichText::new("tstop:").size(11.0).color(MUTED));
+                        ui.add(
+                            egui::DragValue::new(&mut mm.tstop)
+                                .speed(1e-4)
+                                .range(1e-7..=10.0)
+                                .max_decimals(9),
+                        );
+                    }
+                } else {
+                    mm.ac = false;
+                }
+                if ui
+                    .add(
+                        egui::Button::new(
+                            RichText::new(format!("  {}  ", tr(lang, "Measure", "Измерить")))
+                                .color(Color32::from_rgb(8, 22, 36)),
+                        )
+                        .fill(ACCENT)
+                        .stroke(Stroke::NONE)
+                        .corner_radius(6),
+                    )
+                    .clicked()
+                {
+                    measure_clicked = true;
+                }
+            });
+            ui.add_space(6.0);
+            Frame::default()
+                .fill(Color32::from_rgb(5, 15, 24))
+                .stroke(Stroke::new(1.2_f32, BORDER))
+                .corner_radius(10)
+                .inner_margin(Margin::symmetric(18, 16))
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.set_min_height(82.0);
+                    if let Some(err) = &mm.error {
+                        ui.label(
+                            RichText::new(format!("{}: {err}", tr(lang, "Measure failed", "Ошибка измерения")))
+                                .color(ERR_RED),
+                        );
+                    } else if let Some(rd) = &mm.reading {
+                        let text = if rd.unit == "V" || rd.unit == "A" {
+                            catalog::format_si(rd.value, rd.unit)
+                        } else {
+                            crate::fmt_ohm(rd.value)
+                        };
+                        ui.centered_and_justified(|ui| {
+                            ui.label(
+                                RichText::new(text)
+                                    .monospace()
+                                    .size(34.0)
+                                    .strong()
+                                    .color(Color32::from_rgb(103, 232, 249)),
+                            );
+                        });
+                        ui.label(
+                            RichText::new(&rd.detail)
+                                .size(11.5)
+                                .color(MUTED),
+                        );
+                    } else {
+                        ui.label(
+                            RichText::new(tr(
+                                lang,
+                                "Connect the − and + terminals, then press Measure.",
+                                "Подключите выводы − и +, затем нажмите «Измерить».",
+                            ))
+                            .color(MUTED),
+                        );
+                    }
+                });
+            if !mm.warnings.is_empty() {
+                ui.add_space(4.0);
+                sim_warnings(ui, &mm.warnings);
+            }
+            ui.label(
+                RichText::new(tr(
+                    lang,
+                    "Voltage mode does not load the circuit. Current mode inserts an ideal ammeter in series; Resistance zeroes independent sources and applies a 1 A test current.",
+                    "Режим напряжения не нагружает схему. Режим тока включает идеальный амперметр последовательно; сопротивление обнуляет независимые источники и подаёт ток 1 А.",
+                ))
+                .size(10.5)
+                .color(MUTED),
+            );
+        });
+        if !open {
+            mm.open = false;
+        }
+        let id = mm.element;
+        let mode = mm.mode;
+        let ac = mm.ac;
+        let dt = mm.dt;
+        let tstop = mm.tstop;
+        self.multimeter = mm;
+        if let Some(id) = id {
+            if mode_changed {
+                self.set_multimeter_mode(id, mode);
+            }
+            if mode_changed || ac_changed || measure_clicked {
+                self.multimeter.ac = ac;
+                self.multimeter.dt = dt;
+                self.multimeter.tstop = tstop;
+                self.measure_multimeter();
             }
         }
     }
@@ -7467,6 +8231,7 @@ impl App {
                             "• Двойной клик по компоненту в Select — свойства (Reference, номинал, единицы, Model).",
                             "• Компактная верхняя панель: файл/вид/приборы в первой строке, инструменты и палитра во второй; группа палитры выбирается выпадающим списком. Наведи на элемент палитры — всплывает подсказка с его изображением; элемент можно перетащить мышью прямо на лист или кликнуть и поставить кликом. Левая панель Browser сворачивается кнопкой ◀ и разворачивается узкой полосой ▶ (или клавишей B).",
                             "• Двойной клик по Word Generator или Logic Analyzer открывает современные тёмные приборные окна (перетаскиваются за заголовок, изменяются по размеру за правый нижний угол, любой край или угол). Word Generator: паттерн из .ewb загружается в список слов, двойной клик по строке открывает встроенное редактирование слова (ввод 10 → 0010, ABC → 0ABC); поля Edit/Initial/Final/Frequency редактируются, LED-биты и биты в Binary/ASCII меняют слово по адресу Edit, Pattern... показывает буфер слов и пресеты (Clear/Up/Down/Shift); Step/Burst/Cycle/Breakpoint реально прогоняют последовательность.",
+                            "• Двойной клик по Function Generator, MultiMeter или Oscilloscope открывает их рабочие окна: генератор (синус/прямоугольник/треугольник, амплитуда, частота, DC-смещение; COM — средний вывод, + правый, − левый), мультиметр (напряжение/ток/сопротивление, DC или AC RMS) и осциллограф (4 канала, dt/tstop, синхронизация по фронту/спаду, курсор по наведению).",
                             "• Logic Analyzer: масштаб Clocks per division редактируется и сжимает/растягивает диаграммы; показываются только подключённые каналы, при переполнении — вертикальная прокрутка; курсоры T1/T2 перетаскиваются и показывают время и слово канала; Clock Set задаёт период/канал, External/Qualifier управляют захватом; Trigger Set задаёт шаблон и фронт, Run/Reset/Stop работают; переключатель Scrollbar скрывает/показывает синюю горизонтальную полосу прокрутки.",
                             "• Палитра Digital: Not, AND, NAND, OR, NOR, XOR, XNOR, ProbeR, ProbeB, Volt — по одному динамическому элементу на тип. Наведи Wire на корпус вентиля — появится призрак нового входа; клик добавляет вход (AND → AND3 → AND4…), перенумеровывает выводы и переносит провода.",
                             "• Верхний правый угол — переключатель питания схемы (⏻ ON/OFF): ON активирует схему и запускает моделирование по выбранному режиму (чисто цифровая схема автоматически получает Digital), OFF останавливает расчёт и гасит индикаторы/Logic Analyzer.",
@@ -7486,6 +8251,7 @@ impl App {
                             "• Double-click a component in Select mode for properties (Reference, value, units, Model).",
                             "• Compact two-row toolbar: file/view/instruments in the first row, tools and palette in the second; choose the palette group from the dropdown. Hover a palette item for a rendered symbol preview; drag it onto the sheet or click to place. The left Browser panel collapses with ◀ and reopens with the narrow ▶ strip (or B).",
                             "• Double-click Word Generator or Logic Analyzer to open modern dark instrument windows (drag by the title bar, resize from any edge/corner or the painted bottom-right grip). Word Generator: the .ewb pattern loads into the word buffer, double-click a row to edit inline (10 → 0010, ABC → 0ABC); Edit/Initial/Final/Frequency fields are editable, LED and Binary/ASCII bits change the word at Edit, Pattern... shows the 16-bit buffer and presets (Clear/Up/Down/Shift); Step/Burst/Cycle/Breakpoint actually run the sequence.",
+                            "• Double-click Function Generator, MultiMeter or Oscilloscope to open their working windows: generator (sine/square/triangle, amplitude, frequency, DC offset; COM is the centre pin, + right, − left), multimeter (voltage/current/resistance, DC or AC RMS) and oscilloscope (4 channels, dt/tstop, rising/falling trigger, hover cursor readout).",
                             "• Logic Analyzer: Clocks per division is editable and rescales the traces; only wired channels are shown, with vertical scrolling on overflow; T1/T2 cursors are draggable and show time/channel word; Clock Set configures period/channel, External/Qualifier control capture; Trigger Set configures pattern/edge, Run/Reset/Stop work; the Scrollbar toggle shows/hides the blue horizontal scroll strip.",
                             "• Digital palette: Not, AND, NAND, OR, NOR, XOR, XNOR, ProbeR, ProbeB, Volt — one dynamic element per type. Hover Wire over a gate body to see a new-input ghost; click to add an input (AND → AND3 → AND4…), renumbering pins and preserving wires.",
                             "• Top-right power switch (⏻ ON/OFF): ON activates the schematic and runs the selected simulation mode (purely digital sheets switch to Digital automatically); OFF stops simulation and clears lit probes/Logic Analyzer outputs.",
@@ -7506,7 +8272,7 @@ impl App {
                             "• Transient: задай dt и tstop, при необходимости UIC (нулевые начальные условия); трассы включаются галочками над графиком.",
                             "• Переключатели Switches замыкаются галочками; входы Word Generator в цифровом режиме задаются паттерном Word Generator (или галочками в панели Simulate, если прибор не открыт).",
                             "• Поддерживаются: R, L, C, батареи/DC и синусоидальные источники, диоды/LED/стабилитроны, NPN/PNP, идеальные ОУ, лампы, предохранители, вольтметр/амперметр; цифровые NOT/NAND/AND/OR/NOR/XOR/XNOR, ProbeR/ProbeB/Volt, Logic Analyzer.",
-                            "• Пока не моделируются: макроблоки ANALOG:* (555, макромодели ОУ), MOSFET/JFET, управляемые источники, последовательностные DIGITAL-ячейки (триггеры JK/DN, счётчики) — они выдают предупреждение; комбинационные сумматоры HA/FA моделируются.",
+                            "• Пока не моделируются: макроблоки ANALOG:* (555, макромодели ОУ), MOSFET/JFET, управляемые источники, последовательностные DIGITAL-ячейки (триггеры JK/DN, счётчики) — они выдают предупреждение; комбинационные сумматоры HA/FA моделируются. Окна Function Generator, MultiMeter, Oscilloscope, Word Generator и Logic Analyzer работают; Bode Plotter пока только символ.",
                         ]
                     } else {
                         &[
@@ -7514,7 +8280,7 @@ impl App {
                             "• Transient: set dt and tstop, optionally UIC (zero initial conditions); toggle traces above the plot.",
                             "• Switches toggle closed/open with checkboxes; Word Generator inputs in digital mode come from its pattern (or from checkboxes in Simulate when the instrument is closed).",
                             "• Supported: R, L, C, batteries/DC and sinusoidal sources, diodes/LED/Zeners, NPN/PNP, ideal op-amps, lamps, fuses, voltmeter/ammeter; digital NOT/NAND/AND/OR/NOR/XOR/XNOR, ProbeR/ProbeB/Volt, Logic Analyzer.",
-                            "• Not simulated yet: ANALOG:* macro blocks (555, op-amp macromodels), MOSFET/JFET, controlled sources, sequential DIGITAL cells (JK/DN flip-flops, counters) — these emit warnings; combinational HA/FA adders are simulated.",
+                            "• Not simulated yet: ANALOG:* macro blocks (555, op-amp macromodels), MOSFET/JFET, controlled sources, sequential DIGITAL cells (JK/DN flip-flops, counters) — these emit warnings; combinational HA/FA adders are simulated. Function Generator, MultiMeter, Oscilloscope and Word Generator/Logic Analyzer windows work; Bode Plotter is still a symbol only.",
                         ]
                     };
                     for line in sim_lines { ui.label(RichText::new(*line).size(12.5).color(MUTED)); }
@@ -7727,6 +8493,194 @@ impl App {
 
 // ───────────────────────────── helpers ─────────────────────────────
 
+fn instrument_pin_connected(sch: &Schematic, id: usize, pin: u32) -> bool {
+    sch.wires.iter().any(|w| {
+        !w.is_detached()
+            && ((w.from.element == id && w.from.pin == pin)
+                || (w.to.element == id && w.to.pin == pin))
+    })
+}
+
+fn function_gen_values(c: &ec_core::Component) -> (i64, f64, f64, f64) {
+    (
+        c.values.first().copied().unwrap_or(0.0).round() as i64,
+        c.values.get(1).copied().unwrap_or(1.0),
+        c.values.get(2).copied().unwrap_or(1000.0),
+        c.values.get(3).copied().unwrap_or(0.0),
+    )
+}
+
+fn scope_capture(
+    sch: &Schematic,
+    id: usize,
+    dt: f64,
+    tstop: f64,
+) -> Result<ScopeCapture, String> {
+    let opts = SimOptions {
+        dt,
+        tstop,
+        ..SimOptions::default()
+    };
+    let circuit = build_circuit(sch, &opts);
+    let res = solve_transient(&circuit, &opts).map_err(|e| e.to_string())?;
+    let mut channels: [Option<Vec<f64>>; 4] = [None, None, None, None];
+    for ch in 0..4usize {
+        if !instrument_pin_connected(sch, id, ch as u32) {
+            continue;
+        }
+        if let Some(&node) = circuit.pin_node.get(&(id, ch as u32)) {
+            channels[ch] = Some(res.node_voltages[node].clone());
+        }
+    }
+    Ok(ScopeCapture {
+        time: res.time,
+        channels,
+        warnings: res.warnings,
+    })
+}
+
+fn rms_and_pp(values: &[f64]) -> (f64, f64) {
+    if values.is_empty() {
+        return (0.0, 0.0);
+    }
+    let sum2: f64 = values.iter().map(|v| v * v).sum();
+    let rms = (sum2 / values.len() as f64).sqrt();
+    let min = values.iter().cloned().fold(f64::INFINITY, f64::min);
+    let max = values.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+    (rms, max - min)
+}
+
+fn measure_multimeter_inner(
+    sch: &Schematic,
+    id: usize,
+    mode: i64,
+    ac: bool,
+    dt: f64,
+    tstop: f64,
+) -> Result<(MeterDisplay, Vec<String>), String> {
+    if !instrument_pin_connected(sch, id, 0) || !instrument_pin_connected(sch, id, 1) {
+        return Err(
+            "Connect both MultiMeter terminals to the circuit (left − and right +).".to_string(),
+        );
+    }
+    let opts = SimOptions {
+        dt,
+        tstop,
+        ..SimOptions::default()
+    };
+    let mut circuit = build_circuit(sch, &opts);
+    let warnings = circuit.warnings.clone();
+    let n0 = *circuit
+        .pin_node
+        .get(&(id, 0))
+        .ok_or_else(|| "MultiMeter − pin is not connected".to_string())?;
+    let n1 = *circuit
+        .pin_node
+        .get(&(id, 1))
+        .ok_or_else(|| "MultiMeter + pin is not connected".to_string())?;
+    match mode {
+        1 => {
+            // Current mode: netlist inserted an ammeter branch for this instrument.
+            if ac {
+                let tr = solve_transient(&circuit, &opts).map_err(|e| e.to_string())?;
+                let meter = tr
+                    .meters
+                    .iter()
+                    .find(|m| m.element == id)
+                    .ok_or_else(|| "MultiMeter current branch was not created".to_string())?;
+                let (rms, pp) = rms_and_pp(&meter.values);
+                Ok((
+                    MeterDisplay {
+                        value: rms,
+                        unit: "A",
+                        detail: format!("AC RMS current · peak-to-peak {:.4} A", pp),
+                    },
+                    warnings,
+                ))
+            } else {
+                let dc = solve_dc(&circuit, &opts).map_err(|e| e.to_string())?;
+                let meter = dc
+                    .meters
+                    .iter()
+                    .find(|m| m.element == id)
+                    .ok_or_else(|| "MultiMeter current branch was not created".to_string())?;
+                Ok((
+                    MeterDisplay {
+                        value: meter.value,
+                        unit: "A",
+                        detail: "DC current".to_string(),
+                    },
+                    warnings,
+                ))
+            }
+        }
+        2 => {
+            // Resistance: zero independent sources, inject +1 A from pin0 to pin1.
+            for e in &mut circuit.elements {
+                match &mut e.kind {
+                    ec_sim::Kind::VSource { v } => *v = ec_sim::Waveform::Dc(0.0),
+                    ec_sim::Kind::ISource { i } => *i = ec_sim::Waveform::Dc(0.0),
+                    _ => {}
+                }
+            }
+            circuit.elements.push(ec_sim::Element {
+                comp_id: usize::MAX,
+                ref_id: "ohmmeter".to_string(),
+                kind: ec_sim::Kind::ISource {
+                    i: ec_sim::Waveform::Dc(1.0),
+                },
+                nodes: vec![n0, n1],
+                branch: None,
+            });
+            let dc = solve_dc(&circuit, &opts).map_err(|e| e.to_string())?;
+            let r = dc.node_voltages[n1] - dc.node_voltages[n0];
+            if !r.is_finite() || r < -1e-6 {
+                return Err("Resistance measurement did not converge to a passive value".to_string());
+            }
+            Ok((
+                MeterDisplay {
+                    value: r.max(0.0),
+                    unit: "Ω",
+                    detail: "DC resistance (independent sources deactivated)".to_string(),
+                },
+                warnings,
+            ))
+        }
+        _ => {
+            if ac {
+                let tr = solve_transient(&circuit, &opts).map_err(|e| e.to_string())?;
+                let n = tr.time.len();
+                if n == 0 {
+                    return Err("Transient produced no samples".to_string());
+                }
+                let vals: Vec<f64> = (0..n)
+                    .map(|i| tr.node_voltages[n1][i] - tr.node_voltages[n0][i])
+                    .collect();
+                let (rms, pp) = rms_and_pp(&vals);
+                Ok((
+                    MeterDisplay {
+                        value: rms,
+                        unit: "V",
+                        detail: format!("AC RMS voltage · peak-to-peak {:.4} V", pp),
+                    },
+                    warnings,
+                ))
+            } else {
+                let dc = solve_dc(&circuit, &opts).map_err(|e| e.to_string())?;
+                let v = dc.node_voltages[n1] - dc.node_voltages[n0];
+                Ok((
+                    MeterDisplay {
+                        value: v,
+                        unit: "V",
+                        detail: "DC voltage".to_string(),
+                    },
+                    warnings,
+                ))
+            }
+        }
+    }
+}
+
 fn run_simulation(sim: &mut SimPanel, sch_opt: Option<&Schematic>) {
     let Some(sch) = sch_opt else {
         sim.result = Some(SimOutput::Error("No schematic loaded".into()));
@@ -7825,6 +8779,255 @@ fn trace_color(n: usize) -> Color32 {
         Color32::from_rgb(250, 204, 21),
     ];
     COLORS[n % COLORS.len()]
+}
+
+fn draw_scope_plot(
+    ui: &mut Ui,
+    cap: &ScopeCapture,
+    show: &[bool; 4],
+    trigger_channel: i64,
+    trigger_level: f64,
+    trigger_rising: bool,
+    lang: Lang,
+) {
+    let colors = [
+        Color32::from_rgb(250, 204, 21),
+        Color32::from_rgb(56, 189, 248),
+        Color32::from_rgb(248, 113, 113),
+        Color32::from_rgb(52, 211, 153),
+    ];
+    let n = cap.time.len().min(cap.channels.iter().filter_map(|c| c.as_ref().map(|v| v.len())).min().unwrap_or(cap.time.len()));
+    if n < 2 {
+        ui.label(RichText::new(tr(lang, "No samples captured.", "Нет отсчётов.")).color(MUTED));
+        return;
+    }
+    // Trigger search: first crossing in the selected edge direction.
+    let mut start = 0usize;
+    let mut triggered = false;
+    if trigger_channel > 0 {
+        if let Some(vals) = cap.channels[(trigger_channel - 1).clamp(0, 3) as usize].as_ref() {
+            for i in 1..n.min(vals.len()) {
+                let a = vals[i - 1];
+                let b = vals[i];
+                let cross = if trigger_rising {
+                    a < trigger_level && b >= trigger_level
+                } else {
+                    a > trigger_level && b <= trigger_level
+                };
+                if cross {
+                    start = i;
+                    triggered = true;
+                    break;
+                }
+            }
+        }
+    }
+    let width = ui.available_width().max(320.0);
+    let height = 300.0;
+    let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, CornerRadius::same(10), Color32::from_rgb(8, 14, 24));
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(10),
+        Stroke::new(1.0_f32, BORDER),
+        StrokeKind::Inside,
+    );
+    let plot = Rect::from_min_max(
+        pos2(rect.left() + 54.0, rect.top() + 30.0),
+        pos2(rect.right() - 12.0, rect.bottom() - 28.0),
+    );
+    // Legend + scale header.
+    for ch in 0..4 {
+        if show[ch] && cap.channels[ch].is_some() {
+            let x = rect.left() + 12.0 + ch as f32 * 74.0;
+            painter.text(
+                pos2(x, rect.top() + 12.0),
+                Align2::LEFT_CENTER,
+                format!("CH{}", ch + 1),
+                FontId::monospace(10.5),
+                colors[ch],
+            );
+        }
+    }
+    // Determine visible y-range over selected channels from start.
+    let (mut ymin, mut ymax) = (f64::INFINITY, f64::NEG_INFINITY);
+    for ch in 0..4 {
+        if !show[ch] {
+            continue;
+        }
+        if let Some(vals) = &cap.channels[ch] {
+            for &v in vals.iter().skip(start).take(n.saturating_sub(start)) {
+                if v.is_finite() {
+                    ymin = ymin.min(v);
+                    ymax = ymax.max(v);
+                }
+            }
+        }
+    }
+    if !ymin.is_finite() || !ymax.is_finite() {
+        ymin = -1.0;
+        ymax = 1.0;
+    }
+    if (ymax - ymin).abs() < 1e-12 {
+        ymin -= 1.0;
+        ymax += 1.0;
+    } else {
+        let pad = (ymax - ymin) * 0.1;
+        ymin -= pad;
+        ymax += pad;
+    }
+    let t0 = cap.time.get(start).copied().unwrap_or(0.0);
+    let t1 = cap.time.get(n - 1).copied().unwrap_or(t0 + 1.0);
+    let span = (t1 - t0).max(1e-15);
+    let map = |t: f64, v: f64| -> Pos2 {
+        let fx = ((t - t0) / span).clamp(0.0, 1.0) as f32;
+        let fy = ((v - ymin) / (ymax - ymin)).clamp(0.0, 1.0) as f32;
+        pos2(
+            plot.left() + fx * plot.width(),
+            plot.bottom() - fy * plot.height(),
+        )
+    };
+    let grid = Color32::from_rgb(26, 37, 52);
+    for i in 0..=8 {
+        let f = i as f32 / 8.0;
+        let x = plot.left() + f * plot.width();
+        painter.line_segment(
+            [pos2(x, plot.top()), pos2(x, plot.bottom())],
+            Stroke::new(1.0_f32, grid),
+        );
+    }
+    for i in 0..=6 {
+        let f = i as f32 / 6.0;
+        let y = plot.top() + f * plot.height();
+        painter.line_segment(
+            [pos2(plot.left(), y), pos2(plot.right(), y)],
+            Stroke::new(1.0_f32, grid),
+        );
+        let v = ymax - (ymax - ymin) * f as f64;
+        painter.text(
+            pos2(plot.left() - 6.0, y),
+            Align2::RIGHT_CENTER,
+            format!("{v:.2}"),
+            FontId::monospace(10.0),
+            MUTED,
+        );
+    }
+    for i in 0..=4 {
+        let f = i as f32 / 4.0;
+        let x = plot.left() + f * plot.width();
+        let t = t0 + span * f as f64;
+        painter.text(
+            pos2(x, plot.bottom() + 6.0),
+            Align2::CENTER_TOP,
+            format!("{:.4}", t),
+            FontId::monospace(10.0),
+            MUTED,
+        );
+    }
+    painter.text(
+        pos2(rect.left() + 6.0, rect.top() + 12.0),
+        Align2::LEFT_CENTER,
+        "V",
+        FontId::monospace(10.0),
+        MUTED,
+    );
+    painter.text(
+        pos2(rect.right() - 8.0, rect.bottom() - 5.0),
+        Align2::RIGHT_BOTTOM,
+        "t, s",
+        FontId::monospace(10.0),
+        MUTED,
+    );
+    // Trigger level line / marker.
+    if trigger_channel > 0 {
+        if trigger_level >= ymin && trigger_level <= ymax {
+            let y = map(t0, trigger_level).y;
+            painter.line_segment(
+                [pos2(plot.left(), y), pos2(plot.right(), y)],
+                Stroke::new(1.0_f32, Color32::from_rgb(120, 93, 34)),
+            );
+        }
+        if triggered {
+            painter.line_segment(
+                [pos2(plot.left(), plot.top()), pos2(plot.left(), plot.bottom())],
+                Stroke::new(1.2_f32, AMBER),
+            );
+            painter.text(
+                pos2(plot.left() + 4.0, plot.top() + 4.0),
+                Align2::LEFT_TOP,
+                "T",
+                FontId::monospace(10.0),
+                AMBER,
+            );
+        }
+    }
+    // Traces.
+    let mut selected_any = false;
+    for ch in 0..4 {
+        if !show[ch] {
+            continue;
+        }
+        let Some(vals) = &cap.channels[ch] else { continue };
+        selected_any = true;
+        let mut pts = Vec::with_capacity(n - start);
+        for i in start..n.min(vals.len()) {
+            let v = vals[i];
+            if !v.is_finite() {
+                continue;
+            }
+            pts.push(map(cap.time[i], v));
+        }
+        if pts.len() >= 2 {
+            painter.add(Shape::line(pts, Stroke::new(2.1_f32, colors[ch])));
+        }
+    }
+    if !selected_any {
+        painter.text(
+            plot.center(),
+            Align2::CENTER_CENTER,
+            tr(lang, "Select a connected channel above", "Выберите подключённый канал выше"),
+            FontId::proportional(13.0),
+            MUTED,
+        );
+        return;
+    }
+    // Hover cursor and readout.
+    if let Some(pos) = response.hover_pos() {
+        if plot.contains(pos) {
+            let fx = ((pos.x - plot.left()) / plot.width()).clamp(0.0, 1.0) as f64;
+            let t_cursor = t0 + fx * span;
+            let mut idx = start;
+            let mut best = f64::INFINITY;
+            for i in start..n {
+                let d = (cap.time[i] - t_cursor).abs();
+                if d < best {
+                    best = d;
+                    idx = i;
+                }
+            }
+            let x = map(cap.time[idx], ymin).x;
+            painter.line_segment(
+                [pos2(x, plot.top()), pos2(x, plot.bottom())],
+                Stroke::new(1.0_f32, Color32::from_rgb(100, 116, 139)),
+            );
+            let mut text = format!("t = {:.5} s", cap.time[idx]);
+            for ch in 0..4 {
+                if show[ch] {
+                    if let Some(v) = cap.channels[ch].as_ref().and_then(|v| v.get(idx)) {
+                        text.push_str(&format!("  CH{}={:.3} V", ch + 1, v));
+                    }
+                }
+            }
+            painter.text(
+                pos2(plot.left() + 4.0, plot.bottom() - 4.0),
+                Align2::LEFT_BOTTOM,
+                text,
+                FontId::monospace(10.0),
+                TEXT,
+            );
+        }
+    }
 }
 
 fn draw_tran_panel(
@@ -10811,6 +12014,137 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn function_generator_scope_and_multimeter_windows_work() {
+        let ctx = test_ctx();
+        let mut app = App::fresh(None);
+        app.new_blank();
+        let (fg, scope, _r, _c, _gnd) = {
+            let doc = app.doc.as_mut().unwrap();
+            let fg = doc.schematic.add_instrument(2, Point::new(80, 100));
+            let r = doc.schematic.add_builtin(1, Point::new(200, 100), 0);
+            doc.schematic.components[r].values[0] = 1.0; // 1 kΩ
+            doc.schematic.components[r].model_units[0] = 1;
+            let c = doc.schematic.add_builtin(3, Point::new(320, 100), 0);
+            doc.schematic.components[c].values[0] = 1.0; // 1 µF
+            let gnd = doc.schematic.add_builtin(8, Point::new(80, 280), 0);
+            let scope = doc.schematic.add_instrument(4, Point::new(460, 100));
+            // FG + (pin2) -> R pin0; R pin1 -> C pin0; C pin1 -> FG COM (pin1) -> GND.
+            doc.schematic.add_wire(Endpoint { element: fg, pin: 2 }, Endpoint { element: r, pin: 0 });
+            doc.schematic.add_wire(Endpoint { element: r, pin: 1 }, Endpoint { element: c, pin: 0 });
+            doc.schematic.add_wire(Endpoint { element: c, pin: 1 }, Endpoint { element: fg, pin: 1 });
+            doc.schematic.add_wire(Endpoint { element: fg, pin: 1 }, Endpoint { element: gnd, pin: 0 });
+            // Scope CH1 (pin0) probes the RC output (node between R and C).
+            doc.schematic.add_wire(Endpoint { element: r, pin: 1 }, Endpoint { element: scope, pin: 0 });
+            doc.nets = doc.schematic.nets();
+            (fg, scope, r, c, gnd)
+        };
+        // Open the Function Generator window, change settings and verify they
+        // are stored in the component and produce a live netlist source.
+        app.open_function_gen(fg);
+        assert!(app.function_gen.open);
+        app.apply_function_gen(fg, 0, 2.0, 1000.0, 0.5);
+        {
+            let doc = app.doc.as_ref().unwrap();
+            let comp = doc.schematic.components.iter().find(|c| c.id == fg).unwrap();
+            assert_eq!(comp.values, vec![0.0, 2.0, 1000.0, 0.5]);
+            assert!(doc.modified);
+        }
+        assert!(app.function_gen.open);
+        for _ in 0..3 {
+            frame_plain(&ctx, &mut app);
+        }
+        // Open the oscilloscope: it captures the RC output channel.
+        app.open_oscilloscope(scope);
+        assert!(app.oscilloscope.open);
+        let cap = app.oscilloscope.capture.as_ref().expect("scope capture");
+        assert!(cap.channels[0].is_some(), "CH1 connected");
+        assert!(cap.channels[1].is_none(), "CH2 not connected");
+        let max = cap.channels[0].as_ref().unwrap().iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+        let min = cap.channels[0].as_ref().unwrap().iter().cloned().fold(f64::INFINITY, f64::min);
+        assert!(max > min + 0.5, "scope captured waveform range {min}..{max}");
+        for _ in 0..3 {
+            frame_plain(&ctx, &mut app);
+        }
+        // Instrument windows render open and close via Esc one by one.
+        frame(
+            &ctx,
+            &mut app,
+            vec![key_ev(egui::Key::Escape, egui::Modifiers::NONE)],
+            egui::Modifiers::NONE,
+        );
+        assert!(!app.oscilloscope.open, "Esc closes oscilloscope");
+        assert!(app.function_gen.open, "function generator stays open");
+    }
+
+    #[test]
+    fn multimeter_measures_dc_voltage_resistance_and_ac_rms() {
+        use ec_core::Schematic;
+        let mut sch = Schematic::default();
+        let bat = sch.add_builtin(2, Point::new(100, 100), 0);
+        sch.components[bat].values[0] = 10.0;
+        let r1 = sch.add_builtin(1, Point::new(200, 100), 0);
+        let r2 = sch.add_builtin(1, Point::new(300, 100), 0);
+        let gnd = sch.add_builtin(8, Point::new(100, 300), 0);
+        let mm = sch.add_instrument(3, Point::new(420, 100));
+        sch.add_wire(Endpoint { element: bat, pin: 0 }, Endpoint { element: r1, pin: 0 });
+        sch.add_wire(Endpoint { element: r1, pin: 1 }, Endpoint { element: r2, pin: 0 });
+        sch.add_wire(Endpoint { element: r2, pin: 1 }, Endpoint { element: bat, pin: 1 });
+        sch.add_wire(Endpoint { element: bat, pin: 1 }, Endpoint { element: gnd, pin: 0 });
+        // MultiMeter + (pin1) on divider midpoint, - (pin0) on ground.
+        sch.add_wire(Endpoint { element: r1, pin: 1 }, Endpoint { element: mm, pin: 1 });
+        sch.add_wire(Endpoint { element: r2, pin: 1 }, Endpoint { element: mm, pin: 0 });
+        let (dc_v, _) = measure_multimeter_inner(&sch, mm, 0, false, 1e-5, 2e-3).unwrap();
+        assert_eq!(dc_v.unit, "V");
+        assert!((dc_v.value - 5.0).abs() < 1e-4, "DC V = {}", dc_v.value);
+        // Resistance sees R2 in parallel with R1 (sources deactivated): 500 Ω.
+        let (r, _) = measure_multimeter_inner(&sch, mm, 2, false, 1e-5, 2e-3).unwrap();
+        assert_eq!(r.unit, "Ω");
+        assert!((r.value - 500.0).abs() < 0.5, "R = {}", r.value);
+
+        // AC RMS voltage from the Function Generator through 1 kΩ.
+        let mut ac = Schematic::default();
+        let fg = ac.add_instrument(2, Point::new(80, 100));
+        ac.components[fg].values = vec![0.0, 2.0, 1000.0, 0.0]; // 2 V sine 1 kHz
+        let rr = ac.add_builtin(1, Point::new(200, 100), 0);
+        let gnd = ac.add_builtin(8, Point::new(80, 280), 0);
+        let mm2 = ac.add_instrument(3, Point::new(340, 100));
+        ac.add_wire(Endpoint { element: fg, pin: 2 }, Endpoint { element: rr, pin: 0 });
+        ac.add_wire(Endpoint { element: rr, pin: 1 }, Endpoint { element: fg, pin: 1 });
+        ac.add_wire(Endpoint { element: fg, pin: 1 }, Endpoint { element: gnd, pin: 0 });
+        ac.add_wire(Endpoint { element: rr, pin: 0 }, Endpoint { element: mm2, pin: 1 });
+        ac.add_wire(Endpoint { element: rr, pin: 1 }, Endpoint { element: mm2, pin: 0 });
+        let (ac_v, _) = measure_multimeter_inner(&ac, mm2, 0, true, 1e-5, 2e-3).unwrap();
+        assert!((ac_v.value - 2.0 / 2f64.sqrt()).abs() < 0.12, "AC RMS = {}", ac_v.value);
+
+        // UI: open MultiMeter, switch to resistance mode and verify readout.
+        let ctx = test_ctx();
+        let mut app = App::fresh(None);
+        app.new_blank();
+        {
+            let doc = app.doc.as_mut().unwrap();
+            doc.schematic = sch;
+            doc.nets = doc.schematic.nets();
+        }
+        app.open_multimeter(mm);
+        assert!(app.multimeter.open);
+        assert!((app.multimeter.reading.as_ref().unwrap().value - 5.0).abs() < 1e-4);
+        app.multimeter.mode = 2;
+        app.set_multimeter_mode(mm, 2);
+        app.measure_multimeter();
+        assert!((app.multimeter.reading.as_ref().unwrap().value - 500.0).abs() < 0.5);
+        for _ in 0..3 {
+            frame_plain(&ctx, &mut app);
+        }
+        frame(
+            &ctx,
+            &mut app,
+            vec![key_ev(egui::Key::Escape, egui::Modifiers::NONE)],
+            egui::Modifiers::NONE,
+        );
+        assert!(!app.multimeter.open);
     }
 
 }

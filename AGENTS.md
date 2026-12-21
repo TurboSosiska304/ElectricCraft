@@ -69,6 +69,12 @@ dist/       built release binaries
   (Select moves/reroutes, Wire connects) and `Combined` (in Select, drag bodies
   and click pin → pin to wire). The top-right power switch `ON/OFF` activates or
   stops the schematic simulation (pure digital sheets auto-select `Digital`).
+- Virtual instruments: Function Generator (`Instrument(2)`) stores its settings
+  in `Component.values = [waveform(0 sine,1 square,2 triangle), amp, freq, offset]`
+  (COM = pin1, + = pin2, − = pin0); MultiMeter (`Instrument(3)`) stores mode in
+  `values[0]` (`0` V, `1` A, `2` Ω) and inserts an ammeter branch in current
+  mode; Oscilloscope (`Instrument(4)`) uses pins 0..3 as probe channels.
+  Preserve these conventions in `.ecsch` and when extending the netlist/UI.
 - Wires support press-and-hold pin-to-pin drag and non-destructive detaching
   (`free_from`/`free_to` on `Wire`), preserved in `.ecsch`, ignored by
   simulation/nets and omitted from `.ewb` export. `Shift+Delete` deletes a
@@ -116,9 +122,8 @@ dist/       built release binaries
 - Not simulated: `ANALOG:*` macro blocks (555, op-amp macromodels), MOSFET/JFET
   models, controlled sources and sequential digital cells (`DN`, `JK`,
   counters); they emit warnings. Combinational `HA`/`FA` work.
-- Interactive windows exist only for Word Generator and Logic Analyzer;
-  oscilloscope, function generator, multimeter and Bode plotter are symbols
-  only.
+- Interactive windows exist for Word Generator, Logic Analyzer, Function
+  Generator, MultiMeter and Oscilloscope; Bode Plotter is still a symbol only.
 - `.ewb` export is verified by ElectricCraft itself; automated verification in
   original EWB 5.12 is not part of CI.
 - Ported and EWB-verified symbols include `AD/DA/VDA`, `Seg7D`, `Mono`, `POT`,

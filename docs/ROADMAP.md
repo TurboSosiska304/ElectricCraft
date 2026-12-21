@@ -38,12 +38,14 @@ time permits, otherwise documented and moved after `0.1.0`.
 
 P0 for `0.1.0`:
 
-- [ ] Interactive **Oscilloscope**: live transient traces, channel selection,
-  time/div, volts/div, trigger and cursors, synchronized with circuit power.
-- [ ] Interactive **Function Generator**: waveform, frequency, amplitude and
-  offset controlled from its window while simulation is running.
-- [ ] Interactive **Multimeter**: live DC/AC voltage, current and resistance
-  measurements consistent with the built-in V/A meters.
+- [x] Interactive **Oscilloscope**: four probe channels, dt/tstop capture,
+  channel selection, rising/falling trigger and hover cursor readout of time and
+  channel voltages.
+- [x] Interactive **Function Generator**: sine/square/triangle, frequency,
+  amplitude and DC offset in the window, stored in the component and applied
+  to the live circuit.
+- [x] Interactive **Multimeter**: DC/AC RMS voltage, DC current (ideal ammeter
+  branch) and DC resistance (sources deactivated, 1 A test current).
 - [ ] Polish Word Generator and Logic Analyzer edge cases (persistence of
   settings, hotkeys, localization) and cover them with tests.
 
@@ -54,10 +56,13 @@ P1 (can slip to post-`0.1.0`):
 
 ## 3. Editor and project workflow (P0)
 
-- [ ] Copy / paste / duplicate for components and wires; multi-select and
-  marquee selection if feasible; undo/redo coverage for every mutation.
-- [ ] Unsaved-changes prompt on close/open/new; overwrite confirmation; recent
-  files list.
+- [x] Copy / paste / duplicate for components and attached wires (`Ctrl+C` /
+  `Ctrl+V` / `Ctrl+D`) with fresh designators, offsets and undo/redo; copying a
+  wire duplicates both endpoint components and remaps the wire.
+- [x] Unsaved-changes prompt (Save / Discard / Cancel) on New, Open, drop and
+  window close; recent files list on the start screen persisted in settings.
+- [ ] Multi-select and marquee selection; overwrite confirmation; undo/redo
+  coverage audit for every mutation.
 - [ ] File dialog improvements: direct path entry, folder creation where the
   backend allows, clear error messages for unreadable/unsupported files.
 - [ ] Keyboard shortcuts reference in Help; complete EN/RU localization audit for

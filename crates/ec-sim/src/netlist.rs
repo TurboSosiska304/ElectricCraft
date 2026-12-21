@@ -10,26 +10,107 @@ pub const VT: f64 = 0.025_851_999_786;
 #[derive(Debug, Clone, Copy)]
 pub enum Waveform {
     Dc(f64),
-    Sin { amp: f64, freq: f64, phase_deg: f64 },
+    Sin {
+        amp: f64,
+        freq: f64,
+        phase_deg: f64,
+        offset: f64,
+    },
+    Square {
+        amp: f64,
+        freq: f64,
+        phase_deg: f64,
+        offset: f64,
+    },
+    Triangle {
+        amp: f64,
+        freq: f64,
+        phase_deg: f64,
+        offset: f64,
+    },
 }
 
 impl Waveform {
-    /// Value used for the DC operating point (sine sources are zero-mean).
+    /// Build a periodic waveform from a Function Generator selector code:
+    /// `0` sine, `1` square, `2` triangle.
+    pub fn periodic(code: i64, amp: f64, freq: f64, offset: f64, phase_deg: f64) -> Self {
+        match code {
+            1 => Waveform::Square {
+                amp,
+                freq,
+                phase_deg,
+                offset,
+            },
+            2 => Waveform::Triangle {
+                amp,
+                freq,
+                phase_deg,
+                offset,
+            },
+            _ => Waveform::Sin {
+                amp,
+                freq,
+                phase_deg,
+                offset,
+            },
+        }
+    }
+
+    fn periodic_parts(&self) -> Option<(f64, f64, f64, f64)> {
+        match *self {
+            Waveform::Dc(_) => None,
+            Waveform::Sin {
+                amp,
+                freq,
+                phase_deg,
+                offset,
+            }
+            | Waveform::Square {
+                amp,
+                freq,
+                phase_deg,
+                offset,
+            }
+            | Waveform::Triangle {
+                amp,
+                freq,
+                phase_deg,
+                offset,
+            } => Some((amp, freq, phase_deg, offset)),
+        }
+    }
+
+    /// Value used for the DC operating point (periodic sources use their DC offset).
     pub fn dc(&self) -> f64 {
         match self {
             Waveform::Dc(v) => *v,
-            Waveform::Sin { .. } => 0.0,
+            _ => self.periodic_parts().map(|(_, _, _, o)| o).unwrap_or(0.0),
         }
     }
     pub fn at(&self, t: f64) -> f64 {
         match self {
             Waveform::Dc(v) => *v,
-            Waveform::Sin {
-                amp,
-                freq,
-                phase_deg,
-            } => amp
-                * (std::f64::consts::TAU * freq * t + phase_deg.to_radians()).sin(),
+            _ => {
+                let Some((amp, freq, phase_deg, offset)) = self.periodic_parts() else {
+                    return 0.0;
+                };
+                let phase = std::f64::consts::TAU * freq * t + phase_deg.to_radians();
+                let shape = match self {
+                    Waveform::Sin { .. } => phase.sin(),
+                    Waveform::Square { .. } => {
+                        if phase.sin() >= 0.0 {
+                            1.0
+                        } else {
+                            -1.0
+                        }
+                    }
+                    Waveform::Triangle { .. } => {
+                        (2.0 / std::f64::consts::PI) * phase.sin().asin()
+                    }
+                    Waveform::Dc(_) => 0.0,
+                };
+                offset + amp * shape
+            }
         }
     }
 }
@@ -385,6 +466,7 @@ pub fn build_circuit(sch: &Schematic, opts: &SimOptions) -> Circuit {
                                 amp,
                                 freq,
                                 phase_deg: phase,
+                                offset: 0.0,
                             },
                         },
                         0,
@@ -406,6 +488,7 @@ pub fn build_circuit(sch: &Schematic, opts: &SimOptions) -> Circuit {
                                 amp,
                                 freq,
                                 phase_deg: phase,
+                                offset: 0.0,
                             },
                         },
                         0,
@@ -508,13 +591,77 @@ pub fn build_circuit(sch: &Schematic, opts: &SimOptions) -> Circuit {
                     format!("{label}: library block {library}:{name} is not supported in analog mode"),
                 );
             }
-            ElementKind::Instrument(pn) => {
-                let name = catalog::instrument_name(*pn);
-                warn_once(
-                    &mut warnings,
-                    format!("{name}: instrument is not part of the analog netlist"),
-                );
-            }
+            ElementKind::Instrument(pn) => match *pn {
+                2 => {
+                    // Function Generator: + (pin 2) and - (pin 0) relative to COM (pin 1).
+                    let values = &c.values;
+                    let code = values.first().copied().unwrap_or(0.0).round() as i64;
+                    let amp = values.get(1).copied().unwrap_or(1.0);
+                    let freq = values.get(2).copied().unwrap_or(1000.0);
+                    let offset = values.get(3).copied().unwrap_or(0.0);
+                    let conn = |pin: u32| {
+                        sch.wires.iter().any(|w| {
+                            !w.is_detached()
+                                && ((w.from.element == c.id && w.from.pin == pin)
+                                    || (w.to.element == c.id && w.to.pin == pin))
+                        })
+                    };
+                    let com = node_of(&pin_node, c.id, 1);
+                    let plus = node_of(&pin_node, c.id, 2);
+                    let minus = node_of(&pin_node, c.id, 0);
+                    if conn(1) && conn(2) {
+                        if let (Some(p), Some(m)) = (plus, com) {
+                            elements.push(Element {
+                                comp_id: c.id,
+                                ref_id: format!("{label}+"),
+                                kind: Kind::VSource {
+                                    v: Waveform::periodic(code, amp, freq, offset, 0.0),
+                                },
+                                nodes: vec![p, m],
+                                branch: None,
+                            });
+                        }
+                    } else {
+                        warn_once(
+                            &mut warnings,
+                            format!("{label}: Function Generator COM/+ pins are not connected"),
+                        );
+                    }
+                    if conn(1) && conn(0) {
+                        if let (Some(mn), Some(m)) = (minus, com) {
+                            elements.push(Element {
+                                comp_id: c.id,
+                                ref_id: format!("{label}-"),
+                                kind: Kind::VSource {
+                                    v: Waveform::periodic(code, -amp, freq, -offset, 0.0),
+                                },
+                                nodes: vec![mn, m],
+                                branch: None,
+                            });
+                        }
+                    }
+                }
+                3 => {
+                    // MultiMeter: mode is stored in values[0] (0 = V, 1 = A, 2 = Ohm).
+                    // Current mode inserts an ammeter branch; voltage/resistance modes
+                    // only observe the pin nodes and do not load the circuit.
+                    let mode = c.values.first().copied().unwrap_or(0.0).round() as i64;
+                    if mode == 1 {
+                        push2(Kind::Ammeter, 0, 1);
+                    }
+                }
+                4 | 5 => {
+                    // Oscilloscope / Bode Plotter probes only observe node voltages;
+                    // their pins are already present in pin_node.
+                }
+                _ => {
+                    let name = catalog::instrument_name(*pn);
+                    warn_once(
+                        &mut warnings,
+                        format!("{name}: instrument is not supported by the analog simulator"),
+                    );
+                }
+            },
             ElementKind::Macro { .. } => {}
         }
     }

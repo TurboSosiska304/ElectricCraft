@@ -92,6 +92,11 @@ See [`TESTING.md`](TESTING.md) for the manual testing checklist.
   …); move components by mouse or arrow keys; rotate; delete; undo/redo
   (`Ctrl+Z` / `Ctrl+Y`); component properties (Reference, Label, Model, value
   and engineering units).
+- **Copy / paste / duplicate**: `Ctrl+C`, `Ctrl+V` (successive pastes offset by
+  40 units, fresh reference designators) and `Ctrl+D`; copying a wire copies
+  both endpoint components and remaps the wire. **Unsaved-changes guard** asks
+  Save / Discard / Cancel on New, Open, drop and window close; the start screen
+  lists recently opened files (kept in settings).
 - Wire routing with orthogonal auto-route, re-routing when components move or
   rotate, and manual segment dragging to reroute/space parallel wires.
 - **Press-and-hold wiring**: in the `Wire` tool or combined `Select` mode, press
@@ -123,7 +128,8 @@ See [`TESTING.md`](TESTING.md) for the manual testing checklist.
 - Wire colors: double-click a wire to pick from 10 basic colors or an arbitrary
   RGB custom color (stored in `.ecsch`; `.ewb` keeps the palette index).
 - **Interactive instrument windows**: modern dark, draggable and resizable Word
-  Generator and Logic Analyzer (edge/corner and painted bottom-right grip).
+  Generator, Logic Analyzer, Function Generator, MultiMeter and Oscilloscope
+  (edge/corner and painted bottom-right grip; double-click the symbol to open).
   - Word Generator: full 16-bit word buffer, inline double-click word editing
     (`10` → `0010`, `ABC` → `0ABC`), Address/Initial/Final/Frequency fields,
     Step/Burst/Cycle/Breakpoint, clickable LEDs/Binary/ASCII, pattern presets
@@ -132,6 +138,15 @@ See [`TESTING.md`](TESTING.md) for the manual testing checklist.
     unconnected channels, no T1/T2/TRG plot labels, no full-height T2 stripe);
     draggable T1/T2 cursors, time/channel word readout, editable Clocks per
     division, Clock/Trigger/Qualifier setup, Run/Reset/Stop, Scrollbar toggle.
+  - Function Generator: sine / square / triangle, amplitude, frequency and DC
+    offset; COM is the centre pin, + right, − left; values live-update the
+    schematic and are saved in `.ecsch`.
+  - MultiMeter: DC/AC RMS voltage, DC current (ideal ammeter branch) and DC
+    resistance (independent sources zeroed, 1 A test current); switch modes or
+    press Measure.
+  - Oscilloscope: four input channels with scale/trigger selection, rising or
+    falling edge trigger, dt/tstop capture and hover cursor readout of time and
+    channel voltages.
 
 **Symbols verified against original EWB 5.12**
 
@@ -227,6 +242,7 @@ packaging and release details.
 | Reroute wire segment | Select → drag a wire segment perpendicular to its direction (10-unit step) |
 | Wire color | double-click wire (Select) → 10 basics or **Custom color** (any RGB) |
 | Undo / Redo | `Ctrl+Z` / `Ctrl+Y` (or `Ctrl+Shift+Z`) |
+| Copy / Paste / Duplicate | `Ctrl+C` / `Ctrl+V` / `Ctrl+D` (also toolbar buttons) |
 | Circuit power | `⏻ ON/OFF` switch in the top-right corner |
 | Simulate | **ON** power switch or **Simulate** button → mode → **Run simulation** |
 | Control mode | **Settings** → `Separate` or `Combined` |
@@ -350,10 +366,11 @@ AUR/Homebrew/winget packaging, ArtCraft submission and release criteria) is in
   models, controlled sources and sequential digital cells (`DIGITAL:DN`,
   `JK`/`JK3`, counters) are not simulated yet and produce warnings; `HA`/`FA`
   combinational adders are simulated.
-- **Instruments**: only Word Generator and Logic Analyzer have interactive
-  windows; oscilloscope, function generator, multimeter and Bode plotter are
-  drawn as EWB symbols but have no live windows yet (use built-in V/A meters and
-  the Simulate panel for measurements).
+- **Instruments**: Word Generator, Logic Analyzer, Function Generator,
+  MultiMeter and Oscilloscope have working windows; Bode Plotter is still drawn
+  as an EWB symbol only. The oscilloscope captures transient node voltages and
+  the multimeter supports DC/AC RMS V, DC current and DC resistance; AC analysis
+  sweeps are not implemented yet.
 - **EWB export**: generates a valid CRC-checked `Project_5_1` container that
   re-opens in ElectricCraft; automated verification in original EWB 5.12 under
   Wine is not yet in CI. Detached wire ends are kept only in `.ecsch` and are
