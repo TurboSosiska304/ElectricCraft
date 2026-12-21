@@ -11,7 +11,7 @@ Russian version: [`AGENTS_ru.md`](AGENTS_ru.md).
 
 ## Status
 
-Early pre-release `0.0.4`. This is not a stable release: `.ecsch`, UI behavior,
+Early pre-release `0.0.5`. This is not a stable release: `.ecsch`, UI behavior,
 CLI and the experimental MCP server may change without backward compatibility.
 Do not promise users stability or complete EWB 5.12 support.
 

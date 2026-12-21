@@ -29,7 +29,7 @@ Russian version: [`BUILDING_ru.md`](BUILDING_ru.md).
 ## Local build
 
 ```bash
-# all workspace tests (72 tests; corpus tests are skipped when ../EWB512 is missing)
+# all workspace tests (84 tests; corpus tests are skipped when ../EWB512 is missing)
 cargo test --locked --workspace
 
 # debug build
@@ -168,8 +168,8 @@ verifies the tag matches `[workspace.package].version` in `Cargo.toml`, writes
    `dist/ec` on Linux.
 3. Commit, tag and push:
    ```bash
-   git tag v0.0.4
-   git push origin v0.0.4
+   git tag v0.0.5
+   git push origin v0.0.5
    ```
 4. Watch the `Release` workflow; verify the release contains all seven
    archives/installers plus `SHA256SUMS.txt`.

@@ -29,7 +29,7 @@ ElectricCraft собирается как обычный Cargo workspace. Linux,
 ## Локальная сборка
 
 ```bash
-# тесты всего workspace (72 теста; корпусные тесты пропускаются без ../EWB512)
+# тесты всего workspace (84 теста; корпусные тесты пропускаются без ../EWB512)
 cargo test --locked --workspace
 
 # отладочная сборка
@@ -169,8 +169,8 @@ Linux дополнительно скачивает nFPM 2.49.2 и запуск�
    `dist/electriccraft` и `dist/ec`.
 3. Закоммитить, поставить тег и запушить:
    ```bash
-   git tag v0.0.4
-   git push origin v0.0.4
+   git tag v0.0.5
+   git push origin v0.0.5
    ```
 4. Дождаться job'а `Release`; проверить, что в релизе есть все семь
    архивов/установщиков и `SHA256SUMS.txt`.
