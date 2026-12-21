@@ -481,6 +481,7 @@ cargo build --release
   - `scripts/package-linux.sh target/release` (нужен `nfpm`)
   - `pwsh scripts/package-windows.ps1 -BinDir target\\x86_64-pc-windows-msvc\\release` (WiX v3 на Windows)
   - `scripts/package-macos.sh dist/macos-universal-bin` (macOS, open-only DMG)
+  - `python3 scripts/gen-package-manifests.py --sums SHA256SUMS.txt --out dist/manifests` — генерирует AUR `PKGBUILD`/`.SRCINFO`, Homebrew Cask, манифесты winget и Scoop из контрольных сумм релиза; release-workflow загружает их артефактом `ElectricCraft-manifests-v<ver>`.
 - Ветки: `main` — стабильная, `dev` — интеграционная.
 
 Метаданные листинга, варианты иконки и чек-лист для ArtCraft Launcher лежат в

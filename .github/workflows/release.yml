@@ -172,6 +172,22 @@ jobs:
           sha256sum ElectricCraft-* > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
+      - name: Generate package-manager manifests (AUR / Homebrew / winget / Scoop)
+        shell: bash
+        run: |
+          python3 scripts/gen-package-manifests.py \
+            --sums release-assets/SHA256SUMS.txt \
+            --version "${GITHUB_REF_NAME#v}" \
+            --out release-assets/manifests
+
+      - name: Upload package-manager manifests
+        uses: actions/upload-artifact@v4
+        with:
+          name: ElectricCraft-manifests-${{ github.ref_name }}
+          path: release-assets/manifests
+          if-no-files-found: error
+          retention-days: 30
+
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}

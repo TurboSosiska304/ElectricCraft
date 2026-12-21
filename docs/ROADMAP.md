@@ -101,10 +101,12 @@ P1 (can slip to post-`0.1.0`):
 - [ ] **winget:** submit manifest for the per-user `.msi`
   (`TurboSosiska304.ElectricCraft`) to `microsoft/winget-pkgs`.
 - [ ] **Scoop:** maintain `scoop-bucket` manifest for the Windows `.zip`.
-- [ ] Automate package-manager metadata generation in `release.yml`: render
-  `PKGBUILD`/`.SRCINFO`, Cask, winget and Scoop manifests from the release
-  version and checksums; update the Homebrew tap automatically when credentials
-  are configured (AUR/winget submission remains maintainer-driven).
+- [x] Automate package-manager metadata generation in `release.yml`:
+  `scripts/gen-package-manifests.py` renders `PKGBUILD`/`.SRCINFO`, Cask,
+  winget and Scoop manifests from the release version and checksums and uploads
+  them as the `ElectricCraft-manifests-v<ver>` artifact.
+- [ ] Push the generated manifests to AUR, the Homebrew tap, winget-pkgs and a
+  Scoop bucket once maintainer accounts/credentials are configured.
 - [ ] Add install/uninstall smoke checks on clean Linux, Windows and macOS
   runners (package contents, shortcuts/desktop entry, `ec --version`).
 - [ ] Keep `.deb`/`.rpm`/`.tar.gz` and `.msi`/`.zip` and `.dmg`/`.tar.gz` plus

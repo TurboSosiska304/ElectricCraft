@@ -333,6 +333,7 @@ Builds cover **Linux x86_64**, **Windows x86_64** and **macOS universal**
   - `scripts/package-linux.sh target/release` (requires `nfpm`)
   - `pwsh scripts/package-windows.ps1 -BinDir target\x86_64-pc-windows-msvc\release` (WiX v3 on Windows)
   - `scripts/package-macos.sh dist/macos-universal-bin` (macOS, open-only DMG)
+  - `python3 scripts/gen-package-manifests.py --sums SHA256SUMS.txt --out dist/manifests` — generates AUR `PKGBUILD`/`.SRCINFO`, Homebrew Cask, winget and Scoop manifests from release checksums; the release workflow uploads them as the `ElectricCraft-manifests-v<ver>` artifact.
 - Branches: `main` is stable, `dev` is the integration branch.
 
 Listing metadata, icon proposals and the ArtCraft community-app checklist are in

@@ -175,6 +175,39 @@ Linux дополнительно скачивает nFPM 2.49.2 и запуск�
 4. Дождаться job'а `Release`; проверить, что в релизе есть все семь
    архивов/установщиков и `SHA256SUMS.txt`.
 
+## Манифесты пакетных менеджеров (AUR / Homebrew / winget / Scoop)
+
+`scripts/gen-package-manifests.py` превращает `SHA256SUMS.txt` релиза в
+готовые манифесты, беря версию из `Cargo.toml` (или `--version`):
+
+```bash
+python3 scripts/gen-package-manifests.py \
+  --sums release-assets/SHA256SUMS.txt \
+  --out release-assets/manifests
+```
+
+На каждом теге `v*` release-workflow запускает скрипт автоматически и
+загружает результат артефактом `ElectricCraft-manifests-v<ver>`. Автоматической
+публикации в репозитории пакетных менеджеров нет — для них нужны аккаунты
+мейнтейнера:
+
+- `aur/PKGBUILD` и `aur/.SRCINFO` — для AUR-репозитория
+  `ssh://aur@aur.archlinux.org/electriccraft-bin.git` (нужны аккаунт Arch и
+  SSH-ключ). Пользователи ставят `yay -S electriccraft-bin` или
+  `paru -S electriccraft-bin`; зависимости стоит проверить `namcap` в Arch.
+- `homebrew/Casks/electriccraft.rb` — положить в репозиторий
+  `TurboSosiska304/homebrew-tap` в `Casks/`; пользователи выполняют
+  `brew tap turbososka304/tap` и `brew install --cask electriccraft`. В cask
+  есть open-only caveats, так как DMG подписан ad-hoc и не нотаризован.
+- `winget/manifests/t/TurboSosiska304/ElectricCraft/<ver>/` — скопировать в
+  форк `microsoft/winget-pkgs` по тому же пути, проверить
+  `winget validate --manifest <dir>` и открыть PR. Установка:
+  `winget install --id TurboSosiska304.ElectricCraft -e`.
+- `scoop/electriccraft.json` — добавить в репозиторий Scoop bucket.
+
+При изменении иконки или desktop-файла перегенерируйте манифесты для нового
+тега, чтобы `sha256sums` в AUR оставались актуальными.
+
 ## Ограничения текущей упаковки
 
 - Windows-пакеты не подписаны (нет сертификата Authenticode).

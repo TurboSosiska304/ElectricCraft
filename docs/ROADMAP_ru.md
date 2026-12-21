@@ -108,10 +108,12 @@ P1 (можно перенести после `0.1.0`):
 - [ ] **winget:** отправить манифест для per-user `.msi`
   (`TurboSosiska304.ElectricCraft`) в `microsoft/winget-pkgs`.
 - [ ] **Scoop:** поддерживать манифест `scoop-bucket` для Windows `.zip`.
-- [ ] Автоматизировать генерацию метаданных пакетных менеджеров в
-  `release.yml`: рендерить `PKGBUILD`/`.SRCINFO`, Cask, winget и Scoop из
-  версии и контрольных сумм релиза; автообновлять Homebrew tap при наличии
-  секретов (отправка в AUR/winget остаётся за мейнтейнером).
+- [x] Автоматизировать генерацию метаданных пакетных менеджеров в
+  `release.yml`: `scripts/gen-package-manifests.py` рендерит
+  `PKGBUILD`/`.SRCINFO`, Cask, winget и Scoop из версии и контрольных сумм и
+  загружает их артефактом `ElectricCraft-manifests-v<ver>`.
+- [ ] Отправлять сгенерированные манифесты в AUR, Homebrew tap, winget-pkgs и
+  Scoop bucket после настройки аккаунтов/секретов мейнтейнера.
 - [ ] Добавить smoke-проверки установки/удаления на чистых Linux, Windows и
   macOS runner'ах (состав пакета, ярлыки/desktop-файл, `ec --version`).
 - [ ] Сохранять `.deb`/`.rpm`/`.tar.gz`, `.msi`/`.zip`, `.dmg`/`.tar.gz` и

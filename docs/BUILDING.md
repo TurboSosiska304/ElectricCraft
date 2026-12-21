@@ -174,6 +174,41 @@ verifies the tag matches `[workspace.package].version` in `Cargo.toml`, writes
 4. Watch the `Release` workflow; verify the release contains all seven
    archives/installers plus `SHA256SUMS.txt`.
 
+## Package-manager manifests (AUR / Homebrew / winget / Scoop)
+
+`scripts/gen-package-manifests.py` turns a published release's
+`SHA256SUMS.txt` into ready-to-commit manifests, using the version from
+`Cargo.toml` (or `--version`):
+
+```bash
+python3 scripts/gen-package-manifests.py \
+  --sums release-assets/SHA256SUMS.txt \
+  --out release-assets/manifests
+```
+
+On every `v*` tag the release workflow runs this automatically and uploads the
+result as the workflow artifact `ElectricCraft-manifests-v<ver>`. It is not
+published to package-manager repositories automatically, because those need
+maintainer accounts:
+
+- `aur/PKGBUILD` and `aur/.SRCINFO` — for the AUR repository
+  `ssh://aur@aur.archlinux.org/electriccraft-bin.git` (Arch account + SSH key
+  required). Users then install with `yay -S electriccraft-bin` or
+  `paru -S electriccraft-bin`. Check dependencies with `namcap` on Arch.
+- `homebrew/Casks/electriccraft.rb` — copy to the `TurboSosiska304/homebrew-tap`
+  repository under `Casks/`; users run `brew tap turbososka304/tap` and
+  `brew install --cask electriccraft`. The cask contains open-only caveats
+  because the DMG is ad-hoc signed and not notarized.
+- `winget/manifests/t/TurboSosiska304/ElectricCraft/<ver>/` — copy into a fork
+  of `microsoft/winget-pkgs` at the same path, validate with
+  `winget validate --manifest <dir>`, and open a PR. Users then run
+  `winget install --id TurboSosiska304.ElectricCraft -e`.
+- `scoop/electriccraft.json` — add to a Scoop bucket repository; users add the
+  bucket and run `scoop install electriccraft`.
+
+If the application icon or desktop entry changes, run the generator against
+the new tag so the AUR `sha256sums` stay in sync.
+
 ## Current packaging limitations
 
 - Windows packages are unsigned (no Authenticode certificate).
