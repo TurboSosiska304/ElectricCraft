@@ -850,3 +850,29 @@ fn copy_paste_component_and_wire_fragments() {
     assert_eq!(ids.len(), 1);
     assert!(sch.components[ids[0]].ref_id.starts_with('U'));
 }
+
+#[test]
+fn copy_multi_selection_fragment_includes_internal_wires() {
+    use ec_core::{Endpoint, Point, Schematic};
+    let mut sch = Schematic::default();
+    let a = sch.add_builtin(1, Point::new(100, 100), 0);
+    let b = sch.add_builtin(1, Point::new(200, 100), 0);
+    let c = sch.add_builtin(1, Point::new(300, 100), 0);
+    sch.add_wire(Endpoint { element: a, pin: 1 }, Endpoint { element: b, pin: 0 });
+    sch.add_wire(Endpoint { element: b, pin: 1 }, Endpoint { element: c, pin: 0 });
+    // Select only a and b: their connecting wire is included, wire to c is not.
+    let frag = sch.copy_selection_fragment(&[a, b], &[]).unwrap();
+    assert_eq!(frag.components.len(), 2);
+    assert_eq!(frag.wires.len(), 1);
+    let ids = sch.paste_fragment(&frag, Point::new(0, 100));
+    assert_eq!(ids.len(), 2);
+    assert_eq!(sch.wires.len(), 3);
+    assert_eq!(sch.wires[2].from.element, ids[0]);
+    assert_eq!(sch.wires[2].to.element, ids[1]);
+    // Selecting a wire pulls in both endpoints even when no components were selected.
+    let frag2 = sch.copy_selection_fragment(&[], &[1]).unwrap();
+    assert_eq!(frag2.components.len(), 2);
+    assert!(frag2.wires.iter().any(|w| w.from.element == b && w.to.element == c));
+    // Empty selection yields no fragment.
+    assert!(sch.copy_selection_fragment(&[], &[]).is_none());
+}

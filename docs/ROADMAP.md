@@ -61,10 +61,13 @@ P1 (can slip to post-`0.1.0`):
   wire duplicates both endpoint components and remaps the wire.
 - [x] Unsaved-changes prompt (Save / Discard / Cancel) on New, Open, drop and
   window close; recent files list on the start screen persisted in settings.
-- [ ] Multi-select and marquee selection; overwrite confirmation; undo/redo
-  coverage audit for every mutation.
-- [ ] File dialog improvements: direct path entry, folder creation where the
-  backend allows, clear error messages for unreadable/unsupported files.
+- [x] Multi-select (Shift+click, `Ctrl+A`) and rubber-band marquee selection;
+  group drag, copy, paste, duplicate, rotate, nudge and delete.
+- [x] Overwrite confirmation in the Save/Export dialog; undo/redo coverage audit
+  for every mutation remains to be checked.
+- [x] File dialog direct path entry and a New folder button in both open and
+  save dialogs; clear error messages for unreadable/unsupported files remain to
+  be audited (search/filter is still a future improvement).
 - [ ] Keyboard shortcuts reference in Help; complete EN/RU localization audit for
   new UI strings.
 - [ ] Grid/high-DPI/zoom polish; verify rendering and hit-testing on HiDPI

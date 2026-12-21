@@ -92,11 +92,17 @@ See [`TESTING.md`](TESTING.md) for the manual testing checklist.
   …); move components by mouse or arrow keys; rotate; delete; undo/redo
   (`Ctrl+Z` / `Ctrl+Y`); component properties (Reference, Label, Model, value
   and engineering units).
-- **Copy / paste / duplicate**: `Ctrl+C`, `Ctrl+V` (successive pastes offset by
-  40 units, fresh reference designators) and `Ctrl+D`; copying a wire copies
-  both endpoint components and remaps the wire. **Unsaved-changes guard** asks
-  Save / Discard / Cancel on New, Open, drop and window close; the start screen
-  lists recently opened files (kept in settings).
+- **Multi-selection and clipboard**: Shift+click toggles items, dragging on an
+  empty sheet draws a rubber-band selection (Shift adds), `Ctrl+A` selects all;
+  dragging a selected component moves the whole group, `R` rotates, arrow keys
+  nudge and `Delete` removes the selection. `Ctrl+C`, `Ctrl+V` (successive
+  pastes offset by 40 units, fresh reference designators) and `Ctrl+D` copy,
+  paste and duplicate the whole selection; internal wires and both endpoint
+  components of a copied wire are included and remapped.
+- **Unsaved-changes guard** asks Save / Discard / Cancel on New, Open, drop and
+  window close; the save dialog asks before overwriting an existing file and
+  both open/save dialogs have a **New folder** button; the start screen lists
+  recently opened files (kept in settings).
 - Wire routing with orthogonal auto-route, re-routing when components move or
   rotate, and manual segment dragging to reroute/space parallel wires.
 - **Press-and-hold wiring**: in the `Wire` tool or combined `Select` mode, press
@@ -230,7 +236,7 @@ packaging and release details.
 | Save project | **Save**, `Ctrl+S` (for `.ewb` a save dialog opens to save as `.ecsch`) |
 | Save as / export | `Ctrl+Shift+S` — `.ecsch`, **Export .ewb** or `Ctrl+E` — `.ewb` |
 | Place component | click palette chip → click sheet; `R` rotates ghost; `Esc` / right-click exits |
-| Select | **Select**, click component or wire (or a row in Browser) |
+| Select | **Select**, click component or wire (or a row in Browser); Shift+click adds/toggles; drag on empty sheet = marquee (Shift adds); `Ctrl+A` = select all |
 | Move | drag component (10-unit grid) or arrow keys |
 | Rotate | `R` or **Rotate** |
 | Delete | `Delete` / `Backspace` or **Delete** |
@@ -242,11 +248,11 @@ packaging and release details.
 | Reroute wire segment | Select → drag a wire segment perpendicular to its direction (10-unit step) |
 | Wire color | double-click wire (Select) → 10 basics or **Custom color** (any RGB) |
 | Undo / Redo | `Ctrl+Z` / `Ctrl+Y` (or `Ctrl+Shift+Z`) |
-| Copy / Paste / Duplicate | `Ctrl+C` / `Ctrl+V` / `Ctrl+D` (also toolbar buttons) |
+| Copy / Paste / Duplicate | `Ctrl+C` / `Ctrl+V` / `Ctrl+D` (also toolbar buttons; applies to the whole selection) |
 | Circuit power | `⏻ ON/OFF` switch in the top-right corner |
 | Simulate | **ON** power switch or **Simulate** button → mode → **Run simulation** |
 | Control mode | **Settings** → `Separate` or `Combined` |
-| Zoom / pan | mouse wheel (toward cursor) / drag empty sheet or middle mouse |
+| Zoom / pan | mouse wheel (toward cursor) / middle mouse or Space+drag on empty sheet |
 | Fit / center | **Fit** / `F`, **Center** |
 | Grid / browser | `G` / `B` |
 | Settings | **Settings** or `Ctrl+,` |
@@ -383,7 +389,8 @@ AUR/Homebrew/winget packaging, ArtCraft submission and release criteria) is in
   `32..34`, controlled switches `36/37` and some uncommon built-ins still need
   EWB-verified porting.
 - **MCP/CLI**: experimental previews, no stability guarantees.
-- **UI details**: file dialogs have no search/new-folder; drag & drop works.
+- **UI details**: file dialogs have direct path entry and a New folder button,
+  but no search/filter; drag & drop works.
 
 ## Author and license
 

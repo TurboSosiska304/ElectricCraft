@@ -1146,6 +1146,71 @@ impl Schematic {
         })
     }
 
+    /// Copy an arbitrary selection of components and wires into one clipboard
+    /// fragment. Selected wires pull in both endpoint components (detached wires
+    /// are skipped); wires whose both endpoints are selected components are
+    /// included automatically.
+    pub fn copy_selection_fragment(
+        &self,
+        component_ids: &[usize],
+        wire_ids: &[usize],
+    ) -> Option<SchematicFragment> {
+        use std::collections::BTreeSet;
+        let mut base: BTreeSet<usize> = component_ids
+            .iter()
+            .copied()
+            .filter(|&id| id < self.components.len())
+            .collect();
+        if base.is_empty() && wire_ids.is_empty() {
+            return None;
+        }
+        let mut wires: Vec<Wire> = Vec::new();
+        let mut wire_seen: BTreeSet<usize> = BTreeSet::new();
+        for &wi in wire_ids {
+            if let Some(w) = self.wires.get(wi) {
+                if w.is_detached() {
+                    continue;
+                }
+                if base.contains(&w.from.element) && base.contains(&w.to.element) {
+                    if wire_seen.insert(wi) {
+                        wires.push(w.clone());
+                    }
+                } else {
+                    base.insert(w.from.element);
+                    base.insert(w.to.element);
+                    if wire_seen.insert(wi) {
+                        wires.push(w.clone());
+                    }
+                }
+            }
+        }
+        // Wires connecting two selected components belong to the copied subcircuit.
+        let original_base: BTreeSet<usize> = component_ids
+            .iter()
+            .copied()
+            .filter(|id| base.contains(id))
+            .collect();
+        for (wi, w) in self.wires.iter().enumerate() {
+            if w.is_detached() || wire_seen.contains(&wi) {
+                continue;
+            }
+            if original_base.contains(&w.from.element) && original_base.contains(&w.to.element) {
+                base.insert(w.from.element);
+                base.insert(w.to.element);
+                wire_seen.insert(wi);
+                wires.push(w.clone());
+            }
+        }
+        let components: Vec<Component> = base
+            .into_iter()
+            .filter_map(|id| self.components.get(id).cloned())
+            .collect();
+        if components.is_empty() {
+            return None;
+        }
+        Some(SchematicFragment { components, wires })
+    }
+
     /// Paste a fragment shifted by `offset` (schematic units). Components get
     /// fresh sequential ids and reference designators, wires are remapped to
     /// the new elements and detached endpoints shift together with them.

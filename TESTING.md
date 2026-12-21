@@ -37,6 +37,15 @@ cargo build --release --locked
 - Copy/paste/duplicate: select a component and press `Ctrl+C`, `Ctrl+V` (R1 →
   R2/R3, pasted at +40/+40 each time), `Ctrl+D`; select a wire and copy/paste
   to duplicate both endpoint components and the wire. Undo reverts each paste.
+- Multi-select and marquee: click one component, Shift+click a second; drag on
+  an empty part of the sheet to enclose several components with the blue
+  rectangle (Shift+drag adds to current selection); `Ctrl+A` selects everything.
+  Drag a selected component — the whole group moves; `R` rotates the group,
+  arrows nudge it, `Delete` removes it, copy/paste duplicates the group with its
+  internal wires. Pan with the middle mouse button or Space+drag.
+- Save dialogs: `New folder` creates a unique folder in the current directory;
+  saving/exporting over an existing file first shows an amber warning and
+  requires clicking **Overwrite**.
 - Unsaved guard and recent files: modify a schematic → New/Open or close the
   window asks Save / Discard / Cancel (Esc cancels); after saving or opening a
   file it appears on the start screen under recent files.
@@ -271,8 +280,9 @@ cargo build --release --locked
   omitted from `.ewb`.
 - **Packages**: Windows MSI/zip are unsigned; macOS DMG is open-only/unsigned
   (no Developer ID/notarization); Linux packages are `.deb`/`.rpm`/`tar.gz`.
-- **UI details**: file dialogs have no search or new-folder button; drag & drop
-  works.
+- **UI details**: file dialogs support direct path entry and a New folder
+  button (overwrite confirmation in Save), but have no search/filter; drag &
+  drop works.
 - **CLI/MCP (preview)**: early agent interfaces; API/tool stability is not
   guaranteed. MCP uses stdio only.
 

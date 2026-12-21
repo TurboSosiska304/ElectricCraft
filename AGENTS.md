@@ -75,6 +75,10 @@ dist/       built release binaries
   `values[0]` (`0` V, `1` A, `2` Ω) and inserts an ammeter branch in current
   mode; Oscilloscope (`Instrument(4)`) uses pins 0..3 as probe channels.
   Preserve these conventions in `.ecsch` and when extending the netlist/UI.
+- Selection is single primary (`App.selection`) plus `additional_selection`;
+  Shift+click and rubber-band marquee fill both. Group operations (drag, copy,
+  paste, duplicate, rotate, nudge, delete) must include every selected item and
+  clear `additional_selection` when replacing a selection.
 - Wires support press-and-hold pin-to-pin drag and non-destructive detaching
   (`free_from`/`free_to` on `Wire`), preserved in `.ecsch`, ignored by
   simulation/nets and omitted from `.ewb` export. `Shift+Delete` deletes a

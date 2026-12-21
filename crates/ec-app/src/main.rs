@@ -80,9 +80,17 @@ enum Tool {
 
 struct DragState {
     id: usize,
+    ids: Vec<usize>,
     start_cursor: Vec2,
     applied: Point,
     pushed: bool,
+}
+
+/// Rubber-band rectangle selection dragged on the empty sheet.
+#[derive(Clone)]
+struct MarqueeState {
+    start_world: Vec2,
+    additive: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -105,6 +113,7 @@ struct SaveDialog {
     filename: String,
     format: SaveFormat,
     error: Option<String>,
+    overwrite_prompt: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -129,6 +138,56 @@ struct PickerEntry {
     path: PathBuf,
     is_dir: bool,
     size: u64,
+}
+
+fn save_target_path(sd: &SaveDialog) -> Result<PathBuf, String> {
+    let mut fname = sd.filename.trim().to_string();
+    if fname.is_empty() {
+        return Err("Filename is empty".to_string());
+    }
+    let ext = match sd.format {
+        SaveFormat::Ecsch => "ecsch",
+        SaveFormat::Ewb => "ewb",
+    };
+    if !fname.to_ascii_lowercase().ends_with(&format!(".{ext}")) {
+        fname.push_str(&format!(".{ext}"));
+    }
+    if fname.contains('/') || fname.contains('\\') {
+        return Err("Filename must not contain path separators".to_string());
+    }
+    Ok(sd.dir.join(fname))
+}
+
+/// Returns true when the save dialog should perform the save; if the target
+/// exists and this is the first press, arms the overwrite prompt and returns false.
+fn save_dialog_button_pressed(sd: &mut SaveDialog) -> bool {
+    let target_exists = save_target_path(sd).map(|p| p.exists()).unwrap_or(false);
+    if target_exists && !sd.overwrite_prompt {
+        sd.overwrite_prompt = true;
+        false
+    } else {
+        true
+    }
+}
+
+fn create_unique_folder(dir: &Path) -> Result<PathBuf, String> {
+    if !dir.is_dir() {
+        return Err(format!("Directory not found: {}", dir.display()));
+    }
+    for n in 1..=9999 {
+        let name = if n == 1 {
+            "new_folder".to_string()
+        } else {
+            format!("new_folder_{n}")
+        };
+        let path = dir.join(name);
+        if !path.exists() {
+            std::fs::create_dir(&path)
+                .map_err(|e| format!("Cannot create {}: {e}", path.display()))?;
+            return Ok(path);
+        }
+    }
+    Err("Could not find a free folder name".to_string())
 }
 
 fn list_entries(dir: &Path) -> (Vec<PickerEntry>, Option<String>) {
@@ -754,6 +813,8 @@ struct App {
     picker: Picker,
     view: ViewState,
     selection: Option<Selection>,
+    additional_selection: Vec<Selection>,
+    marquee: Option<MarqueeState>,
     palette_group: catalog::PartGroup,
     show_grid: bool,
     left_open: bool,
@@ -977,6 +1038,8 @@ impl App {
             picker: Picker::new(),
             view: ViewState::default(),
             selection: None,
+            additional_selection: Vec::new(),
+            marquee: None,
             palette_group: catalog::PartGroup::Basic,
             show_grid: false,
             left_open: true,
@@ -1085,6 +1148,8 @@ impl App {
                 self.auto_fit = true;
                 self.last_canvas = None;
                 self.selection = None;
+                self.additional_selection.clear();
+                self.marquee = None;
                 self.tool = Tool::Select;
                 self.wire_start = None;
                 self.wire_drag_pin = false;
@@ -1575,6 +1640,8 @@ impl App {
         self.auto_fit = true;
         self.last_canvas = None;
         self.selection = None;
+        self.additional_selection.clear();
+        self.marquee = None;
         self.tool = Tool::Select;
         self.wire_start = None;
         self.wire_drag_pin = false;
@@ -1761,8 +1828,55 @@ impl App {
 
     // ───────────── clipboard / duplicate ─────────────
 
+    fn selected_components(&self) -> Vec<usize> {
+        selection_components(self.selection, &self.additional_selection)
+    }
+
+    fn selected_wires(&self) -> Vec<usize> {
+        selection_wires(self.selection, &self.additional_selection)
+    }
+
+    fn selected_fragment(&self) -> Option<ec_core::SchematicFragment> {
+        let doc = self.doc.as_ref()?;
+        doc.schematic.copy_selection_fragment(
+            &self.selected_components(),
+            &self.selected_wires(),
+        )
+    }
+
+    fn clear_selection_state(&mut self) {
+        self.selection = None;
+        self.additional_selection.clear();
+        self.marquee = None;
+    }
+
+    fn select_all(&mut self) {
+        let Some(doc) = self.doc.as_ref() else { return };
+        let mut items: Vec<Selection> = doc
+            .schematic
+            .components
+            .iter()
+            .filter(|c| !c.is_node_marker())
+            .map(|c| Selection::Component(c.id))
+            .collect();
+        items.extend((0..doc.schematic.wires.len()).map(Selection::Wire));
+        let n = items.len();
+        if n == 0 {
+            self.status = tr(self.lang, "Nothing to select", "Нечего выделить").to_string();
+            return;
+        }
+        selection_set(&mut self.selection, &mut self.additional_selection, items);
+        self.status = format!(
+            "{}: {n} {}",
+            tr(self.lang, "Selected", "Выбрано"),
+            tr(self.lang, "item(s)", "элемент(ов)")
+        );
+        self.tool = Tool::Select;
+        self.wire_start = None;
+    }
+
     fn copy_selection(&mut self) {
-        let Some(sel) = self.selection else {
+        let Some(fragment) = self.selected_fragment() else {
             self.status = tr(
                 self.lang,
                 "Select a component or wire to copy",
@@ -1771,37 +1885,20 @@ impl App {
             .to_string();
             return;
         };
-        let Some(doc) = self.doc.as_ref() else { return };
-        let fragment = match sel {
-            Selection::Component(id) => doc.schematic.copy_component_fragment(id),
-            Selection::Wire(i) => doc.schematic.copy_wire_fragment(i),
-        };
-        match fragment {
-            Some(fragment) => {
-                let ncomp = fragment.components.len();
-                let nwires = fragment.wires.len();
-                self.clipboard = Some(ClipboardState {
-                    fragment,
-                    paste_count: 0,
-                });
-                self.status = format!(
-                    "{}: {} {}, {} {}",
-                    tr(self.lang, "Copied", "Скопировано"),
-                    ncomp,
-                    tr(self.lang, "component(s)", "компонент(ов)"),
-                    nwires,
-                    tr(self.lang, "wire(s)", "провод(ов)"),
-                );
-            }
-            None => {
-                self.status = tr(
-                    self.lang,
-                    "Cannot copy a detached or incomplete wire; select a component or an attached wire",
-                    "Нельзя скопировать отсоединённый или неполный провод; выберите компонент или подключённый провод",
-                )
-                .to_string();
-            }
-        }
+        let ncomp = fragment.components.len();
+        let nwires = fragment.wires.len();
+        self.clipboard = Some(ClipboardState {
+            fragment,
+            paste_count: 0,
+        });
+        self.status = format!(
+            "{}: {} {}, {} {}",
+            tr(self.lang, "Copied", "Скопировано"),
+            ncomp,
+            tr(self.lang, "component(s)", "компонент(ов)"),
+            nwires,
+            tr(self.lang, "wire(s)", "провод(ов)"),
+        );
     }
 
     fn paste_clipboard(&mut self) {
@@ -1834,11 +1931,15 @@ impl App {
             .unwrap_or_default();
         let ncomp = clip.fragment.components.len();
         let nwires = clip.fragment.wires.len();
-        if let Some(&first) = new_ids.first() {
-            self.selection = Some(Selection::Component(first));
-        } else {
-            self.selection = None;
-        }
+        selection_set(
+            &mut self.selection,
+            &mut self.additional_selection,
+            new_ids
+                .iter()
+                .map(|&id| Selection::Component(id))
+                .collect(),
+        );
+        self.marquee = None;
         self.tool = Tool::Select;
         self.wire_start = None;
         self.drag = None;
@@ -1865,20 +1966,13 @@ impl App {
     }
 
     fn edit_duplicate(&mut self) {
-        let Some(Selection::Component(id)) = self.selection else {
+        let Some(fragment) = self.selected_fragment() else {
             self.status = tr(
                 self.lang,
-                "Select a component to duplicate (Ctrl+D)",
-                "Выберите компонент для дублирования (Ctrl+D)",
+                "Select a component or wire to duplicate (Ctrl+D)",
+                "Выберите компонент или провод для дублирования (Ctrl+D)",
             )
             .to_string();
-            return;
-        };
-        let Some(fragment) = self
-            .doc
-            .as_ref()
-            .and_then(|d| d.schematic.copy_component_fragment(id))
-        else {
             return;
         };
         self.push_undo();
@@ -1887,19 +1981,16 @@ impl App {
             .as_mut()
             .map(|d| d.schematic.paste_fragment(&fragment, Point::new(40, 40)))
             .unwrap_or_default();
-        if let Some(&new_id) = new_ids.first() {
-            self.selection = Some(Selection::Component(new_id));
-            let name = self
-                .doc
-                .as_ref()
-                .and_then(|d| d.schematic.element(new_id))
-                .map(|c| c.ref_id.clone())
-                .unwrap_or_default();
-            self.status = format!(
-                "{} {name}",
-                tr(self.lang, "Duplicated as", "Создана копия")
-            );
-        }
+        let ncomp = new_ids.len();
+        selection_set(
+            &mut self.selection,
+            &mut self.additional_selection,
+            new_ids
+                .iter()
+                .map(|&id| Selection::Component(id))
+                .collect(),
+        );
+        self.marquee = None;
         self.tool = Tool::Select;
         self.wire_start = None;
         self.drag = None;
@@ -1915,6 +2006,11 @@ impl App {
             let sch = self.doc.as_ref().map(|d| d.schematic.clone());
             run_simulation(&mut self.sim, sch.as_ref());
         }
+        self.status = format!(
+            "{}: {ncomp} {}",
+            tr(self.lang, "Duplicated", "Создана копия"),
+            tr(self.lang, "component(s)", "компонент(ов)")
+        );
     }
 
     fn open_picker(&mut self) {
@@ -1954,6 +2050,8 @@ impl App {
             doc.modified = true;
         }
         self.selection = None;
+        self.additional_selection.clear();
+        self.marquee = None;
         self.drag = None;
         self.wire_drag = None;
         self.wire_end_drag = None;
@@ -1974,6 +2072,8 @@ impl App {
             doc.modified = true;
         }
         self.selection = None;
+        self.additional_selection.clear();
+        self.marquee = None;
         self.drag = None;
         self.wire_drag = None;
         self.wire_end_drag = None;
@@ -1986,38 +2086,27 @@ impl App {
     }
 
     fn edit_delete(&mut self) {
-        let Some(sel) = self.selection else { return };
+        let comps = self.selected_components();
+        let wires = self.selected_wires();
+        if comps.is_empty() && wires.is_empty() {
+            return;
+        }
         if self.doc.is_none() {
             return;
         }
         self.push_undo();
-        let msg;
+        let ncomp = comps.len();
+        let nwire = wires.len();
         if let Some(doc) = &mut self.doc {
-            match sel {
-                Selection::Component(id) => {
-                    let name = doc
-                        .schematic
-                        .element(id)
-                        .map(|c| {
-                            if c.ref_id.is_empty() {
-                                format!("#{id}")
-                            } else {
-                                c.ref_id.clone()
-                            }
-                        })
-                        .unwrap_or_default();
-                    doc.schematic.remove_component(id);
-                    msg = format!("Deleted {name}");
-                }
-                Selection::Wire(i) => {
-                    doc.schematic.remove_wire(i);
-                    msg = "Deleted wire".to_string();
-                }
+            for &wi in wires.iter().rev() {
+                doc.schematic.remove_wire(wi);
             }
-        } else {
-            return;
+            for &id in comps.iter().rev() {
+                doc.schematic.remove_component(id);
+            }
         }
-        self.selection = None;
+        self.clear_selection_state();
+        self.tool = Tool::Select;
         self.wire_start = None;
         self.wire_drag_pin = false;
         self.wire_end_drag = None;
@@ -2025,43 +2114,42 @@ impl App {
         self.wire_color_popup = None;
         self.component_props = None;
         self.mark_changed();
-        self.status = msg;
+        self.status = format!(
+            "{}: {} {}, {} {}",
+            tr(self.lang, "Deleted", "Удалено"),
+            ncomp,
+            tr(self.lang, "component(s)", "компонент(ов)"),
+            nwire,
+            tr(self.lang, "wire(s)", "провод(ов)"),
+        );
     }
 
-    /// Delete the selected component but keep its wires as dangling wires
+    /// Delete selected components but keep their wires as dangling wires
     /// (their former pin ends become free endpoints at the old pin positions).
     fn edit_delete_preserve_wires(&mut self) {
-        let Some(Selection::Component(id)) = self.selection else {
+        let mut comps = self.selected_components();
+        let wires = self.selected_wires();
+        if comps.is_empty() {
             self.edit_delete();
             return;
-        };
+        }
         if self.doc.is_none() {
             return;
         }
         self.push_undo();
-        let msg;
+        comps.sort_unstable();
+        let ncomp = comps.len();
+        let mut detached = 0usize;
         if let Some(doc) = &mut self.doc {
-            let name = doc
-                .schematic
-                .element(id)
-                .map(|c| {
-                    if c.ref_id.is_empty() {
-                        format!("#{id}")
-                    } else {
-                        c.ref_id.clone()
-                    }
-                })
-                .unwrap_or_default();
-            let detached = doc.schematic.remove_component_detach_wires(id);
-            msg = format!(
-                "{} {name} — {} {detached}",
-                tr(self.lang, "Deleted", "Удалён"),
-                tr(self.lang, "wires detached:", "проводов отсоединено:"),
-            );
-        } else {
-            return;
+            for &wi in wires.iter().rev() {
+                doc.schematic.remove_wire(wi);
+            }
+            for &id in comps.iter().rev() {
+                detached += doc.schematic.remove_component_detach_wires(id);
+            }
         }
-        self.selection = None;
+        self.clear_selection_state();
+        self.tool = Tool::Select;
         self.wire_start = None;
         self.wire_drag_pin = false;
         self.wire_end_drag = None;
@@ -2069,38 +2157,59 @@ impl App {
         self.wire_color_popup = None;
         self.component_props = None;
         self.mark_changed();
-        self.status = msg;
+        self.status = format!(
+            "{}: {} {} — {} {}",
+            tr(self.lang, "Deleted", "Удалено"),
+            ncomp,
+            tr(self.lang, "component(s)", "компонент(ов)"),
+            tr(self.lang, "wires detached:", "проводов отсоединено:"),
+            detached
+        );
     }
 
-    fn edit_rotate(&mut self, id: usize) {
-        let can = self
-            .doc
-            .as_ref()
-            .and_then(|d| d.schematic.element(id))
-            .map(|c| matches!(c.kind, ElementKind::Builtin(pn) if !matches!(pn, 8 | 9 | 39)))
-            .unwrap_or(false);
-        if !can {
+    fn edit_rotate_selection(&mut self) {
+        let ids = self.selected_components();
+        let can_rotate: Vec<usize> = ids
+            .into_iter()
+            .filter(|&id| {
+                self.doc
+                    .as_ref()
+                    .and_then(|d| d.schematic.element(id))
+                    .map(|c| matches!(c.kind, ElementKind::Builtin(pn) if !matches!(pn, 8 | 9 | 39)))
+                    .unwrap_or(false)
+            })
+            .collect();
+        if can_rotate.is_empty() {
             return;
         }
         self.push_undo();
         if let Some(doc) = &mut self.doc {
-            doc.schematic.rotate_component(id);
+            for id in &can_rotate {
+                doc.schematic.rotate_component(*id);
+            }
         }
         self.mark_changed();
-        self.status = "Rotated component".to_string();
+        self.status = format!(
+            "{}: {} {}",
+            tr(self.lang, "Rotated", "Повёрнуто"),
+            can_rotate.len(),
+            tr(self.lang, "component(s)", "компонент(ов)")
+        );
     }
 
     fn edit_nudge(&mut self, dx: i32, dy: i32) {
-        let Some(Selection::Component(id)) = self.selection else { return };
-        if self.doc.is_none() {
+        let ids = self.selected_components();
+        if ids.is_empty() || self.doc.is_none() {
             return;
         }
         self.push_undo();
         if let Some(doc) = &mut self.doc {
-            doc.schematic.translate_component(id, dx, dy);
+            for id in &ids {
+                doc.schematic.translate_component(*id, dx, dy);
+            }
         }
         self.mark_changed();
-        self.status = format!("Moved by ({dx}, {dy})");
+        self.status = format!("Moved {} component(s) by ({dx}, {dy})", ids.len());
     }
 
     fn open_save_dialog(&mut self, format: SaveFormat) {
@@ -2132,6 +2241,7 @@ impl App {
             filename: format!("{stem}.{ext}"),
             format,
             error: None,
+            overwrite_prompt: false,
         });
     }
 
@@ -2171,21 +2281,7 @@ impl App {
 
     fn perform_save(&mut self, sd: &SaveDialog) -> Result<PathBuf, String> {
         let doc = self.doc.as_ref().ok_or_else(|| "No schematic loaded".to_string())?;
-        let mut fname = sd.filename.trim().to_string();
-        if fname.is_empty() {
-            return Err("Filename is empty".to_string());
-        }
-        let ext = match sd.format {
-            SaveFormat::Ecsch => "ecsch",
-            SaveFormat::Ewb => "ewb",
-        };
-        if !fname.to_ascii_lowercase().ends_with(&format!(".{ext}")) {
-            fname.push_str(&format!(".{ext}"));
-        }
-        if fname.contains('/') {
-            return Err("Filename must not contain '/'".to_string());
-        }
-        let path = sd.dir.join(&fname);
+        let path = save_target_path(sd)?;
         match sd.format {
             SaveFormat::Ecsch => {
                 project::save_project(&path, &doc.schematic, &doc.description)?;
@@ -2252,6 +2348,7 @@ impl App {
         let mut copy = false;
         let mut paste = false;
         let mut duplicate = false;
+        let mut select_all = false;
         let mut help = false;
         let mut settings_toggle = false;
         let mut nudge = (0i32, 0i32);
@@ -2330,6 +2427,9 @@ impl App {
                     if i.key_pressed(egui::Key::D) {
                         duplicate = true;
                     }
+                    if i.key_pressed(egui::Key::A) {
+                        select_all = true;
+                    }
                 }
             }
         });
@@ -2383,6 +2483,7 @@ impl App {
         }
         if esc {
             self.palette_drag = None;
+            self.marquee = None;
             if self.pending_action.is_some() {
                 self.pending_action = None;
                 self.after_save_action = None;
@@ -2422,8 +2523,9 @@ impl App {
                 self.wire_drag = None;
             } else if self.error.is_some() {
                 self.error = None;
-            } else {
+            } else if self.selection.is_some() || !self.additional_selection.is_empty() {
                 self.selection = None;
+                self.additional_selection.clear();
             }
         }
         if open && !self.picker.open {
@@ -2450,8 +2552,8 @@ impl App {
         if r_key {
             if let Tool::Place(_) = self.tool {
                 self.place_rotation = (self.place_rotation + 1) % 4;
-            } else if let Some(Selection::Component(id)) = self.selection {
-                self.edit_rotate(id);
+            } else if !self.selected_components().is_empty() {
+                self.edit_rotate_selection();
             }
         }
         if delete {
@@ -2488,6 +2590,9 @@ impl App {
         if duplicate {
             self.edit_duplicate();
         }
+        if select_all {
+            self.select_all();
+        }
     }
 
     fn handle_dropped(&mut self, ctx: &egui::Context) {
@@ -2506,6 +2611,10 @@ impl App {
 
     fn selection_context(&self) -> Option<String> {
         let doc = self.doc.as_ref()?;
+        let count = self.selected_components().len() + self.selected_wires().len();
+        if count > 1 {
+            return Some(format!("Selected {count} items"));
+        }
         match self.selection? {
             Selection::Component(id) => {
                 let c = doc.schematic.element(id)?;
@@ -3201,8 +3310,8 @@ impl App {
                     if tb_button(ui, tr(lang, "Rotate", "Поворот"), false, tr(lang, "Rotate placement ghost or selected component (R)", "Повернуть размещаемый или выбранный компонент (R)")).clicked() {
                         if let Tool::Place(_) = self.tool {
                             self.place_rotation = (self.place_rotation + 1) % 4;
-                        } else if let Some(Selection::Component(id)) = self.selection {
-                            self.edit_rotate(id);
+                        } else if !self.selected_components().is_empty() {
+                            self.edit_rotate_selection();
                         }
                     }
                     if tb_button(ui, tr(lang, "Delete", "Удалить"), false, tr(lang, "Delete selected component or wire (Del); Shift+Del keeps attached wires as detached", "Удалить выбранный компонент или провод (Del); Shift+Del оставляет подключённые провода отсоединёнными")).clicked() {
@@ -3409,6 +3518,7 @@ impl App {
         let mut collapse_left = false;
         if self.left_open {
             let mut left_selection = self.selection;
+            let mut left_extra = self.additional_selection.clone();
             let mut center_comp = false;
             egui::SidePanel::left("browser")
                 .default_width(282.0)
@@ -3518,7 +3628,11 @@ impl App {
                                     if c.is_node_marker() {
                                         continue;
                                     }
-                                    let selected = left_selection == Some(Selection::Component(c.id));
+                                    let selected = selection_has(
+                                        left_selection,
+                                        &left_extra,
+                                        Selection::Component(c.id),
+                                    );
                                     let fill = if selected { ACCENT_DIM } else { Color32::TRANSPARENT };
                                     let resp = ui.add(
                                         egui::Button::new(
@@ -3542,8 +3656,20 @@ impl App {
                                         .min_size(Vec2::new(ui.available_width(), 22.0)),
                                     );
                                     if resp.clicked() {
-                                        left_selection = Some(Selection::Component(c.id));
-                                        center_comp = true;
+                                        if ui.input(|i| i.modifiers.shift) {
+                                            selection_toggle(
+                                                &mut left_selection,
+                                                &mut left_extra,
+                                                Selection::Component(c.id),
+                                            );
+                                        } else {
+                                            selection_set(
+                                                &mut left_selection,
+                                                &mut left_extra,
+                                                vec![Selection::Component(c.id)],
+                                            );
+                                            center_comp = true;
+                                        }
                                     }
                                 }
                             });
@@ -3559,6 +3685,7 @@ impl App {
                     }
                 });
             self.selection = left_selection;
+            self.additional_selection = left_extra;
             if center_comp {
                 do_center = true;
             }
@@ -3613,6 +3740,8 @@ impl App {
                 doc: doc_opt,
                 view,
                 selection,
+                additional_selection,
+                marquee,
                 tool,
                 place_rotation,
                 wire_start,
@@ -3767,7 +3896,8 @@ impl App {
                                     redo_stack.clear();
                                     doc.modified = true;
                                     sch.set_wire_end_free(wi, from_side, pos);
-                                    *selection = Some(Selection::Wire(wi));
+                                    selection_set(selection, additional_selection, vec![Selection::Wire(wi)]);
+                                    *marquee = None;
                                     *wire_end_drag = Some(WireEndDrag {
                                         wire: wi,
                                         from_side,
@@ -3791,10 +3921,26 @@ impl App {
                                     && hit_pin_at(sch, w, 10.0 / xf.zoom).is_some();
                                 if !pin_grabbed {
                                     if let Some(id) = hit_component_at(sch, w) {
-                                        if let Some(c) = sch.element(id) {
-                                            let _ = c;
+                                        if sch.element(id).is_some() {
+                                            let ids = if selection_has(
+                                                *selection,
+                                                additional_selection,
+                                                Selection::Component(id),
+                                            ) {
+                                                let ids = selection_components(*selection, additional_selection);
+                                                if ids.is_empty() { vec![id] } else { ids }
+                                            } else {
+                                                selection_set(
+                                                    selection,
+                                                    additional_selection,
+                                                    vec![Selection::Component(id)],
+                                                );
+                                                vec![id]
+                                            };
+                                            *marquee = None;
                                             *drag = Some(DragState {
                                                 id,
+                                                ids,
                                                 start_cursor: w,
                                                 applied: Point::new(0, 0),
                                                 pushed: false,
@@ -3806,7 +3952,8 @@ impl App {
                                             let horizontal = pts[seg].y == pts[seg + 1].y;
                                             let vertical = pts[seg].x == pts[seg + 1].x;
                                             if horizontal || vertical {
-                                                *selection = Some(Selection::Wire(wi));
+                                                selection_set(selection, additional_selection, vec![Selection::Wire(wi)]);
+                                                *marquee = None;
                                                 *wire_drag = Some(WireDrag {
                                                     wire: wi,
                                                     seg,
@@ -3834,6 +3981,21 @@ impl App {
                                     *drag = None;
                                     *wire_drag = None;
                                 }
+                            }
+                            // Empty-sheet drag in Select starts a rubber-band marquee
+                            // (Shift adds to the current selection).
+                            if *tool == Tool::Select
+                                && drag.is_none()
+                                && wire_drag.is_none()
+                                && wire_end_drag.is_none()
+                                && wire_start.is_none()
+                                && !*wire_drag_pin
+                            {
+                                *marquee = Some(MarqueeState {
+                                    start_world: w,
+                                    additive: ui.input(|i| i.modifiers.shift),
+                                });
+                                *auto_fit = false;
                             }
                         }
                     }
@@ -3928,7 +4090,11 @@ impl App {
                                     doc.modified = true;
                                     d.pushed = true;
                                 }
-                                sch.translate_component(d.id, ddx, ddy);
+                                for &cid in &d.ids {
+                                    if cid < sch.components.len() {
+                                        sch.translate_component(cid, ddx, ddy);
+                                    }
+                                }
                                 d.applied = Point::new(sdx, sdy);
                                 *auto_fit = false;
                             }
@@ -3938,29 +4104,86 @@ impl App {
                         {
                             if d.pushed {
                                 doc.nets = sch.nets();
+                                let moved = d.ids.len();
                                 let name = sch
                                     .element(d.id)
                                     .map(|c| c.ref_id.clone())
                                     .unwrap_or_default();
-                                status_override = Some(format!("Moved {name}"));
+                                status_override = if moved > 1 {
+                                    Some(format!("Moved {moved} components"))
+                                } else {
+                                    Some(format!("Moved {name}"))
+                                };
                             }
                             *drag = None;
                         }
                     }
 
-                    // Panning: middle mouse, or primary drag on empty canvas in Select mode.
-                    let press_on_pin = combined_mode
-                        && *tool == Tool::Select
-                        && ui
-                            .input(|i| i.pointer.press_origin())
-                            .map(|p| hit_pin_at(sch, xf.world(p), 10.0 / xf.zoom).is_some())
-                            .unwrap_or(false);
+                    // Rubber-band selection release: pick components/wires fully inside.
+                    if let Some(mq) = marquee.as_ref() {
+                        let released = response.drag_stopped_by(egui::PointerButton::Primary)
+                            || !response.dragged_by(egui::PointerButton::Primary);
+                        if released {
+                            let mq = mq.clone();
+                            let end_w = response
+                                .interact_pointer_pos()
+                                .or(pointer)
+                                .map(|p| xf.world(p))
+                                .unwrap_or(mq.start_world);
+                            let min = mq.start_world.min(end_w);
+                            let max = mq.start_world.max(end_w);
+                            let mut items: Vec<Selection> = Vec::new();
+                            let dragged = (max.x - min.x).abs() > 1.0 || (max.y - min.y).abs() > 1.0;
+                            if dragged {
+                                for c in &sch.components {
+                                    if c.is_node_marker() {
+                                        continue;
+                                    }
+                                    let (bmin, bmax) = symbols::component_bounds(sch, c);
+                                    if bmin.x >= min.x && bmax.x <= max.x
+                                        && bmin.y >= min.y && bmax.y <= max.y
+                                    {
+                                        items.push(Selection::Component(c.id));
+                                    }
+                                }
+                                for (wi, wire) in sch.wires.iter().enumerate() {
+                                    let pts = sch.wire_points_with(wire, |el, pin| {
+                                        sch.pin_position(el, pin)
+                                    });
+                                    if !pts.is_empty()
+                                        && pts.iter().all(|p| {
+                                            let x = p.x as f32;
+                                            let y = p.y as f32;
+                                            x >= min.x && x <= max.x && y >= min.y && y <= max.y
+                                        })
+                                    {
+                                        items.push(Selection::Wire(wi));
+                                    }
+                                }
+                            }
+                            if mq.additive {
+                                selection_add(selection, additional_selection, items.clone());
+                            } else {
+                                selection_set(selection, additional_selection, items.clone());
+                            }
+                            status_override = Some(if items.is_empty() {
+                                "Selection cleared".to_string()
+                            } else {
+                                format!("Selected {} item(s)", items.len())
+                            });
+                            *marquee = None;
+                        }
+                    }
+
+                    // Panning: middle mouse, or Space + primary drag.
+                    let space_down = ui.input(|i| i.key_down(egui::Key::Space));
                     if response.dragged_by(egui::PointerButton::Middle)
-                        || (response.dragged_by(egui::PointerButton::Primary)
+                        || (space_down
+                            && response.dragged_by(egui::PointerButton::Primary)
                             && drag.is_none()
                             && wire_drag.is_none()
                             && wire_end_drag.is_none()
-                            && !press_on_pin
+                            && marquee.is_none()
                             && *tool == Tool::Select)
                     {
                         *auto_fit = false;
@@ -4012,7 +4235,7 @@ impl App {
                                         doc.modified = true;
                                         let wi = sch.add_wire(start, ep);
                                         doc.nets = sch.nets();
-                                        *selection = Some(Selection::Wire(wi));
+                                        selection_set(selection, additional_selection, vec![Selection::Wire(wi)]);
                                         status_override = Some("Wire added".to_string());
                                     }
                                 }
@@ -4039,7 +4262,7 @@ impl App {
                         {
                             let w = xf.world(p);
                             if let Some(wi) = hit_wire_at(sch, w, 6.0 / xf.zoom) {
-                                *selection = Some(Selection::Wire(wi));
+                                selection_set(selection, additional_selection, vec![Selection::Wire(wi)]);
                                 open_wire_menu = Some((wi, p));
                             }
                         }
@@ -4068,7 +4291,7 @@ impl App {
                                         doc.modified = true;
                                         let wi = sch.add_wire(start, ep);
                                         doc.nets = sch.nets();
-                                        *selection = Some(Selection::Wire(wi));
+                                        selection_set(selection, additional_selection, vec![Selection::Wire(wi)]);
                                         *wire_start = None;
                                         *wire_drag_pin = false;
                                         status_override = Some("Wire added".to_string());
@@ -4097,7 +4320,7 @@ impl App {
                                         Some(start) => {
                                             let wi = sch.add_wire(start, ep);
                                             doc.nets = sch.nets();
-                                            *selection = Some(Selection::Wire(wi));
+                                            selection_set(selection, additional_selection, vec![Selection::Wire(wi)]);
                                             *wire_start = None;
                                             *wire_drag_pin = false;
                                             status_override = Some(
@@ -4113,12 +4336,23 @@ impl App {
                         } else {
                             match *tool {
                                 Tool::Select => {
+                                    let shift = ui.input(|i| i.modifiers.shift);
                                     if let Some(id) = hovered_comp {
-                                        *selection = Some(Selection::Component(id));
+                                        let sel = Selection::Component(id);
+                                        if shift {
+                                            selection_toggle(selection, additional_selection, sel);
+                                        } else {
+                                            selection_set(selection, additional_selection, vec![sel]);
+                                        }
                                     } else if let Some(i) = hovered_wire {
-                                        *selection = Some(Selection::Wire(i));
-                                    } else {
-                                        *selection = None;
+                                        let sel = Selection::Wire(i);
+                                        if shift {
+                                            selection_toggle(selection, additional_selection, sel);
+                                        } else {
+                                            selection_set(selection, additional_selection, vec![sel]);
+                                        }
+                                    } else if !shift {
+                                        selection_set(selection, additional_selection, Vec::new());
                                     }
                                 }
                                 Tool::Place(item) => {
@@ -4134,7 +4368,7 @@ impl App {
                                         let new_id =
                                             place_palette_item(sch, item, pos, *place_rotation);
                                         doc.nets = sch.nets();
-                                        *selection = Some(Selection::Component(new_id));
+                                        selection_set(selection, additional_selection, vec![Selection::Component(new_id)]);
                                         let name = sch
                                             .element(new_id)
                                             .map(|c| c.ref_id.clone())
@@ -4160,7 +4394,7 @@ impl App {
                     {
                         if let Some(i) = hovered_wire {
                             if let Some(w) = sch.wires.get(i) {
-                                *selection = Some(Selection::Wire(i));
+                                selection_set(selection, additional_selection, vec![Selection::Wire(i)]);
                                 let pos = response
                                     .interact_pointer_pos()
                                     .unwrap_or_else(|| rect.center());
@@ -4195,7 +4429,7 @@ impl App {
                     {
                         if let Some(id) = hovered_comp {
                             if let Some(c) = sch.element(id) {
-                                *selection = Some(Selection::Component(id));
+                                selection_set(selection, additional_selection, vec![Selection::Component(id)]);
                                 match c.kind {
                                     ElementKind::Instrument(2) => {
                                         open_fg_req = Some(id);
@@ -4246,7 +4480,11 @@ impl App {
                         if !clip.intersects(r) {
                             continue;
                         }
-                        let selected = *selection == Some(Selection::Component(c.id));
+                        let selected = selection_has(
+                            *selection,
+                            additional_selection,
+                            Selection::Component(c.id),
+                        );
                         let hovered = hovered_comp == Some(c.id) && *tool == Tool::Select;
                         symbols::draw_component(&pctx, sch, c, selected, hovered);
                     }
@@ -4261,7 +4499,11 @@ impl App {
                         if !screen_bbox_hits(&screen, clip) {
                             continue;
                         }
-                        let selected = *selection == Some(Selection::Wire(i));
+                        let selected = selection_has(
+                            *selection,
+                            additional_selection,
+                            Selection::Wire(i),
+                        );
                         let hovered = hovered_wire == Some(i);
                         let base = symbols::wire_display_color(wire);
                         let w_base = (xf.zoom * 1.2).clamp(1.0, 2.4);
@@ -4293,6 +4535,28 @@ impl App {
                                     Stroke::new(1.7_f32, symbols::SELECT),
                                 );
                             }
+                        }
+                    }
+
+                    // Rubber-band marquee overlay.
+                    if let Some(mq) = marquee.as_ref() {
+                        if let Some(p) = pointer {
+                            let cur = xf.world(p);
+                            let r = egui::Rect::from_two_pos(
+                                xf.w(mq.start_world),
+                                xf.w(cur),
+                            );
+                            painter.rect_filled(
+                                r,
+                                CornerRadius::ZERO,
+                                Color32::from_rgba_unmultiplied(56, 189, 248, 28),
+                            );
+                            painter.rect_stroke(
+                                r,
+                                CornerRadius::ZERO,
+                                Stroke::new(1.5_f32, ACCENT),
+                                StrokeKind::Inside,
+                            );
                         }
                     }
 
@@ -4389,7 +4653,7 @@ impl App {
                                     doc.modified = true;
                                     let new_id = place_palette_item(sch, item, pos, 0);
                                     doc.nets = sch.nets();
-                                    *selection = Some(Selection::Component(new_id));
+                                    selection_set(selection, additional_selection, vec![Selection::Component(new_id)]);
                                     *tool = Tool::Select;
                                     *place_rotation = 0;
                                     let name = sch
@@ -4695,6 +4959,15 @@ impl App {
                 }
                 ui.separator();
                 ui.horizontal(|ui| {
+                    if ui.button(tr(lang, "New folder", "Новая папка")).clicked() {
+                        match create_unique_folder(&self.picker.cwd) {
+                            Ok(path) => {
+                                self.picker.set_dir(path);
+                                self.picker.error = None;
+                            }
+                            Err(e) => self.picker.error = Some(e),
+                        }
+                    }
                     if ui.button(tr(lang, "Cancel", "Отмена")).clicked() {
                         close = true;
                     }
@@ -5072,6 +5345,7 @@ impl App {
                         4 => {
                             doc.schematic.remove_wire(menu.wire);
                             self.selection = None;
+                            self.additional_selection.clear();
                             msg = tr(self.lang, "Deleted wire", "Провод удалён").to_string();
                         }
                         _ => {}
@@ -5082,6 +5356,7 @@ impl App {
                 self.mark_changed();
                 if action != 4 {
                     self.selection = Some(Selection::Wire(menu.wire));
+                    self.additional_selection.clear();
                 }
                 self.status = msg;
             }
@@ -8225,7 +8500,8 @@ impl App {
                     let editor_lines: &[&str] = if lang == Lang::Ru {
                         &[
                             "• Палитра сверху: выбери группу, затем компонент → клик по листу ставит его (R — поворот призрака, Esc/ПКМ — выход).",
-                            "• Select: клик — выбор; перетаскивание компонента — перемещение по сетке 10; перетаскивание сегмента провода — развести/обойти провода (шаг 10); стрелки — сдвиг на 10, R — поворот 90°, Del — удалить.",
+                            "• Select: клик — выбор; Shift+клик — добавить/убрать элемент из выделения; протяжка по пустому листу — рамка выделения (Shift+рамка добавляет), Ctrl+A — выделить всё; перетаскивание выбранного компонента двигает всю группу по сетке 10, стрелки — сдвиг, R — поворот, Del — удалить группу. Панорама — средняя кнопка мыши или Space+протяжка.",
+                            "• Перетаскивание сегмента провода — развести/обойти провода (шаг 10).",
                             "• Wire (W): клик по выводу первого компонента, затем по выводу второго — ИЛИ нажмите на вывод, удерживайте кнопку, протяните ко второму выводу и отпустите (в комбинированном режиме это работает и из Выбора).",
                             "• Отсоединить провод, не удаляя его: выделите провод и потяните кружок на его конце с вывода (или Alt+перетащите любой конец) — свободный конец можно перетащить на другой вывод; либо ПКМ по проводу → «Отсоединить от …». Shift+Del удаляет компонент, оставляя его провода отсоединёнными.",
                             "• Двойной клик по компоненту в Select — свойства (Reference, номинал, единицы, Model).",
@@ -8245,7 +8521,8 @@ impl App {
                     } else {
                         &[
                             "• Palette at the top: pick a group, then a component → click the sheet to place it (R rotates the ghost, Esc/right-click cancels).",
-                            "• Select: click to pick; drag a component to move it on the 10-unit grid; drag a wire segment to reroute it (10-unit step); arrows nudge by 10, R rotates 90°, Del deletes.",
+                            "• Select: click to pick; Shift+click adds/removes items; drag on empty sheet for a rubber-band selection (Shift+drag adds), Ctrl+A selects all; dragging a selected component moves the whole group on the 10-unit grid, arrows nudge, R rotates, Del deletes the group. Pan with the middle mouse button or Space+drag.",
+                            "• Drag a wire segment to reroute it (10-unit step).",
                             "• Wire (W): click the first component pin, then the second pin — OR press and hold on a pin, drag to the second pin and release (also works from Select in combined mode).",
                             "• Detach a wire without deleting it: select the wire and drag its endpoint circle off the pin (or Alt+drag any end) — drag the free end onto another pin to reattach; or right-click a wire → Detach from …. Shift+Del deletes a component but keeps its wires as detached wires.",
                             "• Double-click a component in Select mode for properties (Reference, value, units, Model).",
@@ -8306,8 +8583,8 @@ impl App {
                     ui.label(
                         RichText::new(tr(
                             lang,
-                            "Zoom — mouse wheel toward cursor; pan — drag empty space or middle button; Fit/F — fit, Grid/G — grid, Browser/B — component panel.",
-                            "Масштаб — колесо мыши к курсору; панорама — перетаскивание пустого места или средней кнопкой; Fit/F — вписать, Grid/G — сетка, Browser/B — панель компонентов.",
+                            "Zoom — mouse wheel toward cursor; pan — middle mouse button or Space+drag; Fit/F — fit, Grid/G — grid, Browser/B — component panel.",
+                            "Масштаб — колесо мыши к курсору; панорама — средняя кнопка мыши или Space+протяжка; Fit/F — вписать, Grid/G — сетка, Browser/B — панель компонентов.",
                         ))
                         .size(11.5)
                         .color(MUTED),
@@ -8351,6 +8628,7 @@ impl App {
                         };
                         let stem = if stem.is_empty() { "schematic".to_string() } else { stem };
                         sd.filename = format!("{stem}.{new_ext}");
+                        sd.overwrite_prompt = false;
                     }
                 });
                 ui.add_space(4.0);
@@ -8366,7 +8644,7 @@ impl App {
                     }
                     let resp = ui.add(
                         egui::TextEdit::singleline(&mut sd.path_edit)
-                            .desired_width(430.0)
+                            .desired_width(370.0)
                             .font(TextStyle::Monospace),
                     );
                     let go = ui.button(tr(lang, "Go", "Перейти")).clicked()
@@ -8379,6 +8657,7 @@ impl App {
                             let (entries, err) = list_entries(&sd.dir);
                             sd.entries = entries;
                             sd.error = err;
+                            sd.overwrite_prompt = false;
                         } else {
                             sd.error = Some(format!(
                                 "{}: {}",
@@ -8387,15 +8666,42 @@ impl App {
                             ));
                         }
                     }
+                    if ui.button(tr(lang, "New folder", "Новая папка")).clicked() {
+                        match create_unique_folder(&sd.dir) {
+                            Ok(path) => {
+                                sd.dir = path;
+                                sd.path_edit = sd.dir.display().to_string();
+                                let (entries, err) = list_entries(&sd.dir);
+                                sd.entries = entries;
+                                sd.error = err;
+                                sd.overwrite_prompt = false;
+                            }
+                            Err(e) => sd.error = Some(e),
+                        }
+                    }
                 });
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(tr(lang, "File:", "Файл:")).color(MUTED));
-                    ui.add(
+                    let fresp = ui.add(
                         egui::TextEdit::singleline(&mut sd.filename)
                             .desired_width(360.0)
                             .font(TextStyle::Monospace),
                     );
+                    if fresp.changed() {
+                        sd.overwrite_prompt = false;
+                    }
                 });
+                if sd.overwrite_prompt {
+                    ui.label(
+                        RichText::new(tr(
+                            lang,
+                            "A file with this name already exists — press Overwrite to replace it, or change the name.",
+                            "Файл с таким именем уже существует — нажмите «Перезаписать» или измените имя.",
+                        ))
+                        .color(AMBER)
+                        .size(12.0),
+                    );
+                }
                 if let Some(err) = &sd.error {
                     ui.label(RichText::new(err).color(ERR_RED).size(12.0));
                 }
@@ -8442,23 +8748,33 @@ impl App {
                     let (entries, err) = list_entries(&sd.dir);
                     sd.entries = entries;
                     sd.error = err;
+                    sd.overwrite_prompt = false;
                 }
                 ui.separator();
                 ui.horizontal(|ui| {
-                    let label = match sd.format {
-                        SaveFormat::Ecsch => tr(lang, "Save project", "Сохранить проект"),
-                        SaveFormat::Ewb => tr(lang, "Export .ewb", "Экспорт .ewb"),
+                    let label = if sd.overwrite_prompt {
+                        tr(lang, "Overwrite", "Перезаписать")
+                    } else {
+                        match sd.format {
+                            SaveFormat::Ecsch => tr(lang, "Save project", "Сохранить проект"),
+                            SaveFormat::Ewb => tr(lang, "Export .ewb", "Экспорт .ewb"),
+                        }
                     };
                     if ui
                         .add(
                             egui::Button::new(RichText::new(format!("  {label}  ")).color(Color32::from_rgb(8, 22, 36)))
-                                .fill(ACCENT)
+                                .fill(if sd.overwrite_prompt { AMBER } else { ACCENT })
                                 .stroke(Stroke::NONE)
                                 .corner_radius(6),
                         )
                         .clicked()
                     {
-                        save_clicked = true;
+                        save_clicked = save_dialog_button_pressed(&mut sd);
+                    }
+                    if sd.overwrite_prompt {
+                        if ui.button(tr(lang, "Choose another name", "Выбрать другое имя")).clicked() {
+                            sd.overwrite_prompt = false;
+                        }
                     }
                     if ui.button(tr(lang, "Cancel", "Отмена")).clicked() {
                         keep_open = false;
@@ -8492,6 +8808,82 @@ impl App {
 }
 
 // ───────────────────────────── helpers ─────────────────────────────
+
+fn selection_has(primary: Option<Selection>, extra: &[Selection], sel: Selection) -> bool {
+    primary == Some(sel) || extra.contains(&sel)
+}
+
+fn selection_set(
+    primary: &mut Option<Selection>,
+    extra: &mut Vec<Selection>,
+    items: Vec<Selection>,
+) {
+    extra.clear();
+    let mut iter = items.into_iter();
+    *primary = iter.next();
+    extra.extend(iter);
+}
+
+fn selection_add(
+    primary: &mut Option<Selection>,
+    extra: &mut Vec<Selection>,
+    items: Vec<Selection>,
+) {
+    for sel in items {
+        if *primary == Some(sel) || extra.contains(&sel) {
+            continue;
+        }
+        if primary.is_none() {
+            *primary = Some(sel);
+        } else {
+            extra.push(sel);
+        }
+    }
+}
+
+fn selection_toggle(
+    primary: &mut Option<Selection>,
+    extra: &mut Vec<Selection>,
+    sel: Selection,
+) {
+    if *primary == Some(sel) {
+        if let Some(next) = extra.pop() {
+            *primary = Some(next);
+        } else {
+            *primary = None;
+        }
+    } else if let Some(pos) = extra.iter().position(|s| *s == sel) {
+        extra.remove(pos);
+    } else if primary.is_none() {
+        *primary = Some(sel);
+    } else {
+        extra.push(sel);
+    }
+}
+
+fn selection_components(primary: Option<Selection>, extra: &[Selection]) -> Vec<usize> {
+    let mut out = Vec::new();
+    for sel in primary.into_iter().chain(extra.iter().copied()) {
+        if let Selection::Component(id) = sel {
+            if !out.contains(&id) {
+                out.push(id);
+            }
+        }
+    }
+    out
+}
+
+fn selection_wires(primary: Option<Selection>, extra: &[Selection]) -> Vec<usize> {
+    let mut out = Vec::new();
+    for sel in primary.into_iter().chain(extra.iter().copied()) {
+        if let Selection::Wire(id) = sel {
+            if !out.contains(&id) {
+                out.push(id);
+            }
+        }
+    }
+    out
+}
 
 fn instrument_pin_connected(sch: &Schematic, id: usize, pin: u32) -> bool {
     sch.wires.iter().any(|w| {
@@ -10308,6 +10700,35 @@ mod tests {
         }
     }
 
+    fn click_mod(ctx: &egui::Context, app: &mut App, pos: Pos2, mods: egui::Modifiers) {
+        frame(ctx, app, vec![Event::PointerMoved(pos)], mods);
+        frame(
+            ctx,
+            app,
+            vec![Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: mods,
+            }],
+            mods,
+        );
+        frame(
+            ctx,
+            app,
+            vec![Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: mods,
+            }],
+            mods,
+        );
+        for _ in 0..20 {
+            frame_plain(ctx, app);
+        }
+    }
+
     fn double_click(ctx: &egui::Context, app: &mut App, pos: Pos2) {
         frame(ctx, app, vec![Event::PointerMoved(pos)], egui::Modifiers::NONE);
         for _ in 0..2 {
@@ -10595,6 +11016,7 @@ mod tests {
             filename: "my_circuit".to_string(),
             format: SaveFormat::Ecsch,
             error: None,
+            overwrite_prompt: false,
         };
         let ecsch_path = app.perform_save(&sd).unwrap();
         assert_eq!(ecsch_path, dir.join("my_circuit.ecsch"));
@@ -12145,6 +12567,217 @@ mod tests {
             egui::Modifiers::NONE,
         );
         assert!(!app.multimeter.open);
+    }
+
+    #[test]
+    fn ui_multi_select_marquee_copy_duplicate_and_group_drag() {
+        let ctx = test_ctx();
+        let mut app = App::fresh(None);
+        app.new_blank();
+        {
+            let doc = app.doc.as_mut().unwrap();
+            let a = doc.schematic.add_builtin(1, Point::new(-200, 0), 0);
+            let b = doc.schematic.add_builtin(1, Point::new(0, 0), 0);
+            let c = doc.schematic.add_builtin(1, Point::new(200, 0), 0);
+            doc.schematic.add_wire(Endpoint { element: a, pin: 1 }, Endpoint { element: b, pin: 0 });
+            doc.schematic.add_wire(Endpoint { element: b, pin: 1 }, Endpoint { element: c, pin: 0 });
+            doc.nets = doc.schematic.nets();
+            doc.modified = false;
+        }
+        for _ in 0..4 {
+            frame_plain(&ctx, &mut app);
+        }
+        let xf = xf_of(&app);
+        let pa = xf.p(app.doc.as_ref().unwrap().schematic.components[0].position);
+        let pb = xf.p(app.doc.as_ref().unwrap().schematic.components[1].position);
+        click(&ctx, &mut app, pa);
+        assert_eq!(app.selection, Some(Selection::Component(0)));
+        assert!(app.additional_selection.is_empty());
+        let shift = egui::Modifiers {
+            shift: true,
+            ..egui::Modifiers::NONE
+        };
+        click_mod(&ctx, &mut app, pb, shift);
+        assert_eq!(app.selected_components(), vec![0, 1]);
+        let ctrl = egui::Modifiers {
+            ctrl: true,
+            ..egui::Modifiers::NONE
+        };
+        frame(&ctx, &mut app, vec![key_ev(egui::Key::C, ctrl)], ctrl);
+        let clip = app.clipboard.as_ref().expect("clipboard");
+        assert_eq!(clip.fragment.components.len(), 2);
+        assert_eq!(clip.fragment.wires.len(), 1);
+        frame(&ctx, &mut app, vec![key_ev(egui::Key::V, ctrl)], ctrl);
+        {
+            let doc = app.doc.as_ref().unwrap();
+            assert_eq!(doc.schematic.components.len(), 5);
+            assert_eq!(doc.schematic.wires.len(), 3);
+            assert_eq!(app.selected_components(), vec![3, 4]);
+        }
+        app.edit_undo();
+        assert_eq!(app.doc.as_ref().unwrap().schematic.components.len(), 3);
+        frame(&ctx, &mut app, vec![key_ev(egui::Key::A, ctrl)], ctrl);
+        assert_eq!(app.selected_components().len(), 3);
+        assert_eq!(app.selected_wires().len(), 2);
+        app.edit_delete();
+        assert!(app.doc.as_ref().unwrap().schematic.components.is_empty());
+        assert!(app.doc.as_ref().unwrap().schematic.wires.is_empty());
+        assert!(app.selected_components().is_empty());
+        app.edit_undo();
+        assert_eq!(app.doc.as_ref().unwrap().schematic.components.len(), 3);
+        assert_eq!(app.doc.as_ref().unwrap().schematic.wires.len(), 2);
+        app.clear_selection_state();
+
+        for _ in 0..4 {
+            frame_plain(&ctx, &mut app);
+        }
+        let xf = xf_of(&app);
+        let sch = &app.doc.as_ref().unwrap().schematic;
+        let (mut min, mut max) = (Vec2::new(f32::INFINITY, f32::INFINITY), Vec2::new(f32::NEG_INFINITY, f32::NEG_INFINITY));
+        for c in sch.components.iter().take(2) {
+            let (bmin, bmax) = symbols::component_bounds(sch, c);
+            min = min.min(bmin);
+            max = max.max(bmax);
+        }
+        let start = xf.w(min - vec2(25.0, 25.0));
+        let end = xf.w(max + vec2(25.0, 25.0));
+        frame(&ctx, &mut app, vec![Event::PointerMoved(start)], egui::Modifiers::NONE);
+        frame(
+            &ctx,
+            &mut app,
+            vec![Event::PointerButton {
+                pos: start,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            egui::Modifiers::NONE,
+        );
+        let mid = start + (end - start) * 0.5;
+        frame(&ctx, &mut app, vec![Event::PointerMoved(mid)], egui::Modifiers::NONE);
+        frame(&ctx, &mut app, vec![Event::PointerMoved(end)], egui::Modifiers::NONE);
+        frame_plain(&ctx, &mut app);
+        frame(
+            &ctx,
+            &mut app,
+            vec![Event::PointerButton {
+                pos: end,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            egui::Modifiers::NONE,
+        );
+        for _ in 0..4 {
+            frame_plain(&ctx, &mut app);
+        }
+        assert!(app.marquee.is_none(), "marquee ended on release");
+        let selected = app.selected_components();
+        assert_eq!(selected.len(), 2, "marquee selected 2 components: {selected:?}");
+        assert!(selected.contains(&0) && selected.contains(&1));
+        assert!(!selected.contains(&2), "far component excluded");
+
+        let before: Vec<Point> = app
+            .doc
+            .as_ref()
+            .unwrap()
+            .schematic
+            .components
+            .iter()
+            .map(|c| c.position)
+            .collect();
+        let xf = xf_of(&app);
+        let body = xf.p(app.doc.as_ref().unwrap().schematic.components[0].position);
+        let delta = vec2(48.0, 0.0);
+        frame(&ctx, &mut app, vec![Event::PointerMoved(body)], egui::Modifiers::NONE);
+        frame(
+            &ctx,
+            &mut app,
+            vec![Event::PointerButton {
+                pos: body,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            egui::Modifiers::NONE,
+        );
+        frame(&ctx, &mut app, vec![Event::PointerMoved(body + delta * 0.5)], egui::Modifiers::NONE);
+        frame(&ctx, &mut app, vec![Event::PointerMoved(body + delta)], egui::Modifiers::NONE);
+        frame_plain(&ctx, &mut app);
+        frame(
+            &ctx,
+            &mut app,
+            vec![Event::PointerButton {
+                pos: body + delta,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            egui::Modifiers::NONE,
+        );
+        for _ in 0..3 {
+            frame_plain(&ctx, &mut app);
+        }
+        let after: Vec<Point> = app
+            .doc
+            .as_ref()
+            .unwrap()
+            .schematic
+            .components
+            .iter()
+            .map(|c| c.position)
+            .collect();
+        let d0 = Point::new(after[0].x - before[0].x, after[0].y - before[0].y);
+        let d1 = Point::new(after[1].x - before[1].x, after[1].y - before[1].y);
+        assert_ne!(d0, Point::new(0, 0), "group drag moved first component");
+        assert_eq!(d0, d1, "both selected components moved by the same delta");
+        assert_eq!(after[2], before[2], "unselected component stayed put");
+        app.edit_undo();
+        let restored: Vec<Point> = app
+            .doc
+            .as_ref()
+            .unwrap()
+            .schematic
+            .components
+            .iter()
+            .map(|c| c.position)
+            .collect();
+        assert_eq!(restored, before);
+    }
+
+    #[test]
+    fn save_dialog_overwrite_prompt_and_new_folder() {
+        let dir = std::env::temp_dir().join(format!("ec_save_ui_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // New folder creates unique names instead of clobbering existing ones.
+        let f1 = create_unique_folder(&dir).unwrap();
+        assert!(f1.ends_with("new_folder"));
+        let f2 = create_unique_folder(&dir).unwrap();
+        assert!(f2.ends_with("new_folder_2"));
+        assert!(f1.is_dir() && f2.is_dir());
+
+        // target path validation adds extension and rejects separators.
+        let mut sd = SaveDialog {
+            dir: dir.clone(),
+            entries: Vec::new(),
+            path_edit: dir.display().to_string(),
+            filename: "existing".into(),
+            format: SaveFormat::Ecsch,
+            error: None,
+            overwrite_prompt: false,
+        };
+        let target = save_target_path(&sd).unwrap();
+        assert_eq!(target, dir.join("existing.ecsch"));
+        std::fs::write(&target, b"old").unwrap();
+        assert!(!save_dialog_button_pressed(&mut sd));
+        assert!(sd.overwrite_prompt, "first press arms overwrite confirmation");
+        assert!(save_dialog_button_pressed(&mut sd), "second press confirms overwrite");
+        sd.filename = "bad/name".into();
+        assert!(save_target_path(&sd).is_err());
+
+        // Changing the filename/format resets the confirmation state in UI code.
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
 }
