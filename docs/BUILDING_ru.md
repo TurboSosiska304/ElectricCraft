@@ -169,8 +169,8 @@ Linux дополнительно скачивает nFPM 2.49.2 и запуск�
    `dist/electriccraft` и `dist/ec`.
 3. Закоммитить, поставить тег и запушить:
    ```bash
-   git tag v0.0.2
-   git push origin v0.0.2
+   git tag v0.0.3
+   git push origin v0.0.3
    ```
 4. Дождаться job'а `Release`; проверить, что в релизе есть все семь
    архивов/установщиков и `SHA256SUMS.txt`.

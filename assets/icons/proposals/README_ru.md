@@ -9,16 +9,17 @@
 
 | Вариант | Файл | Концепция |
 |---|---|---|
-| **A — Circuit Bolt** (выбран по умолчанию) | [`icon-a-circuit-bolt.svg`](icon-a-circuit-bolt.svg) / `.png` | Скруглённый квадрат с градиентом от глубокого синего к голубому, белая молния, светящиеся дорожки цепи с контактными площадками. Хорошо читается в 16–32 px и совпадает с синими подписями/акцентами приложения. |
+| A — Circuit Bolt | [`icon-a-circuit-bolt.svg`](icon-a-circuit-bolt.svg) / `.png` | Скруглённый квадрат с градиентом от глубокого синего к голубому, белая молния, светящиеся дорожки цепи с контактными площадками. Хорошо читается в 16–32 px и совпадает с синими подписями/акцентами приложения. |
 | B — Chip & Bolt | [`icon-b-chip-bolt.svg`](icon-b-chip-bolt.svg) / `.png` | Индиго-фон, корпус микросхемы с бирюзовой обводкой и выводами, жёлтая молния. Сильный «электронный» образ; мельче выглядит загруженнее. |
 | C — Terminal E | [`icon-c-terminal-e.svg`](icon-c-terminal-e.svg) / `.png` | Буква **E** из печатных дорожек с контактными площадками и оранжево-жёлтой искрой. Самый буквальный монограмм «ElectricCraft»; искра ломает силуэт в малом размере. |
-| D — Signal Probe | [`icon-d-signal-probe.svg`](icon-d-signal-probe.svg) / `.png` | Сетка осциллографа, смешанная прямоугольно-синусная волна, красно-синие точки пробников. Акцент на симуляции/приборах; детали пропадают в 16 px. |
+| **D — Signal Probe** (выбран по умолчанию) | [`icon-d-signal-probe.svg`](icon-d-signal-probe.svg) / `.png` | Сетка осциллографа, где прямоугольный импульс плавно перетекает в полуволну синусоиды (без промежутка между П-образным участком и синусом; вместе они образуют стилизованную E), красно-синие точки пробников. |
 
 ## Выбранная иконка и файлы для пакетов
 
-Вариант **A** используется как иконка упаковки по умолчанию (исходные SVG
-остаются редактируемыми оригиналами; для замены иконки достаточно заменить
-`assets/icons/electriccraft*` и перепаковать):
+Вариант **D** используется как иконка упаковки по умолчанию: прямоугольный
+импульс и синусоида объединены в одну непрерывную волну без промежутка.
+Исходные SVG остаются редактируемыми оригиналами; для замены иконки
+достаточно заменить `assets/icons/electriccraft*` и перепаковать:
 
 - `assets/icons/electriccraft.png` — PNG 512×512 для Linux `.desktop`, метаданных
   листинга Crafting Hub / Launcher (требование ≤256 KiB).
@@ -37,9 +38,9 @@ done
 magick montage assets/icons/proposals/icon-*.png -tile 2x2 -geometry 256x256+24+24 \
   -background '#0f172a' assets/icons/proposals/preview.png
 # иконка по умолчанию:
-rsvg-convert -w 512 -h 512 assets/icons/proposals/icon-a-circuit-bolt.svg \
+rsvg-convert -w 512 -h 512 assets/icons/proposals/icon-d-signal-probe.svg \
   -o assets/icons/electriccraft.png
-rsvg-convert -w 1024 -h 1024 assets/icons/proposals/icon-a-circuit-bolt.svg \
+rsvg-convert -w 1024 -h 1024 assets/icons/proposals/icon-d-signal-probe.svg \
   -o assets/icons/electriccraft-1024.png
 magick assets/icons/electriccraft.png -define icon:auto-resize=256,128,64,48,32,16 \
   assets/icons/electriccraft.ico

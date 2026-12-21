@@ -3,7 +3,7 @@
 #
 # Community entries are pinned in the launcher and require maintainer review
 # plus a launcher release. Field names mirror CraftApp; color/ink values are
-# taken from the default icon gradient.
+# taken from the selected option D icon palette (teal/deep-sea gradient).
 id = "electriccraft"
 name = "ElectricCraft"
 tagline = "Schematic editor and circuit simulator"
@@ -23,9 +23,9 @@ site = "https://github.com/TurboSosiska304/ElectricCraft"
 # but will not install the unsigned DMG automatically.
 mac_team = ""
 
-color = [11, 59, 140]      # #0b3b8c
-ink_light = [11, 59, 140]  # #0b3b8c
-ink_dark = [56, 189, 248]  # #38bdf8
+color = [6, 59, 79]        # #063b4f
+ink_light = [15, 118, 110] # #0f766e
+ink_dark = [94, 234, 212]  # #5eead4
 
 # Expected release assets (per release, plus SHA256SUMS.txt):
 #   ElectricCraft-<ver>-linux-x86_64.tar.gz

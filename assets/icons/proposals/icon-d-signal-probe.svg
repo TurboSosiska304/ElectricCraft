@@ -25,8 +25,8 @@
     <path d="M112 180 H400 M112 256 H400 M112 332 H400"/>
     <path d="M170 112 V400 M228 112 V400 M286 112 V400 M344 112 V400"/>
   </g>
-  <!-- square/sine mix waveform -->
-  <path d="M88 300 H142 V190 H230 V300 H292 C322 300 322 190 352 190 C382 190 382 300 412 300 H424"
+  <!-- merged square/sine waveform (no gap; pulse flows into the sine as a stylized E) -->
+  <path d="M88 300 H130 V190 H220 V300 C238 300 250 300 264 274 C282 240 298 190 326 190 C354 190 370 300 398 300 H424"
         fill="none" stroke="url(#wave)" stroke-width="28" stroke-linecap="round" stroke-linejoin="round" filter="url(#glow)"/>
   <!-- probe terminals -->
   <g fill="#042f2e" stroke="#ccfbf1" stroke-width="12">

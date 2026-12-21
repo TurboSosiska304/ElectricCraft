@@ -4,7 +4,7 @@
 
 Машиночитаемые метаданные лежат в [`listing.json`](listing.json), предлагаемая
 запись каталога Launcher — в [`launcher-entry.toml`](launcher-entry.toml). Оба
-файла рассчитаны на релиз `v0.0.2`: Linux `.deb`/`.rpm`/`.tar.gz`, Windows
+файла рассчитаны на релиз `v0.0.3`: Linux `.deb`/`.rpm`/`.tar.gz`, Windows
 `.msi`/`.zip`, macOS universal open-only `.dmg`/`.tar.gz` и `SHA256SUMS.txt`.
 ## 1. Crafting Hub (`craft.ing`) — нужен вход через браузер
 
@@ -66,11 +66,11 @@ an experimental stdio MCP server.
 - Bundle id: io.github.turbososka304.electriccraft
 - Category: developer-tools
 
-Release assets (v0.0.2):
-- Linux x86_64: ElectricCraft-0.0.2-linux-x86_64.deb / .rpm / .tar.gz
-- Windows x86_64: ElectricCraft-0.0.2-windows-x86_64.msi (publisher
+Release assets (v0.0.3):
+- Linux x86_64: ElectricCraft-0.0.3-linux-x86_64.deb / .rpm / .tar.gz
+- Windows x86_64: ElectricCraft-0.0.3-windows-x86_64.msi (publisher
   TurboSosiska304, unsigned) / .zip
-- macOS universal: ElectricCraft-0.0.2-macos-universal.dmg / .tar.gz
+- macOS universal: ElectricCraft-0.0.3-macos-universal.dmg / .tar.gz
 
 macOS is intentionally OPEN-ONLY: the .app is ad-hoc signed only, without an
 Apple Developer ID or notarization. Proposed CraftApp values use
@@ -90,7 +90,7 @@ Happy to adjust packaging or metadata to match Launcher requirements.
   `kind = "community"`, `repo = "TurboSosiska304/ElectricCraft"`,
   `bundle = "io.github.turbososka304.electriccraft"`,
   `msi_publisher = "TurboSosiska304"`, `mac_team = None` / пусто = open-only)
-- `assets/icons/electriccraft.png` (вариант A, 512×512; варианты A–D — в
+- `assets/icons/electriccraft.png` (вариант D, 512×512; варианты A–D — в
   `assets/icons/proposals/preview.png`)
 
 Дополнительно можно предложить добавление в раздел **Third-Party Apps** в

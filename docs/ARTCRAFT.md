@@ -88,13 +88,14 @@ Four 512×512 icon concepts are in
 [`../assets/icons/proposals/`](../assets/icons/proposals/README.md) with a
 contact sheet `preview.png`:
 
-- **A — Circuit Bolt** (selected as temporary packaging default):
-  deep-blue/cyan rounded square, white lightning bolt and circuit traces.
+- **A — Circuit Bolt**: deep-blue/cyan rounded square, white lightning bolt
+  and circuit traces.
 - **B — Chip & Bolt**: indigo/cyan chip outline with yellow bolt.
 - **C — Terminal E**: PCB-trace letter E with terminals and an orange/amber
   spark.
-- **D — Signal Probe**: oscilloscope grid, mixed square/sine waveform, red/blue
-  probe dots.
+- **D — Signal Probe** (selected packaging default): oscilloscope grid,
+  square pulse flowing directly into a sine half-wave with no baseline gap
+  (together forming a stylized E), red/blue probe dots.
 
 Selected default assets used by installers and Launcher metadata:
 `assets/icons/electriccraft.png` (512×512), `assets/icons/electriccraft-1024.png`

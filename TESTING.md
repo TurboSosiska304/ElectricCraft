@@ -229,7 +229,7 @@ cargo build --release --locked
   ArtCraft Launcher treats macOS as open-only (`mac_team = None`) and does not
   auto-install the DMG.
 - Check icon proposals in `assets/icons/proposals/preview.png`: four 512×512 PNG
-  options; the default packaging icon corresponds to option A.
+  options; the default packaging icon corresponds to option D (merged square + sine waveform).
 
 ## Known limitations (not bugs)
 

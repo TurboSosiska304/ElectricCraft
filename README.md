@@ -12,7 +12,7 @@ mixed-mode circuit simulator and virtual instruments that opens legacy
 > independent project and is not affiliated with or endorsed by the owners of
 > Electronics Workbench / Multisim.
 
-**Status:** early pre-release version `0.0.2`. The application, CLI and
+**Status:** early pre-release version `0.0.3`. The application, CLI and
 especially the experimental MCP (agent) mode are under active development:
 stability, full EWB 5.12 coverage and API/format compatibility are not yet
 guaranteed.

@@ -356,7 +356,7 @@ cd /home/nik/drives/HDD/Craft_craft/ElectricCraft/Electric_Craft
   вариант. ArtCraft Launcher считает macOS open-only (`mac_team = None`) и не
   устанавливает DMG автоматически.
 - Варианты иконки — в `assets/icons/proposals/preview.png`: четыре PNG 512×512;
-  иконка по умолчанию для пакетов соответствует варианту A.
+  иконка по умолчанию для пакетов соответствует варианту D (объединённая волна: прямоугольный импульс + синусоида).
 
 ## Известные ограничения (это не баги)
 
