@@ -13437,7 +13437,7 @@ mod tests {
             overwrite_prompt: false,
         };
         let target = save_target_path(&sd).unwrap();
-        assert_eq!(target, dir.join("existing.ecsch"));
+        assert_eq!(target, normalize_existing_path(&dir).join("existing.ecsch"));
         std::fs::write(&target, b"old").unwrap();
         assert!(!save_dialog_button_pressed(&mut sd));
         assert!(sd.overwrite_prompt, "first press arms overwrite confirmation");
@@ -13485,20 +13485,24 @@ mod tests {
         b.sort_asc = true;
         assert_eq!(names(&b), vec!["sub", "a.ecsch", "bb.ewb"]);
 
+        // Compare canonicalized paths: macOS resolves /var -> /private/var and
+        // Windows may expand 8.3 short names (RUNNER~1 -> runneradmin).
+        let root_norm = normalize_existing_path(&root);
+        let sub_norm = normalize_existing_path(&sub);
         // Breadcrumbs end with the current folder.
         let crumbs = b.breadcrumbs();
-        assert_eq!(crumbs.last().map(|(_, p)| p.clone()), Some(root.clone()));
+        assert_eq!(crumbs.last().map(|(_, p)| p.clone()), Some(root_norm.clone()));
         // Double-click-like navigation into sub and back/forward/up.
         b.navigate(&sub, true);
-        assert_eq!(b.cwd, normalize_existing_path(&sub));
+        assert_eq!(b.cwd, sub_norm);
         assert!(!b.back.is_empty());
         b.go_back();
-        assert_eq!(b.cwd, normalize_existing_path(&root));
+        assert_eq!(b.cwd, root_norm);
         assert!(!b.forward.is_empty());
         b.go_forward();
-        assert_eq!(b.cwd, normalize_existing_path(&sub));
+        assert_eq!(b.cwd, sub_norm);
         b.go_up();
-        assert_eq!(b.cwd, normalize_existing_path(&root));
+        assert_eq!(b.cwd, root_norm);
 
         // Relative path entry resolves against cwd; file selects, folder navigates.
         b.path_edit = "a.ecsch".into();
@@ -13507,7 +13511,7 @@ mod tests {
         assert_eq!(b.selected_supported_file(), Some(picked));
         b.path_edit = "sub".into();
         assert!(b.submit_path_text().is_none());
-        assert_eq!(b.cwd, normalize_existing_path(&sub));
+        assert_eq!(b.cwd, sub_norm);
         b.path_edit = "missing".into();
         assert!(b.submit_path_text().is_none());
         assert!(b.error.is_some());
