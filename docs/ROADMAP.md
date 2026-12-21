@@ -65,9 +65,10 @@ P1 (can slip to post-`0.1.0`):
   group drag, copy, paste, duplicate, rotate, nudge and delete.
 - [x] Overwrite confirmation in the Save/Export dialog; undo/redo coverage audit
   for every mutation remains to be checked.
-- [x] File dialog direct path entry and a New folder button in both open and
-  save dialogs; clear error messages for unreadable/unsupported files remain to
-  be audited (search/filter is still a future improvement).
+- [x] File manager dialogs: Places sidebar, back/forward/up history,
+  breadcrumbs, path entry, sortable columns, filter, All files/Hidden toggles,
+  keyboard arrows/Enter, double-click, New folder, overwrite confirmation and
+  target path preview; clear errors for missing paths/unsupported files.
 - [ ] Keyboard shortcuts reference in Help; complete EN/RU localization audit for
   new UI strings.
 - [ ] Grid/high-DPI/zoom polish; verify rendering and hit-testing on HiDPI

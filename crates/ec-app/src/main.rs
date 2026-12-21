@@ -107,9 +107,7 @@ struct WireColorPopup {
 }
 
 struct SaveDialog {
-    dir: PathBuf,
-    entries: Vec<PickerEntry>,
-    path_edit: String,
+    browser: FileBrowser,
     filename: String,
     format: SaveFormat,
     error: Option<String>,
@@ -133,11 +131,20 @@ impl Default for ViewState {
     }
 }
 
+#[derive(Clone)]
 struct PickerEntry {
     name: String,
     path: PathBuf,
     is_dir: bool,
     size: u64,
+    modified: Option<std::time::SystemTime>,
+    supported: bool,
+}
+
+fn is_supported_schematic(path: &Path) -> bool {
+    path.extension()
+        .map(|e| e.eq_ignore_ascii_case("ewb") || e.eq_ignore_ascii_case("ecsch"))
+        .unwrap_or(false)
 }
 
 fn save_target_path(sd: &SaveDialog) -> Result<PathBuf, String> {
@@ -155,7 +162,7 @@ fn save_target_path(sd: &SaveDialog) -> Result<PathBuf, String> {
     if fname.contains('/') || fname.contains('\\') {
         return Err("Filename must not contain path separators".to_string());
     }
-    Ok(sd.dir.join(fname))
+    Ok(sd.browser.cwd.join(fname))
 }
 
 /// Returns true when the save dialog should perform the save; if the target
@@ -190,6 +197,33 @@ fn create_unique_folder(dir: &Path) -> Result<PathBuf, String> {
     Err("Could not find a free folder name".to_string())
 }
 
+fn normalize_existing_path(path: &Path) -> PathBuf {
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .join(path)
+    };
+    let canon = std::fs::canonicalize(&abs).unwrap_or(abs);
+    #[cfg(windows)]
+    if let Some(s) = canon.to_str() {
+        if let Some(rest) = s.strip_prefix(r"\\?\") {
+            return PathBuf::from(rest);
+        }
+    }
+    canon
+}
+
+fn resolve_dir(base: &Path, dir: &Path) -> PathBuf {
+    let joined = if dir.is_absolute() {
+        dir.to_path_buf()
+    } else {
+        base.join(dir)
+    };
+    normalize_existing_path(&joined)
+}
+
 fn list_entries(dir: &Path) -> (Vec<PickerEntry>, Option<String>) {
     let mut entries = Vec::new();
     let rd = match std::fs::read_dir(dir) {
@@ -201,25 +235,14 @@ fn list_entries(dir: &Path) -> (Vec<PickerEntry>, Option<String>) {
         let name = entry.file_name().to_string_lossy().to_string();
         let meta = entry.metadata().ok();
         let is_dir = meta.as_ref().map(|m| m.is_dir()).unwrap_or(false);
-        if is_dir {
-            entries.push(PickerEntry {
-                name,
-                path,
-                is_dir: true,
-                size: 0,
-            });
-        } else if path
-            .extension()
-            .map(|e| e.eq_ignore_ascii_case("ewb") || e.eq_ignore_ascii_case("ecsch"))
-            .unwrap_or(false)
-        {
-            entries.push(PickerEntry {
-                name,
-                path,
-                is_dir: false,
-                size: meta.map(|m| m.len()).unwrap_or(0),
-            });
-        }
+        entries.push(PickerEntry {
+            name,
+            path: path.clone(),
+            is_dir,
+            size: meta.as_ref().map(|m| m.len()).unwrap_or(0),
+            modified: meta.as_ref().and_then(|m| m.modified().ok()),
+            supported: !is_dir && is_supported_schematic(&path),
+        });
     }
     entries.sort_by(|a, b| {
         b.is_dir
@@ -229,38 +252,766 @@ fn list_entries(dir: &Path) -> (Vec<PickerEntry>, Option<String>) {
     (entries, None)
 }
 
-struct Picker {
-    open: bool,
-    cwd: PathBuf,
-    entries: Vec<PickerEntry>,
-    error: Option<String>,
-    path_edit: String,
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum FileSort {
+    Name,
+    Size,
+    Modified,
+    Kind,
 }
 
-impl Picker {
-    fn new() -> Self {
-        let cwd = default_start_dir();
-        let mut p = Self {
-            open: false,
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FileDialogMode {
+    Open,
+    Save,
+}
+
+fn fmt_system_time(t: Option<std::time::SystemTime>) -> String {
+    let Some(t) = t else {
+        return "—".to_string();
+    };
+    let Ok(dur) = t.duration_since(std::time::UNIX_EPOCH) else {
+        return "—".to_string();
+    };
+    let secs = dur.as_secs() as i64;
+    let days = secs.div_euclid(86_400);
+    let rem = secs.rem_euclid(86_400);
+    // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let mut y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = mp + if mp < 10 { 3 } else { -9 };
+    if m <= 2 {
+        y += 1;
+    }
+    format!(
+        "{y:04}-{m:02}-{d:02} {:02}:{:02}",
+        rem / 3600,
+        (rem % 3600) / 60
+    )
+}
+
+fn file_kind_label(e: &PickerEntry, lang: Lang) -> String {
+    if e.is_dir {
+        return tr(lang, "Folder", "Папка").to_string();
+    }
+    match e
+        .path
+        .extension()
+        .and_then(|x| x.to_str())
+        .map(|x| x.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("ecsch") => tr(lang, "ElectricCraft", "ElectricCraft").to_string(),
+        Some("ewb") => "EWB 5.12".to_string(),
+        Some("md") => "Markdown".to_string(),
+        Some("txt") => tr(lang, "Text", "Текст").to_string(),
+        Some("json") => "JSON".to_string(),
+        Some("png") | Some("jpg") | Some("jpeg") | Some("svg") => {
+            tr(lang, "Image", "Изображение").to_string()
+        }
+        Some(ext) => format!("{} {}", ext.to_ascii_uppercase(), tr(lang, "file", "файл")),
+        None => tr(lang, "File", "Файл").to_string(),
+    }
+}
+
+#[derive(Clone)]
+struct FileBrowser {
+    cwd: PathBuf,
+    path_edit: String,
+    entries: Vec<PickerEntry>,
+    error: Option<String>,
+    selected: Option<PathBuf>,
+    back: Vec<PathBuf>,
+    forward: Vec<PathBuf>,
+    filter: String,
+    sort: FileSort,
+    sort_asc: bool,
+    show_hidden: bool,
+    show_all: bool,
+}
+
+impl FileBrowser {
+    fn new(dir: PathBuf) -> Self {
+        let cwd = normalize_existing_path(&dir);
+        let mut browser = Self {
             path_edit: cwd.display().to_string(),
             cwd,
             entries: Vec::new(),
             error: None,
+            selected: None,
+            back: Vec::new(),
+            forward: Vec::new(),
+            filter: String::new(),
+            sort: FileSort::Name,
+            sort_asc: true,
+            show_hidden: false,
+            show_all: false,
         };
-        p.refresh();
-        p
-    }
-
-    fn set_dir(&mut self, dir: PathBuf) {
-        self.cwd = dir;
-        self.path_edit = self.cwd.display().to_string();
-        self.refresh();
+        browser.refresh();
+        browser
     }
 
     fn refresh(&mut self) {
         let (entries, error) = list_entries(&self.cwd);
         self.entries = entries;
-        self.error = error;
+        if error.is_some() {
+            self.error = error;
+        } else if self.error.as_ref().is_some_and(|e| e.starts_with("Cannot read directory")) {
+            self.error = None;
+        }
+        if let Some(sel) = &self.selected {
+            if !sel.exists() {
+                self.selected = None;
+            }
+        }
+    }
+
+    fn change_dir(&mut self, dir: PathBuf) {
+        if !dir.is_dir() {
+            self.error = Some(format!("Folder not found: {}", dir.display()));
+            return;
+        }
+        self.cwd = dir;
+        self.path_edit = self.cwd.display().to_string();
+        self.selected = None;
+        self.error = None;
+        self.refresh();
+    }
+
+    fn navigate(&mut self, dir: &Path, record_history: bool) {
+        let resolved = resolve_dir(&self.cwd, dir);
+        if !resolved.is_dir() {
+            self.error = Some(format!("Folder not found: {}", resolved.display()));
+            return;
+        }
+        if record_history && resolved != self.cwd {
+            self.back.push(self.cwd.clone());
+            self.forward.clear();
+        }
+        self.change_dir(resolved);
+    }
+
+    fn go_back(&mut self) {
+        while let Some(prev) = self.back.pop() {
+            if prev.is_dir() {
+                let cur = std::mem::replace(&mut self.cwd, prev);
+                self.forward.push(cur);
+                self.path_edit = self.cwd.display().to_string();
+                self.selected = None;
+                self.error = None;
+                self.refresh();
+                return;
+            }
+        }
+    }
+
+    fn go_forward(&mut self) {
+        while let Some(next) = self.forward.pop() {
+            if next.is_dir() {
+                let cur = std::mem::replace(&mut self.cwd, next);
+                self.back.push(cur);
+                self.path_edit = self.cwd.display().to_string();
+                self.selected = None;
+                self.error = None;
+                self.refresh();
+                return;
+            }
+        }
+    }
+
+    fn go_up(&mut self) {
+        if let Some(parent) = self.cwd.parent() {
+            let parent = parent.to_path_buf();
+            if parent != self.cwd {
+                self.navigate(&parent, true);
+            }
+        }
+    }
+
+    /// Apply typed path: navigate into a folder, or select a file and return it.
+    fn submit_path_text(&mut self) -> Option<PathBuf> {
+        let text = self.path_edit.trim().to_string();
+        if text.is_empty() {
+            self.error = Some("Path is empty".to_string());
+            return None;
+        }
+        let raw = PathBuf::from(&text);
+        let p = resolve_dir(&self.cwd, &raw);
+        if p.is_dir() {
+            self.navigate(&p, true);
+            None
+        } else if p.is_file() {
+            self.selected = Some(p.clone());
+            self.error = None;
+            Some(p)
+        } else {
+            self.error = Some(format!("No such file or folder: {}", p.display()));
+            None
+        }
+    }
+
+    fn new_folder_and_enter(&mut self) -> Result<PathBuf, String> {
+        let path = create_unique_folder(&self.cwd)?;
+        self.navigate(&path, true);
+        Ok(path)
+    }
+
+    fn breadcrumbs(&self) -> Vec<(String, PathBuf)> {
+        let mut out = Vec::new();
+        let mut cur = Some(self.cwd.as_path());
+        while let Some(p) = cur {
+            let label = p
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| p.display().to_string());
+            out.push((label, p.to_path_buf()));
+            cur = p.parent();
+        }
+        out.reverse();
+        out
+    }
+
+    fn visible_entries(&self) -> Vec<&PickerEntry> {
+        let filter = self.filter.trim().to_lowercase();
+        let mut visible: Vec<&PickerEntry> = self
+            .entries
+            .iter()
+            .filter(|e| {
+                if !self.show_hidden && e.name.starts_with('.') {
+                    return false;
+                }
+                if !e.is_dir && !self.show_all && !e.supported {
+                    return false;
+                }
+                if !filter.is_empty() && !e.name.to_lowercase().contains(&filter) {
+                    return false;
+                }
+                true
+            })
+            .collect();
+        visible.sort_by(|a, b| {
+            let dir_order = b.is_dir.cmp(&a.is_dir);
+            if dir_order != std::cmp::Ordering::Equal {
+                return dir_order;
+            }
+            let ord = match self.sort {
+                FileSort::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+                FileSort::Size => a.size.cmp(&b.size),
+                FileSort::Modified => a.modified.cmp(&b.modified),
+                FileSort::Kind => file_kind_label(a, Lang::En).cmp(&file_kind_label(b, Lang::En)),
+            };
+            let ord = if self.sort_asc { ord } else { ord.reverse() };
+            ord.then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
+        visible
+    }
+
+    fn selected_supported_file(&self) -> Option<PathBuf> {
+        let p = self.selected.as_ref()?;
+        if p.is_file() && is_supported_schematic(p) {
+            Some(p.clone())
+        } else {
+            None
+        }
+    }
+}
+
+fn file_places(lang: Lang) -> Vec<(String, PathBuf)> {
+    let mut out: Vec<(String, PathBuf)> = Vec::new();
+    let mut add = |label: String, path: PathBuf| {
+        if path.is_dir() && !out.iter().any(|(_, p)| p == &path) {
+            out.push((label, path));
+        }
+    };
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+        .filter(|p| p.is_dir());
+    if let Some(home) = &home {
+        add(tr(lang, "Home", "Домашняя").to_string(), home.clone());
+        for (en, ru, sub) in [
+            ("Desktop", "Рабочий стол", "Desktop"),
+            ("Documents", "Документы", "Documents"),
+            ("Downloads", "Загрузки", "Downloads"),
+        ] {
+            add(tr(lang, en, ru).to_string(), home.join(sub));
+        }
+    }
+    add(tr(lang, "Working folder", "Рабочая папка").to_string(), std::env::current_dir().unwrap_or_default());
+    add(tr(lang, "Start folder", "Стартовая папка").to_string(), default_start_dir());
+    #[cfg(unix)]
+    add(tr(lang, "Root", "Корень").to_string(), PathBuf::from("/"));
+    #[cfg(windows)]
+    for letter in b'A'..=b'Z' {
+        let root = PathBuf::from(format!("{}:\\", letter as char));
+        if root.is_dir() {
+            add(format!("{}:", letter as char), root);
+        }
+    }
+    out
+}
+
+fn sort_header(ui: &mut Ui, label: &str, key: FileSort, width: f32, browser: &mut FileBrowser) {
+    let arrow = if browser.sort == key {
+        if browser.sort_asc { " ▲" } else { " ▼" }
+    } else {
+        ""
+    };
+    let resp = ui.add_sized(
+        [width, 22.0],
+        egui::Button::new(RichText::new(format!("{label}{arrow}")).size(11.5).color(MUTED))
+            .fill(Color32::TRANSPARENT)
+            .stroke(Stroke::NONE)
+            .corner_radius(4),
+    );
+    if resp.clicked() {
+        if browser.sort == key {
+            browser.sort_asc = !browser.sort_asc;
+        } else {
+            browser.sort = key;
+            browser.sort_asc = true;
+        }
+    }
+}
+
+fn file_row(
+    ui: &mut Ui,
+    e: &PickerEntry,
+    selected: bool,
+    selectable: bool,
+    lang: Lang,
+    name_w: f32,
+    size_w: f32,
+    mod_w: f32,
+    type_w: f32,
+) -> egui::Response {
+    let full_w = ui.available_width().max(360.0);
+    let (rect, resp) = ui.allocate_exact_size(vec2(full_w, 25.0), Sense::click());
+    let bg = if selected {
+        ACCENT_DIM
+    } else if resp.hovered() {
+        PANEL_HOVER
+    } else {
+        Color32::TRANSPARENT
+    };
+    let p = ui.painter_at(rect);
+    p.rect_filled(rect, CornerRadius::same(5), bg);
+    let (tag, tag_color) = if e.is_dir {
+        ("DIR", AMBER)
+    } else if e
+        .path
+        .extension()
+        .map(|x| x.eq_ignore_ascii_case("ecsch"))
+        .unwrap_or(false)
+    {
+        ("EC", ACCENT)
+    } else if e
+        .path
+        .extension()
+        .map(|x| x.eq_ignore_ascii_case("ewb"))
+        .unwrap_or(false)
+    {
+        ("EWB", Color32::from_rgb(52, 211, 153))
+    } else {
+        ("FILE", MUTED)
+    };
+    p.text(
+        pos2(rect.left() + 6.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        tag,
+        FontId::monospace(9.0),
+        tag_color,
+    );
+    let tag_w = 36.0;
+    let name_x = rect.left() + tag_w;
+    let name_color = if selectable || e.is_dir { TEXT } else { MUTED };
+    let name = if e.is_dir {
+        format!("{}/", e.name)
+    } else {
+        e.name.clone()
+    };
+    let name_clip = Rect::from_min_max(
+        pos2(name_x, rect.top()),
+        pos2(name_x + name_w - 8.0, rect.bottom()),
+    );
+    p.with_clip_rect(name_clip).text(
+        pos2(name_x, rect.center().y),
+        Align2::LEFT_CENTER,
+        name,
+        FontId::proportional(12.5),
+        name_color,
+    );
+    let size_x = name_x + name_w;
+    let mod_x = size_x + size_w;
+    let type_x = mod_x + mod_w;
+    let size_label = if e.is_dir {
+        String::new()
+    } else {
+        fmt_bytes(e.size as usize)
+    };
+    p.text(
+        pos2(size_x - 6.0, rect.center().y),
+        Align2::RIGHT_CENTER,
+        size_label,
+        FontId::monospace(10.5),
+        MUTED,
+    );
+    let mod_clip = Rect::from_min_max(
+        pos2(mod_x + 2.0, rect.top()),
+        pos2(mod_x + mod_w - 4.0, rect.bottom()),
+    );
+    p.with_clip_rect(mod_clip).text(
+        pos2(mod_x + 6.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        fmt_system_time(e.modified),
+        FontId::monospace(10.5),
+        MUTED,
+    );
+    let type_clip = Rect::from_min_max(
+        pos2(type_x + 2.0, rect.top()),
+        pos2(type_x + type_w - 2.0, rect.bottom()),
+    );
+    p.with_clip_rect(type_clip).text(
+        pos2(type_x + 6.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        file_kind_label(e, lang),
+        FontId::proportional(11.5),
+        MUTED,
+    );
+    if selectable || e.is_dir {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(e.path.display().to_string())
+    } else {
+        resp.on_hover_text(format!(
+            "{} — {}",
+            e.path.display(),
+            tr(lang, "unsupported file type", "неподдерживаемый тип файла")
+        ))
+    }
+}
+
+/// Shared file-browser UI for Open and Save dialogs.
+/// Returns a file when the user double-clicks it (or submits it from the path bar).
+fn show_file_browser_ui(
+    ui: &mut Ui,
+    lang: Lang,
+    browser: &mut FileBrowser,
+    mode: FileDialogMode,
+) -> Option<PathBuf> {
+    let mut activated: Option<PathBuf> = None;
+    let mut pending_dir: Option<PathBuf> = None;
+    let mut do_new_folder = false;
+    let total_h = ui.available_height().max(180.0);
+
+    ui.horizontal(|ui| {
+        // Left places sidebar.
+        ui.allocate_ui_with_layout(
+            vec2(156.0, total_h),
+            Layout::top_down(Align::LEFT),
+            |ui| {
+                ui.set_width(150.0);
+                ui.label(
+                    RichText::new(tr(lang, "PLACES", "МЕСТА"))
+                        .size(10.5)
+                        .strong()
+                        .color(MUTED),
+                );
+                for (label, path) in file_places(lang) {
+                    let selected = browser.cwd == path;
+                    let resp = ui.add(
+                        egui::Button::new(
+                            RichText::new(format!("› {label}"))
+                                .size(12.0)
+                                .color(if selected { TEXT } else { MUTED }),
+                        )
+                        .fill(if selected { ACCENT_DIM } else { Color32::TRANSPARENT })
+                        .stroke(Stroke::NONE)
+                        .corner_radius(4)
+                        .min_size(vec2(146.0, 22.0)),
+                    );
+                    if resp.clicked() {
+                        pending_dir = Some(path);
+                    }
+                }
+                ui.add_space(8.0);
+                ui.separator();
+                if ui
+                    .add(
+                        egui::Button::new(
+                            RichText::new(format!("+ {}", tr(lang, "New folder", "Новая папка")))
+                                .size(12.0)
+                                .color(ACCENT),
+                        )
+                        .fill(PANEL_HI)
+                        .stroke(Stroke::new(1.0_f32, BORDER))
+                        .corner_radius(5)
+                        .min_size(vec2(146.0, 24.0)),
+                    )
+                    .on_hover_text(tr(
+                        lang,
+                        "Create a uniquely named folder in the current directory and enter it",
+                        "Создать уникальную папку в текущей директории и перейти в неё",
+                    ))
+                    .clicked()
+                {
+                    do_new_folder = true;
+                }
+            },
+        );
+        ui.separator();
+        // Right browser area.
+        ui.vertical(|ui| {
+            ui.set_min_width(420.0);
+            ui.set_min_height(total_h);
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(
+                        !browser.back.is_empty(),
+                        egui::Button::new(RichText::new("◀").size(11.5)),
+                    )
+                    .on_hover_text(tr(lang, "Back", "Назад"))
+                    .clicked()
+                {
+                    browser.go_back();
+                }
+                if ui
+                    .add_enabled(
+                        !browser.forward.is_empty(),
+                        egui::Button::new(RichText::new("▶").size(11.5)),
+                    )
+                    .on_hover_text(tr(lang, "Forward", "Вперёд"))
+                    .clicked()
+                {
+                    browser.go_forward();
+                }
+                if ui
+                    .button(tr(lang, "Up", "Вверх"))
+                    .on_hover_text(tr(lang, "Parent folder", "На уровень выше"))
+                    .clicked()
+                {
+                    browser.go_up();
+                }
+                let edit_w = (ui.available_width() - 70.0).max(180.0);
+                let resp = ui.add(
+                    egui::TextEdit::singleline(&mut browser.path_edit)
+                        .desired_width(edit_w)
+                        .font(TextStyle::Monospace),
+                );
+                let enter = (resp.lost_focus() || resp.has_focus())
+                    && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if ui.button(tr(lang, "Go", "Перейти")).clicked() || enter {
+                    if let Some(p) = browser.submit_path_text() {
+                        if mode == FileDialogMode::Open && !is_supported_schematic(&p) {
+                            browser.error = Some(
+                                tr(
+                                    lang,
+                                    "Unsupported file type — choose an .ewb or .ecsch file",
+                                    "Неподдерживаемый тип файла — выберите .ewb или .ecsch",
+                                )
+                                .to_string(),
+                            );
+                        } else {
+                            activated = Some(p);
+                        }
+                    }
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                let crumbs = browser.breadcrumbs();
+                for (i, (label, path)) in crumbs.iter().enumerate() {
+                    if i > 0 {
+                        ui.label(RichText::new(">").size(11.0).color(MUTED));
+                    }
+                    if ui
+                        .add(
+                            egui::Button::new(RichText::new(label).size(11.5).color(ACCENT))
+                                .fill(Color32::TRANSPARENT)
+                                .stroke(Stroke::NONE)
+                                .corner_radius(4),
+                        )
+                        .clicked()
+                    {
+                        pending_dir = Some(path.clone());
+                    }
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(tr(lang, "Filter:", "Фильтр:")).size(11.5).color(MUTED));
+                ui.add(
+                    egui::TextEdit::singleline(&mut browser.filter)
+                        .desired_width(170.0)
+                        .hint_text(tr(lang, "name…", "имя…")),
+                );
+                if !browser.filter.is_empty() && ui.small_button("×").clicked() {
+                    browser.filter.clear();
+                }
+                ui.checkbox(
+                    &mut browser.show_all,
+                    RichText::new(tr(lang, "All files", "Все файлы")).size(11.5),
+                );
+                ui.checkbox(
+                    &mut browser.show_hidden,
+                    RichText::new(tr(lang, "Hidden", "Скрытые")).size(11.5),
+                );
+            });
+            if let Some(err) = &browser.error {
+                ui.label(RichText::new(err).color(ERR_RED).size(11.5));
+            }
+            ui.add_space(2.0);
+            let full_w = ui.available_width().max(380.0);
+            let tag_w = 36.0_f32;
+            let size_w = 78.0_f32;
+            let mod_w = 122.0_f32;
+            let type_w = 118.0_f32;
+            let name_w = (full_w - tag_w - size_w - mod_w - type_w).max(120.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                sort_header(
+                    ui,
+                    tr(lang, "Name", "Имя"),
+                    FileSort::Name,
+                    tag_w + name_w,
+                    browser,
+                );
+                sort_header(ui, tr(lang, "Size", "Размер"), FileSort::Size, size_w, browser);
+                sort_header(
+                    ui,
+                    tr(lang, "Modified", "Изменён"),
+                    FileSort::Modified,
+                    mod_w,
+                    browser,
+                );
+                sort_header(ui, tr(lang, "Type", "Тип"), FileSort::Kind, type_w, browser);
+            });
+            ui.separator();
+            let visible: Vec<PickerEntry> = browser
+                .visible_entries()
+                .into_iter()
+                .cloned()
+                .collect();
+            // Keyboard selection / activation (when no text field has focus).
+            if !ui.ctx().wants_keyboard_input() && !visible.is_empty() {
+                let cur = visible
+                    .iter()
+                    .position(|e| browser.selected.as_ref() == Some(&e.path));
+                let (up, down, enter) = ui.input(|i| {
+                    (
+                        i.key_pressed(egui::Key::ArrowUp),
+                        i.key_pressed(egui::Key::ArrowDown),
+                        i.key_pressed(egui::Key::Enter),
+                    )
+                });
+                if up || down {
+                    let idx = match cur {
+                        Some(i) if down => (i + 1).min(visible.len() - 1),
+                        Some(i) => i.saturating_sub(1),
+                        None if down => 0,
+                        None => visible.len() - 1,
+                    };
+                    browser.selected = Some(visible[idx].path.clone());
+                }
+                if enter {
+                    if let Some(e) = cur.and_then(|i| visible.get(i)) {
+                        browser.selected = Some(e.path.clone());
+                        if e.is_dir {
+                            pending_dir = Some(e.path.clone());
+                        } else if mode == FileDialogMode::Open && !e.supported {
+                            browser.error = Some(
+                                tr(
+                                    lang,
+                                    "Unsupported file type — choose an .ewb or .ecsch file",
+                                    "Неподдерживаемый тип файла — выберите .ewb или .ecsch",
+                                )
+                                .to_string(),
+                            );
+                        } else {
+                            activated = Some(e.path.clone());
+                        }
+                    }
+                }
+            }
+            ScrollArea::vertical()
+                .id_salt("file_browser_list")
+                .auto_shrink([false, false])
+                .max_height((ui.available_height() - 6.0).max(100.0))
+                .show(ui, |ui| {
+                    if visible.is_empty() {
+                        ui.add_space(10.0);
+                        ui.label(
+                            RichText::new(tr(
+                                lang,
+                                "This folder has no matching items.",
+                                "В папке нет подходящих элементов.",
+                            ))
+                            .color(MUTED),
+                        );
+                    }
+                    for e in &visible {
+                        let selected = browser.selected.as_ref() == Some(&e.path);
+                        let selectable = e.is_dir || e.supported || mode == FileDialogMode::Save;
+                        let resp = file_row(
+                            ui,
+                            e,
+                            selected,
+                            selectable,
+                            lang,
+                            name_w,
+                            size_w,
+                            mod_w,
+                            type_w,
+                        );
+                        if resp.double_clicked() {
+                            browser.selected = Some(e.path.clone());
+                            if e.is_dir {
+                                pending_dir = Some(e.path.clone());
+                            } else if mode == FileDialogMode::Open && !e.supported {
+                                browser.error = Some(
+                                    tr(
+                                        lang,
+                                        "Unsupported file type — choose an .ewb or .ecsch file",
+                                        "Неподдерживаемый тип файла — выберите .ewb или .ecsch",
+                                    )
+                                    .to_string(),
+                                );
+                            } else {
+                                activated = Some(e.path.clone());
+                            }
+                        } else if resp.clicked() {
+                            browser.selected = Some(e.path.clone());
+                            browser.error = None;
+                        }
+                    }
+                });
+        });
+    });
+    if let Some(dir) = pending_dir {
+        browser.navigate(&dir, true);
+    }
+    if do_new_folder {
+        if let Err(e) = browser.new_folder_and_enter() {
+            browser.error = Some(e);
+        }
+    }
+    activated
+}
+
+struct Picker {
+    open: bool,
+    browser: FileBrowser,
+}
+
+impl Picker {
+    fn new() -> Self {
+        Self {
+            open: false,
+            browser: FileBrowser::new(default_start_dir()),
+        }
     }
 }
 
@@ -2020,7 +2771,7 @@ impl App {
             .and_then(|d| d.path.parent().map(|p| p.to_path_buf()))
             .filter(|p| p.is_dir())
             .unwrap_or_else(default_start_dir);
-        self.picker.set_dir(dir);
+        self.picker.browser.navigate(&dir, true);
         self.picker.open = true;
     }
 
@@ -2233,11 +2984,8 @@ impl App {
             SaveFormat::Ecsch => "ecsch",
             SaveFormat::Ewb => "ewb",
         };
-        let (entries, _) = list_entries(&dir);
         self.save_dialog = Some(SaveDialog {
-            path_edit: dir.display().to_string(),
-            dir,
-            entries,
+            browser: FileBrowser::new(dir),
             filename: format!("{stem}.{ext}"),
             format,
             error: None,
@@ -4855,130 +5603,78 @@ impl App {
     fn show_picker(&mut self, ctx: &egui::Context) -> Option<PathBuf> {
         let lang = self.lang;
         let mut chosen: Option<PathBuf> = None;
-        let mut close = false;
+        if !self.picker.open {
+            return None;
+        }
+        let picker = &mut self.picker;
         egui::Window::new(tr(lang, "Open schematic", "Открыть схему"))
             .collapsible(false)
             .resizable(true)
-            .default_size([680.0, 480.0])
+            .default_size([900.0, 580.0])
+            .min_width(720.0)
+            .min_height(460.0)
             .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    if ui.button(tr(lang, "Up", "Вверх")).clicked() {
-                        if let Some(parent) = self.picker.cwd.parent() {
-                            let p = parent.to_path_buf();
-                            self.picker.set_dir(p);
-                        }
-                    }
-                    let resp = ui.add(
-                        egui::TextEdit::singleline(&mut self.picker.path_edit)
-                            .desired_width(470.0)
-                            .font(TextStyle::Monospace),
-                    );
-                    let go = ui.button(tr(lang, "Go", "Перейти")).clicked()
-                        || (resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
-                    if go {
-                        let p = PathBuf::from(self.picker.path_edit.trim());
-                        if p.is_dir() {
-                            self.picker.set_dir(p);
-                        } else if p.is_file() {
-                            chosen = Some(p);
-                        } else {
-                            self.picker.error = Some(format!(
-                                "{}: {}",
-                                tr(lang, "No such path", "Путь не найден"),
-                                p.display()
-                            ));
-                        }
-                    }
-                });
-                ui.add_space(4.0);
-                if let Some(err) = &self.picker.error {
-                    ui.label(RichText::new(err).color(ERR_RED).size(12.0));
+                let activated =
+                    show_file_browser_ui(ui, lang, &mut picker.browser, FileDialogMode::Open);
+                if let Some(p) = activated {
+                    chosen = Some(p);
                 }
-                let cwd_label = self.picker.cwd.display().to_string();
-                ui.label(RichText::new(cwd_label).monospace().size(11.5).color(MUTED));
                 ui.separator();
-                let mut nav: Option<PathBuf> = None;
-                ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .max_height(340.0)
-                    .show(ui, |ui| {
-                        if self.picker.entries.is_empty() {
-                            ui.label(RichText::new(tr(lang, "No folders or .ewb/.ecsch files here", "Нет папок или файлов .ewb/.ecsch")).color(MUTED));
-                        }
-                        for (i, e) in self.picker.entries.iter().enumerate() {
-                            let (tag, color) = if e.is_dir {
-                                ("DIR", AMBER)
-                            } else if e
-                                .name
-                                .to_ascii_lowercase()
-                                .ends_with(".ecsch")
-                            {
-                                ("EC ", ACCENT)
-                            } else {
-                                ("EWB", ACCENT)
-                            };
-                            let label = if e.is_dir {
-                                e.name.clone()
-                            } else {
-                                format!("{}   ({})", e.name, fmt_bytes(e.size as usize))
-                            };
-                            let resp = ui
-                                .push_id(i, |ui| {
-                                    ui.horizontal(|ui| {
-                                        ui.label(
-                                            RichText::new(tag)
-                                                .monospace()
-                                                .size(10.5)
-                                                .color(color)
-                                                .strong(),
-                                        );
-                                        ui.add(
-                                            egui::Button::new(
-                                                RichText::new(label).size(13.0).color(TEXT),
-                                            )
-                                            .fill(Color32::TRANSPARENT)
-                                            .stroke(Stroke::NONE)
-                                            .corner_radius(4),
-                                        )
-                                    })
-                                    .inner
-                                })
-                                .inner;
-                            if resp.clicked() {
-                                if e.is_dir {
-                                    nav = Some(e.path.clone());
-                                } else {
-                                    chosen = Some(e.path.clone());
-                                }
+                ui.horizontal(|ui| {
+                    let supported = picker.browser.selected_supported_file();
+                    let selected = picker.browser.selected.clone();
+                    let label = match &supported {
+                        Some(p) => format!(
+                            "{}: {}",
+                            tr(lang, "Selected", "Выбрано"),
+                            p.display()
+                        ),
+                        None => match &selected {
+                            Some(p) if p.is_dir() => {
+                                format!("{}: {}", tr(lang, "Folder", "Папка"), p.display())
                             }
+                            Some(p) => format!(
+                                "{}: {} ({})",
+                                tr(lang, "Selected", "Выбрано"),
+                                p.display(),
+                                tr(lang, "unsupported — choose .ewb or .ecsch", "не поддерживается — выберите .ewb или .ecsch")
+                            ),
+                            None => tr(
+                                lang,
+                                "No file selected — click a file or double-click it",
+                                "Файл не выбран — кликните файл или дважды кликните по нему",
+                            )
+                            .to_string(),
+                        },
+                    };
+                    ui.label(RichText::new(label).size(11.5).color(MUTED));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .add_enabled(
+                                supported.is_some(),
+                                egui::Button::new(
+                                    RichText::new(format!(
+                                        "  {}  ",
+                                        tr(lang, "Open", "Открыть")
+                                    ))
+                                    .color(Color32::from_rgb(8, 22, 36)),
+                                )
+                                .fill(ACCENT)
+                                .stroke(Stroke::NONE)
+                                .corner_radius(6),
+                            )
+                            .clicked()
+                        {
+                            chosen = supported;
+                        }
+                        if ui.button(tr(lang, "Cancel", "Отмена")).clicked() {
+                            picker.open = false;
                         }
                     });
-                if let Some(dir) = nav {
-                    self.picker.set_dir(dir);
-                }
-                ui.separator();
-                ui.horizontal(|ui| {
-                    if ui.button(tr(lang, "New folder", "Новая папка")).clicked() {
-                        match create_unique_folder(&self.picker.cwd) {
-                            Ok(path) => {
-                                self.picker.set_dir(path);
-                                self.picker.error = None;
-                            }
-                            Err(e) => self.picker.error = Some(e),
-                        }
-                    }
-                    if ui.button(tr(lang, "Cancel", "Отмена")).clicked() {
-                        close = true;
-                    }
-                    ui.label(
-                        RichText::new(tr(lang, "Tip: you can also drag & drop an .ewb / .ecsch file onto the window.", "Совет: файл .ewb / .ecsch можно также перетащить в окно."))
-                            .size(11.5)
-                            .color(MUTED),
-                    );
                 });
             });
-        if close {
+        if chosen.is_some() {
             self.picker.open = false;
         }
         chosen
@@ -8603,7 +9299,9 @@ impl App {
         egui::Window::new(tr(lang, "Save schematic", "Сохранить схему"))
             .collapsible(false)
             .resizable(true)
-            .default_size([640.0, 440.0])
+            .default_size([920.0, 640.0])
+            .min_width(740.0)
+            .min_height(520.0)
             .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
@@ -8632,63 +9330,76 @@ impl App {
                     }
                 });
                 ui.add_space(4.0);
+                let prev_cwd = sd.browser.cwd.clone();
+                let prev_sel = sd.browser.selected.clone();
+                let activated =
+                    show_file_browser_ui(ui, lang, &mut sd.browser, FileDialogMode::Save);
+                if sd.browser.cwd != prev_cwd {
+                    sd.overwrite_prompt = false;
+                    sd.error = None;
+                }
+                let picked = activated.or_else(|| {
+                    if sd.browser.selected != prev_sel {
+                        sd.browser.selected.clone()
+                    } else {
+                        None
+                    }
+                });
+                if let Some(p) = picked {
+                    if p.is_file() {
+                        let ext = match sd.format {
+                            SaveFormat::Ecsch => "ecsch",
+                            SaveFormat::Ewb => "ewb",
+                        };
+                        let stem = p
+                            .file_stem()
+                            .map(|s| s.to_string_lossy().to_string())
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| "schematic".to_string());
+                        sd.filename = format!("{stem}.{ext}");
+                        sd.overwrite_prompt = false;
+                    }
+                }
+                ui.separator();
                 ui.horizontal(|ui| {
-                    if ui.button(tr(lang, "Up", "Вверх")).clicked() {
-                        if let Some(parent) = sd.dir.parent() {
-                            sd.dir = parent.to_path_buf();
-                            sd.path_edit = sd.dir.display().to_string();
-                            let (entries, err) = list_entries(&sd.dir);
-                            sd.entries = entries;
-                            sd.error = err;
-                        }
-                    }
-                    let resp = ui.add(
-                        egui::TextEdit::singleline(&mut sd.path_edit)
-                            .desired_width(370.0)
-                            .font(TextStyle::Monospace),
-                    );
-                    let go = ui.button(tr(lang, "Go", "Перейти")).clicked()
-                        || (resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
-                    if go {
-                        let p = PathBuf::from(sd.path_edit.trim());
-                        if p.is_dir() {
-                            sd.dir = p;
-                            sd.path_edit = sd.dir.display().to_string();
-                            let (entries, err) = list_entries(&sd.dir);
-                            sd.entries = entries;
-                            sd.error = err;
-                            sd.overwrite_prompt = false;
-                        } else {
-                            sd.error = Some(format!(
-                                "{}: {}",
-                                tr(lang, "No such directory", "Папка не найдена"),
-                                p.display()
-                            ));
-                        }
-                    }
-                    if ui.button(tr(lang, "New folder", "Новая папка")).clicked() {
-                        match create_unique_folder(&sd.dir) {
-                            Ok(path) => {
-                                sd.dir = path;
-                                sd.path_edit = sd.dir.display().to_string();
-                                let (entries, err) = list_entries(&sd.dir);
-                                sd.entries = entries;
-                                sd.error = err;
-                                sd.overwrite_prompt = false;
-                            }
-                            Err(e) => sd.error = Some(e),
-                        }
-                    }
+                    ui.label(RichText::new(tr(lang, "Folder:", "Папка:")).color(MUTED));
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(sd.browser.cwd.display().to_string())
+                                .monospace()
+                                .size(11.5)
+                                .color(TEXT),
+                        )
+                        .truncate(),
+                    )
+                    .on_hover_text(sd.browser.cwd.display().to_string());
                 });
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(tr(lang, "File:", "Файл:")).color(MUTED));
                     let fresp = ui.add(
                         egui::TextEdit::singleline(&mut sd.filename)
-                            .desired_width(360.0)
+                            .desired_width(420.0)
                             .font(TextStyle::Monospace),
                     );
                     if fresp.changed() {
                         sd.overwrite_prompt = false;
+                    }
+                    if let Ok(target) = save_target_path(&sd) {
+                        ui.label(
+                            RichText::new(tr(lang, "Target:", "Куда:"))
+                                .size(11.5)
+                                .color(MUTED),
+                        );
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(target.display().to_string())
+                                    .monospace()
+                                    .size(11.5)
+                                    .color(MUTED),
+                            )
+                            .truncate(),
+                        )
+                        .on_hover_text(target.display().to_string());
                     }
                 });
                 if sd.overwrite_prompt {
@@ -8704,51 +9415,6 @@ impl App {
                 }
                 if let Some(err) = &sd.error {
                     ui.label(RichText::new(err).color(ERR_RED).size(12.0));
-                }
-                ui.separator();
-                let mut nav: Option<PathBuf> = None;
-                ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .max_height(230.0)
-                    .show(ui, |ui| {
-                        for (i, e) in sd.entries.iter().enumerate() {
-                            if !e.is_dir {
-                                continue;
-                            }
-                            let resp = ui
-                                .push_id(i, |ui| {
-                                    ui.horizontal(|ui| {
-                                        ui.label(
-                                            RichText::new("DIR")
-                                                .monospace()
-                                                .size(10.5)
-                                                .color(AMBER)
-                                                .strong(),
-                                        );
-                                        ui.add(
-                                            egui::Button::new(
-                                                RichText::new(&e.name).size(13.0).color(TEXT),
-                                            )
-                                            .fill(Color32::TRANSPARENT)
-                                            .stroke(Stroke::NONE)
-                                            .corner_radius(4),
-                                        )
-                                    })
-                                    .inner
-                                })
-                                .inner;
-                            if resp.clicked() {
-                                nav = Some(e.path.clone());
-                            }
-                        }
-                    });
-                if let Some(dir) = nav {
-                    sd.dir = dir;
-                    sd.path_edit = sd.dir.display().to_string();
-                    let (entries, err) = list_entries(&sd.dir);
-                    sd.entries = entries;
-                    sd.error = err;
-                    sd.overwrite_prompt = false;
                 }
                 ui.separator();
                 ui.horizontal(|ui| {
@@ -8779,6 +9445,15 @@ impl App {
                     if ui.button(tr(lang, "Cancel", "Отмена")).clicked() {
                         keep_open = false;
                     }
+                    ui.label(
+                        RichText::new(tr(
+                            lang,
+                            "Click a file to reuse its name; double-click to open its folder or fill the name. Enter confirms the selected file.",
+                            "Клик по файлу подставляет его имя; двойной клик открывает папку или подставляет имя. Enter подтверждает выбранный файл.",
+                        ))
+                        .size(10.5)
+                        .color(MUTED),
+                    );
                 });
             });
         if save_clicked {
@@ -11007,12 +11682,8 @@ mod tests {
 
         let dir = std::env::temp_dir().join(format!("ec_app_save_test_{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
-        let entries = list_entries(&dir).0;
-
         let mut sd = SaveDialog {
-            dir: dir.clone(),
-            entries,
-            path_edit: dir.display().to_string(),
+            browser: FileBrowser::new(dir.clone()),
             filename: "my_circuit".to_string(),
             format: SaveFormat::Ecsch,
             error: None,
@@ -12759,9 +13430,7 @@ mod tests {
 
         // target path validation adds extension and rejects separators.
         let mut sd = SaveDialog {
-            dir: dir.clone(),
-            entries: Vec::new(),
-            path_edit: dir.display().to_string(),
+            browser: FileBrowser::new(dir.clone()),
             filename: "existing".into(),
             format: SaveFormat::Ecsch,
             error: None,
@@ -12778,6 +13447,106 @@ mod tests {
 
         // Changing the filename/format resets the confirmation state in UI code.
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn file_browser_search_sort_history_and_places() {
+        use std::time::{Duration, UNIX_EPOCH};
+        let root = std::env::temp_dir().join(format!("ec_browser_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let sub = root.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(root.join("a.ecsch"), b"a").unwrap();
+        std::fs::write(root.join("bb.ewb"), b"bbbb").unwrap();
+        std::fs::write(root.join("notes.txt"), b"text").unwrap();
+        std::fs::write(root.join(".hidden.ecsch"), b"h").unwrap();
+
+        let mut b = FileBrowser::new(root.clone());
+        let names = |b: &FileBrowser| -> Vec<String> {
+            b.visible_entries().iter().map(|e| e.name.clone()).collect()
+        };
+        assert_eq!(names(&b), vec!["sub", "a.ecsch", "bb.ewb"]);
+        b.show_all = true;
+        assert!(names(&b).contains(&"notes.txt".to_string()));
+        assert!(!names(&b).contains(&".hidden.ecsch".to_string()));
+        b.show_hidden = true;
+        assert!(names(&b).contains(&".hidden.ecsch".to_string()));
+        // Search filter narrows the list.
+        b.filter = "BB".into();
+        assert_eq!(names(&b), vec!["bb.ewb"]);
+        b.filter.clear();
+        b.show_all = false;
+        b.show_hidden = false;
+        // Sort by size descending and back to name ascending.
+        b.sort = FileSort::Size;
+        b.sort_asc = false;
+        assert_eq!(names(&b), vec!["sub", "bb.ewb", "a.ecsch"]);
+        b.sort = FileSort::Name;
+        b.sort_asc = true;
+        assert_eq!(names(&b), vec!["sub", "a.ecsch", "bb.ewb"]);
+
+        // Breadcrumbs end with the current folder.
+        let crumbs = b.breadcrumbs();
+        assert_eq!(crumbs.last().map(|(_, p)| p.clone()), Some(root.clone()));
+        // Double-click-like navigation into sub and back/forward/up.
+        b.navigate(&sub, true);
+        assert_eq!(b.cwd, normalize_existing_path(&sub));
+        assert!(!b.back.is_empty());
+        b.go_back();
+        assert_eq!(b.cwd, normalize_existing_path(&root));
+        assert!(!b.forward.is_empty());
+        b.go_forward();
+        assert_eq!(b.cwd, normalize_existing_path(&sub));
+        b.go_up();
+        assert_eq!(b.cwd, normalize_existing_path(&root));
+
+        // Relative path entry resolves against cwd; file selects, folder navigates.
+        b.path_edit = "a.ecsch".into();
+        let picked = b.submit_path_text().unwrap();
+        assert_eq!(picked, normalize_existing_path(&root.join("a.ecsch")));
+        assert_eq!(b.selected_supported_file(), Some(picked));
+        b.path_edit = "sub".into();
+        assert!(b.submit_path_text().is_none());
+        assert_eq!(b.cwd, normalize_existing_path(&sub));
+        b.path_edit = "missing".into();
+        assert!(b.submit_path_text().is_none());
+        assert!(b.error.is_some());
+        // New folder creates a unique folder and enters it.
+        let created = b.new_folder_and_enter().unwrap();
+        assert_eq!(b.cwd, normalize_existing_path(&created));
+        assert!(created.ends_with("new_folder"));
+
+        assert_eq!(
+            fmt_system_time(Some(UNIX_EPOCH)),
+            "1970-01-01 00:00"
+        );
+        assert_eq!(
+            fmt_system_time(Some(UNIX_EPOCH + Duration::from_secs(86_400 + 3661))),
+            "1970-01-02 01:01"
+        );
+        assert_eq!(fmt_system_time(None), "—");
+
+        // Both dialogs render with the browser UI without panicking.
+        let ctx = test_ctx();
+        let mut app = App::fresh(None);
+        app.new_blank();
+        app.picker.open = true;
+        for _ in 0..2 {
+            frame_plain(&ctx, &mut app);
+        }
+        app.picker.open = false;
+        app.save_dialog = Some(SaveDialog {
+            browser: FileBrowser::new(root.clone()),
+            filename: "untitled.ecsch".into(),
+            format: SaveFormat::Ecsch,
+            error: None,
+            overwrite_prompt: false,
+        });
+        for _ in 0..2 {
+            frame_plain(&ctx, &mut app);
+        }
+        assert!(app.save_dialog.is_some());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
 }

@@ -100,9 +100,15 @@ See [`TESTING.md`](TESTING.md) for the manual testing checklist.
   paste and duplicate the whole selection; internal wires and both endpoint
   components of a copied wire are included and remapped.
 - **Unsaved-changes guard** asks Save / Discard / Cancel on New, Open, drop and
-  window close; the save dialog asks before overwriting an existing file and
-  both open/save dialogs have a **New folder** button; the start screen lists
-  recently opened files (kept in settings).
+  window close; the start screen lists recently opened files (kept in settings).
+- **File manager dialogs** (Open and Save/Export): Places sidebar (Home,
+  Desktop/Documents/Downloads, working folder, start folder, root/drives),
+  Back/Forward/Up history, breadcrumb path, editable path with Enter/Go,
+  sortable Name/Size/Modified/Type columns, live name filter, All files and
+  Hidden toggles, keyboard Up/Down/Enter, single-click selection, double-click
+  to open folders/files, **New folder**, overwrite confirmation and a target
+  path preview. Clicking a file in the save dialog fills its name with the
+  current format extension.
 - Wire routing with orthogonal auto-route, re-routing when components move or
   rotate, and manual segment dragging to reroute/space parallel wires.
 - **Press-and-hold wiring**: in the `Wire` tool or combined `Select` mode, press
@@ -390,8 +396,9 @@ AUR/Homebrew/winget packaging, ArtCraft submission and release criteria) is in
   `32..34`, controlled switches `36/37` and some uncommon built-ins still need
   EWB-verified porting.
 - **MCP/CLI**: experimental previews, no stability guarantees.
-- **UI details**: file dialogs have direct path entry and a New folder button,
-  but no search/filter; drag & drop works.
+- **UI details**: file dialogs are a custom dark file manager (places,
+  breadcrumbs, sorting, filtering, keyboard navigation, New folder, overwrite
+  confirmation); drag & drop onto the main window also works.
 
 ## Author and license
 

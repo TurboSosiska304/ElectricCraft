@@ -43,9 +43,21 @@ cargo build --release --locked
   Drag a selected component — the whole group moves; `R` rotates the group,
   arrows nudge it, `Delete` removes it, copy/paste duplicates the group with its
   internal wires. Pan with the middle mouse button or Space+drag.
-- Save dialogs: `New folder` creates a unique folder in the current directory;
-  saving/exporting over an existing file first shows an amber warning and
-  requires clicking **Overwrite**.
+- File-manager dialogs (Open and Save):
+  - sidebar Places jumps to Home/Desktop/Documents/Downloads, working folder,
+    start folder and root/drives; Back/Forward/Up buttons and breadcrumb path
+    navigate history; typing a path (absolute or relative) + Enter/Go navigates
+    to a folder or selects a file; a missing path shows an error.
+  - list columns Name/Size/Modified/Type sort on header click (again to
+    reverse); Filter narrows by name; **All files** reveals non-schematic files
+    (unsupported ones are dimmed and rejected in Open); **Hidden** shows dotfiles;
+    Up/Down arrows move selection, Enter opens a folder/file, double-click opens
+    a folder or chooses a file; Open stays disabled until an `.ewb`/`.ecsch` file
+    is selected.
+  - Save dialog: clicking a file fills the filename with the current format
+    extension and shows the target path; `New folder` creates a unique folder
+    in the current directory; saving/exporting over an existing file first shows
+    an amber warning and requires clicking **Overwrite**.
 - Unsaved guard and recent files: modify a schematic → New/Open or close the
   window asks Save / Discard / Cancel (Esc cancels); after saving or opening a
   file it appears on the start screen under recent files.
@@ -280,9 +292,9 @@ cargo build --release --locked
   omitted from `.ewb`.
 - **Packages**: Windows MSI/zip are unsigned; macOS DMG is open-only/unsigned
   (no Developer ID/notarization); Linux packages are `.deb`/`.rpm`/`tar.gz`.
-- **UI details**: file dialogs support direct path entry and a New folder
-  button (overwrite confirmation in Save), but have no search/filter; drag &
-  drop works.
+- **UI details**: file dialogs are a custom dark file manager with places,
+  breadcrumbs, sorting, filtering, keyboard navigation, New folder and
+  overwrite confirmation; drag & drop onto the window also works.
 - **CLI/MCP (preview)**: early agent interfaces; API/tool stability is not
   guaranteed. MCP uses stdio only.
 
