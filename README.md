@@ -20,7 +20,8 @@ guaranteed.
 Author: **TurboSosiska304** · License: **MPL-2.0** ([`LICENSE`](LICENSE)).
 Russian documentation: [`README_ru.md`](README_ru.md), [`TESTING_ru.md`](TESTING_ru.md),
 [`AGENTS_ru.md`](AGENTS_ru.md), [`docs/BUILDING_ru.md`](docs/BUILDING_ru.md),
-[`docs/ARTCRAFT_ru.md`](docs/ARTCRAFT_ru.md), [`docs/format-notes_ru.md`](docs/format-notes_ru.md).
+[`docs/ARTCRAFT_ru.md`](docs/ARTCRAFT_ru.md), [`docs/ROADMAP_ru.md`](docs/ROADMAP_ru.md),
+[`docs/format-notes_ru.md`](docs/format-notes_ru.md).
 
 ![ElectricCraft showing ua741.ewb](docs/screenshots/ua741.png)
 
@@ -340,6 +341,10 @@ dist/        built release binaries
 ```
 
 ## Roadmap / known limitations
+
+The release plan for `0.1.0` (simulator coverage, instruments, editor polish,
+AUR/Homebrew/winget packaging, ArtCraft submission and release criteria) is in
+[`docs/ROADMAP.md`](docs/ROADMAP.md). Current known limitations:
 
 - **Simulator**: `ANALOG:*` macro blocks (555, op-amp macromodels), MOSFET/JFET
   models, controlled sources and sequential digital cells (`DIGITAL:DN`,
