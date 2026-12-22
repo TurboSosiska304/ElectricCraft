@@ -146,7 +146,7 @@ See [`TESTING.md`](TESTING.md) for the manual testing checklist.
   `EC_LANG=ru|en` and `EC_GOST=1` for testing).
 - Wire colors: double-click a wire to pick from 10 basic colors or an arbitrary
   RGB custom color (stored in `.ecsch`; `.ewb` keeps the palette index).
-- **In-app updates**: the **Update** toolbar button checks the latest GitHub release in a background thread, downloads and extracts the matching platform archive, replaces `electriccraft`/`ec` (with a user-writable fallback directory when needed), and offers **Restart now** to launch the updated version. Unsaved changes block restart until saved/discarded.
+- **In-app updates**: the **Update** toolbar button checks the latest GitHub release in a background thread, verifies the downloaded archive against the release `SHA256SUMS.txt`, extracts the matching platform archive, replaces `electriccraft`/`ec` (with a user-writable fallback directory when needed), and offers **Restart now** to launch the updated version. Unsaved changes block restart until saved/discarded.
 - **Canvas navigation**: hold the right mouse button and drag to pan the sheet
   (middle mouse and Space+drag also work); mouse wheel zooms toward the cursor.
 - **DPI-aware layout**: native and floating windows fit the monitor's logical

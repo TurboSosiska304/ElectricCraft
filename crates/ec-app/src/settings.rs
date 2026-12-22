@@ -229,13 +229,29 @@ fn legacy_config_path() -> Option<PathBuf> {
 }
 
 impl AppSettings {
+    /// Normalize values that could be corrupted or hand-edited in settings.json:
+    /// snap the grid step to a supported choice and keep recent files unique,
+    /// non-empty and bounded.
+    pub fn sanitize(mut self) -> Self {
+        self.grid_step = normalize_grid_step(self.grid_step);
+        let mut seen = std::collections::HashSet::new();
+        self.recent_files = self
+            .recent_files
+            .into_iter()
+            .filter(|p| !p.as_os_str().is_empty() && seen.insert(p.clone()))
+            .take(6)
+            .collect();
+        self
+    }
+
     pub fn load() -> Self {
-        if let Some(path) = config_path() {
-            if let Some(s) = std::fs::read(&path)
+        let current_path = config_path();
+        if let Some(path) = &current_path {
+            if let Some(s) = std::fs::read(path)
                 .ok()
                 .and_then(|raw| serde_json::from_slice::<AppSettings>(&raw).ok())
             {
-                return s;
+                return s.sanitize();
             }
         }
         // Migration fallback for older macOS/Windows builds that used ~/.config.
@@ -244,6 +260,12 @@ impl AppSettings {
                 .ok()
                 .and_then(|raw| serde_json::from_slice::<AppSettings>(&raw).ok())
             {
+                let s = s.sanitize();
+                // Persist the migrated settings at the new platform path so the
+                // legacy file is not needed on every launch.
+                if let Some(path) = &current_path {
+                    let _ = s.save_to(path);
+                }
                 return s;
             }
         }
@@ -255,6 +277,7 @@ impl AppSettings {
         std::fs::read(path)
             .ok()
             .and_then(|raw| serde_json::from_slice::<AppSettings>(&raw).ok())
+            .map(AppSettings::sanitize)
             .unwrap_or_default()
     }
 
@@ -377,4 +400,29 @@ mod tests {
         assert!(settings_path_for(None, None, None, true, false).is_none());
         assert!(settings_path_for(None, None, None, false, true).is_none());
     }
+    #[test]
+    fn settings_sanitize_normalizes_hand_edited_values() {
+        let s = AppSettings {
+            grid_step: 999,
+            recent_files: vec![
+                PathBuf::from("/tmp/a.ewb"),
+                PathBuf::from(""),
+                PathBuf::from("/tmp/a.ewb"),
+                PathBuf::from("/tmp/b.ecsch"),
+                PathBuf::from("/tmp/c.ecsch"),
+                PathBuf::from("/tmp/d.ecsch"),
+                PathBuf::from("/tmp/e.ecsch"),
+                PathBuf::from("/tmp/f.ecsch"),
+                PathBuf::from("/tmp/g.ecsch"),
+            ],
+            ..AppSettings::default()
+        }
+        .sanitize();
+        assert_eq!(s.grid_step, 50);
+        assert_eq!(s.recent_files.len(), 6);
+        assert_eq!(s.recent_files[0], PathBuf::from("/tmp/a.ewb"));
+        assert_eq!(s.recent_files[1], PathBuf::from("/tmp/b.ecsch"));
+        assert!(s.recent_files.iter().all(|p| !p.as_os_str().is_empty()));
+    }
+
 }

@@ -910,3 +910,31 @@ fn project_bom_and_atomic_write_roundtrip() {
     assert!(err.contains("directory not found"), "{err}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn ecsch_preserves_unknown_schematic_fields_on_roundtrip() {
+    use ec_core::project;
+    let json = r#"{
+      "format": "electriccraft-schematic",
+      "version": 1,
+      "description": "future",
+      "schematic": {
+        "name": "future",
+        "description": "",
+        "components": [],
+        "wires": [],
+        "future_extension": { "enabled": true, "items": [1, 2, 3] }
+      }
+    }"#;
+    let (sch, desc) = project::from_json(json).unwrap();
+    assert_eq!(desc, "future");
+    assert_eq!(sch.extra_fields.len(), 1);
+    let saved = project::to_json(&sch, &desc).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    assert_eq!(v["schematic"]["future_extension"]["enabled"], true);
+    assert_eq!(v["schematic"]["future_extension"]["items"][2], 3);
+    // BOM-prefixed files from Windows editors still parse.
+    let with_bom = format!("\u{feff}{json}");
+    assert!(project::from_json(&with_bom).is_ok());
+}
+

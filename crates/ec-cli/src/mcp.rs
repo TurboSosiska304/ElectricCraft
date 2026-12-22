@@ -11,6 +11,9 @@ use std::path::Path;
 
 pub const SERVER_NAME: &str = "electriccraft";
 pub const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
+/// MCP protocol revisions understood by this preview server (newest first).
+pub const PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
+pub const DEFAULT_PROTOCOL_VERSION: &str = "2024-11-05";
 
 pub fn serve_stdio() -> io::Result<()> {
     let stdin = io::stdin();
@@ -39,13 +42,33 @@ pub fn handle_line(line: &str) -> Option<Value> {
             return Some(error_response(Value::Null, -32700, &format!("parse error: {e}")));
         }
     };
-    let id = msg.get("id").cloned();
-    let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
-    let params = msg.get("params").cloned().unwrap_or(Value::Null);
+    let Some(obj) = msg.as_object() else {
+        return Some(error_response(
+            Value::Null,
+            -32600,
+            "invalid request: expected a JSON object",
+        ));
+    };
+    let id = obj.get("id").cloned();
+    if obj.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
+        return Some(error_response(
+            id.unwrap_or(Value::Null),
+            -32600,
+            "invalid request: jsonrpc must be \"2.0\"",
+        ));
+    }
     // Notifications carry no id and must not receive a response.
     let Some(id) = id else {
         return None;
     };
+    let Some(method) = obj.get("method").and_then(Value::as_str) else {
+        return Some(error_response(
+            id,
+            -32600,
+            "invalid request: missing string method",
+        ));
+    };
+    let params = obj.get("params").cloned().unwrap_or(Value::Null);
     match handle_request(method, params) {
         Ok(result) => Some(json!({ "jsonrpc": "2.0", "id": id, "result": result })),
         Err((code, message)) => Some(error_response(id, code, &message)),
@@ -55,10 +78,15 @@ pub fn handle_line(line: &str) -> Option<Value> {
 fn handle_request(method: &str, params: Value) -> Result<Value, (i32, String)> {
     match method {
         "initialize" => {
-            let protocol = params
+            let requested = params
                 .get("protocolVersion")
                 .and_then(Value::as_str)
-                .unwrap_or("2024-11-05");
+                .unwrap_or(DEFAULT_PROTOCOL_VERSION);
+            let protocol = if PROTOCOL_VERSIONS.contains(&requested) {
+                requested
+            } else {
+                PROTOCOL_VERSIONS[0]
+            };
             Ok(json!({
                 "protocolVersion": protocol,
                 "capabilities": { "tools": { "listChanged": false } },
@@ -82,6 +110,18 @@ fn error_response(id: Value, code: i32, message: &str) -> Value {
         "error": { "code": code, "message": message }
     })
 }
+
+const TOOL_NAMES: &[&str] = &[
+    "ec_info",
+    "ec_nets",
+    "ec_json",
+    "ec_pins",
+    "ec_parts",
+    "ec_check",
+    "ec_convert",
+    "ec_sim",
+    "ec_version",
+];
 
 fn tool_specs() -> Vec<Value> {
     vec![
@@ -128,12 +168,15 @@ fn call_tool(params: Value) -> Result<Value, (i32, String)> {
         .get("name")
         .and_then(Value::as_str)
         .ok_or((-32602, "tools/call requires a string 'name'".to_string()))?;
-    let args = params
-        .get("arguments")
-        .cloned()
-        .unwrap_or_else(|| json!({}));
-    if !args.is_object() {
-        return Err((-32602, "tools/call 'arguments' must be an object".to_string()));
+    let args = match params.get("arguments") {
+        None | Some(Value::Null) => json!({}),
+        Some(v) if v.is_object() => v.clone(),
+        Some(_) => {
+            return Err((-32602, "tools/call 'arguments' must be an object".to_string()));
+        }
+    };
+    if !TOOL_NAMES.contains(&name) {
+        return Err((-32602, format!("unknown tool: {name}")));
     }
     let result = dispatch_tool(name, &args);
     Ok(match result {
@@ -158,54 +201,42 @@ fn dispatch_tool(name: &str, args: &Value) -> Result<String, String> {
         "ec_pins" => ops::pins_text(Path::new(req_str(args, "file")?)).map_err(|e| e.to_string()),
         "ec_parts" => Ok(ops::parts_text()),
         "ec_check" => {
-            let verbose = args.get("verbose").and_then(Value::as_bool) == Some(true);
+            let verbose = opt_bool(args, "verbose", false)?;
             ops::check_text(Path::new(req_str(args, "dir")?), verbose).map_err(|e| e.to_string())
         }
         "ec_convert" => {
-            let description = opt_str(args, "description").unwrap_or("");
+            let description = opt_string(args, "description")?.unwrap_or_default();
             ops::convert_file(
                 Path::new(req_str(args, "input")?),
                 Path::new(req_str(args, "output")?),
-                description,
+                &description,
             )
             .map_err(|e| e.to_string())
         }
         "ec_sim" => {
             let file = req_str(args, "file")?;
-            let mode = opt_str(args, "mode").unwrap_or("dc");
-            let dt = args.get("dt").and_then(Value::as_f64).unwrap_or(1e-4);
-            let tstop = args.get("tstop").and_then(Value::as_f64).unwrap_or(0.01);
-            let uic = args.get("uic").and_then(Value::as_bool) == Some(true);
-            let mut close = Vec::new();
-            if let Some(list) = args.get("close").and_then(Value::as_array) {
-                for item in list {
-                    close.push(
-                        item.as_str()
-                            .ok_or_else(|| "ec_sim.close must be an array of strings".to_string())?
-                            .to_string(),
-                    );
-                }
+            let mode = opt_string(args, "mode")?.unwrap_or_else(|| "dc".to_string());
+            let dt = opt_f64(args, "dt", 1e-4)?;
+            let tstop = opt_f64(args, "tstop", 0.01)?;
+            if !(dt > 0.0 && dt.is_finite()) {
+                return Err("ec_sim.dt must be a positive finite number".to_string());
             }
-            let mut inputs = Vec::new();
-            if let Some(list) = args.get("input").and_then(Value::as_array) {
-                for item in list {
-                    inputs.push(
-                        item.as_str()
-                            .ok_or_else(|| "ec_sim.input must be an array of strings".to_string())?
-                            .to_string(),
-                    );
-                }
+            if !(tstop >= 0.0 && tstop.is_finite()) {
+                return Err("ec_sim.tstop must be a non-negative finite number".to_string());
             }
-            let csv = opt_str(args, "csv");
+            let uic = opt_bool(args, "uic", false)?;
+            let close = opt_string_array(args, "close")?;
+            let inputs = opt_string_array(args, "input")?;
+            let csv = opt_string(args, "csv")?;
             let out = ops::sim_text(
                 Path::new(file),
-                mode,
+                &mode,
                 dt,
                 tstop,
                 uic,
                 &close,
                 &inputs,
-                csv.map(Path::new),
+                csv.as_deref().map(Path::new),
             )
             .map_err(|e| e.to_string())?;
             let mut text = out.stdout;
@@ -227,8 +258,48 @@ fn req_str<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
         .ok_or_else(|| format!("missing required string argument '{key}'"))
 }
 
-fn opt_str<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
-    args.get(key).and_then(Value::as_str)
+fn opt_string(args: &Value, key: &str) -> Result<Option<String>, String> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s.clone())),
+        Some(_) => Err(format!("argument '{key}' must be a string")),
+    }
+}
+
+fn opt_bool(args: &Value, key: &str, default: bool) -> Result<bool, String> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(default),
+        Some(Value::Bool(v)) => Ok(*v),
+        Some(_) => Err(format!("argument '{key}' must be a boolean")),
+    }
+}
+
+fn opt_f64(args: &Value, key: &str, default: f64) -> Result<f64, String> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(default),
+        Some(v) => v
+            .as_f64()
+            .filter(|x| x.is_finite())
+            .ok_or_else(|| format!("argument '{key}' must be a finite number")),
+    }
+}
+
+fn opt_string_array(args: &Value, key: &str) -> Result<Vec<String>, String> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(items)) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                out.push(
+                    item.as_str()
+                        .ok_or_else(|| format!("argument '{key}' must be an array of strings"))?
+                        .to_string(),
+                );
+            }
+            Ok(out)
+        }
+        Some(_) => Err(format!("argument '{key}' must be an array of strings")),
+    }
 }
 
 #[cfg(test)]
@@ -376,6 +447,50 @@ mod tests {
         let missing = call("ec_check", json!({ "dir": dir.join("missing") }));
         assert_eq!(missing["result"]["isError"], true);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn protocol_validation_and_strict_arguments() {
+        // Invalid JSON-RPC envelopes return -32600 instead of silence/panic.
+        let bad_version = handle_line(r#"{"jsonrpc":"1.0","id":1,"method":"ping"}"#).unwrap();
+        assert_eq!(bad_version["error"]["code"], -32600);
+        let array = handle_line("[]").unwrap();
+        assert_eq!(array["error"]["code"], -32600);
+        let missing_method = handle_line(r#"{"jsonrpc":"2.0","id":2}"#).unwrap();
+        assert_eq!(missing_method["error"]["code"], -32600);
+        // Unknown protocol revision negotiates down to the newest supported one.
+        let init = handle_line(
+            r#"{"jsonrpc":"2.0","id":3,"method":"initialize","params":{"protocolVersion":"2099-01-01"}}"#,
+        )
+        .unwrap();
+        assert_eq!(init["result"]["protocolVersion"], PROTOCOL_VERSIONS[0]);
+        // Unknown tool is an invalid-params transport error.
+        let unknown = handle_line(
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"nope","arguments":{}}}"#,
+        )
+        .unwrap();
+        assert_eq!(unknown["error"]["code"], -32602);
+        // Wrong argument types become tool errors, not silent defaults.
+        let bad_dt = handle_line(
+            r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"ec_sim","arguments":{"file":"x.ecsch","dt":"fast"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(bad_dt["result"]["isError"], true);
+        let bad_close = handle_line(
+            r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"ec_sim","arguments":{"file":"x.ecsch","close":123}}}"#,
+        )
+        .unwrap();
+        assert_eq!(bad_close["result"]["isError"], true);
+        let bad_input = handle_line(
+            r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"ec_sim","arguments":{"file":"x.ecsch","input":["bad"]}}}"#,
+        )
+        .unwrap();
+        assert_eq!(bad_input["result"]["isError"], true);
+        let non_object = handle_line(
+            r#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"ec_sim","arguments":[]}}"#,
+        )
+        .unwrap();
+        assert_eq!(non_object["error"]["code"], -32602);
     }
 
 }

@@ -537,6 +537,11 @@ pub struct Schematic {
     /// Settings of virtual instruments (Word Generator pattern, Logic Analyzer scale, ...).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instrument_settings: Option<InstrumentSettings>,
+    /// Unknown JSON fields from a newer/hand-edited `.ecsch` project, kept
+    /// verbatim so opening and re-saving a project never drops forward-compatible
+    /// data added by future ElectricCraft versions.
+    #[serde(flatten, default)]
+    pub extra_fields: std::collections::BTreeMap<String, serde_json::Value>,
 }
 
 impl Schematic {

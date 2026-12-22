@@ -274,7 +274,13 @@ fn collect_ewb(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
         let path = entry.path();
-        if path.is_dir() {
+        // Never follow symlinks: prevents directory cycles and escaping the
+        // requested corpus tree while scanning large folders.
+        let file_type = entry.file_type()?;
+        if file_type.is_symlink() {
+            continue;
+        }
+        if file_type.is_dir() {
             collect_ewb(&path, out)?;
         } else if path
             .extension()
@@ -420,7 +426,15 @@ pub fn sim_text(
             .ok_or_else(|| anyhow!("bad --input {tok:?}, expected el.pin=0|1"))?;
         let el: usize = el.parse()?;
         let pin: u32 = pin.parse()?;
-        let v = matches!(val.trim(), "1" | "true" | "high" | "on");
+        let v = match val.trim().to_ascii_lowercase().as_str() {
+            "1" | "true" | "high" | "on" => true,
+            "0" | "false" | "low" | "off" => false,
+            _ => {
+                return Err(anyhow!(
+                    "bad --input {tok:?}, expected el.pin=0|1 (or true/false)"
+                ))
+            }
+        };
         opts.digital_inputs.insert((el, pin), v);
     }
     let mut stdout = String::new();

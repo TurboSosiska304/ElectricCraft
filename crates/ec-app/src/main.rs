@@ -323,6 +323,9 @@ fn normalize_existing_path(path: &Path) -> PathBuf {
     let canon = std::fs::canonicalize(&abs).unwrap_or(abs);
     #[cfg(windows)]
     if let Some(s) = canon.to_str() {
+        if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{rest}"));
+        }
         if let Some(rest) = s.strip_prefix(r"\\?\") {
             return PathBuf::from(rest);
         }
@@ -719,10 +722,28 @@ fn file_places(lang: Lang) -> Vec<(String, PathBuf)> {
         #[cfg(unix)]
         add("Root", "Корень", PathBuf::from("/"));
         #[cfg(windows)]
-        for letter in b'A'..=b'Z' {
-            let root = PathBuf::from(format!("{}:\\", letter as char));
-            if root.is_dir() {
-                add("Drive", "Диск", root);
+        {
+            // Query the logical-drive bitmask without probing every drive letter
+            // (probing mapped network or empty optical drives can stall the UI).
+            #[link(name = "kernel32")]
+            extern "system" {
+                fn GetLogicalDrives() -> u32;
+            }
+            let mask = unsafe { GetLogicalDrives() };
+            let mut add_drive = |letter: u8| {
+                let path = PathBuf::from(format!("{}:\\", letter as char));
+                if !out.iter().any(|p| p.path == path) {
+                    out.push(Place {
+                        en: "Drive",
+                        ru: "Диск",
+                        path,
+                    });
+                }
+            };
+            for i in 0..26u8 {
+                if mask & (1u32 << i) != 0 {
+                    add_drive(b'A' + i);
+                }
             }
         }
         out
@@ -1794,6 +1815,7 @@ struct UpdateRelease {
     html_url: String,
     asset_name: Option<String>,
     asset_url: Option<String>,
+    sums_url: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -1818,6 +1840,7 @@ struct UpdateUi {
     release_url: String,
     asset_name: Option<String>,
     asset_url: Option<String>,
+    sums_url: Option<String>,
     downloaded_path: Option<PathBuf>,
     installed_exe: Option<PathBuf>,
     error: Option<String>,
@@ -1836,6 +1859,7 @@ impl Default for UpdateUi {
             release_url: String::new(),
             asset_name: None,
             asset_url: None,
+            sums_url: None,
             downloaded_path: None,
             installed_exe: None,
             error: None,
@@ -2072,6 +2096,9 @@ impl App {
         app.applied_theme = Some(app.theme);
         if let Some(path) = initial_path {
             app.load_path(&path);
+            if app.doc.is_some() {
+                app.save_settings();
+            }
         }
         if std::env::var_os("EC_GOST").is_some() {
             app.gost_style = true;
@@ -7608,15 +7635,12 @@ impl App {
         };
         size = clamp_window_size_to_screen(screen_rect.size(), size, min_size);
         pos = clamp_window_pos_to_screen(screen_rect, pos, size);
-        let mut handle_rect = Rect::from_min_size(pos, size);
         let win_resp = egui::Window::new("ewb_wordgen")
             .title_bar(false)
             .collapsible(false)
             .fixed_rect(Rect::from_min_size(pos, size))
             .frame(modern_window_frame())
             .show(ctx, |ui| {
-                handle_rect = ui.available_rect_before_wrap();
-                let root_rect = handle_rect;
                 modern_scope(ui, |ui| {
                     if modern_titlebar(
                         ui,
@@ -8275,7 +8299,14 @@ impl App {
                         );
                     });
                 });
-                if window_resize_handles(ui, root_rect, "wordgen", &mut pos, &mut size, min_size) {
+                if window_resize_handles(
+                    ui,
+                    Rect::from_min_size(pos, size),
+                    "wordgen",
+                    &mut pos,
+                    &mut size,
+                    min_size,
+                ) {
                     auto_pos = false;
                     pos = clamp_window_pos_to_screen(screen_rect, pos, size);
                     size = clamp_window_size_to_screen(screen_rect.size(), size, min_size);
@@ -8562,15 +8593,12 @@ impl App {
         };
         size = clamp_window_size_to_screen(screen_rect.size(), size, min_size);
         pos = clamp_window_pos_to_screen(screen_rect, pos, size);
-        let mut handle_rect = Rect::from_min_size(pos, size);
         let win_resp = egui::Window::new("ewb_logic_analyzer")
             .title_bar(false)
             .collapsible(false)
             .fixed_rect(Rect::from_min_size(pos, size))
             .frame(modern_window_frame())
             .show(ctx, |ui| {
-                handle_rect = ui.available_rect_before_wrap();
-                let root_rect = handle_rect;
                 modern_scope(ui, |ui| {
                     if modern_titlebar(
                         ui,
@@ -8658,7 +8686,7 @@ impl App {
                                     0
                                 } else {
                                     ((plot.height() / min_row_h).floor() as usize)
-                                        .clamp(1, channels.len())
+                                        .clamp(1, channels.len().max(1))
                                 };
                                 let max_chan_scroll = channels.len().saturating_sub(visible_count);
                                 chan_scroll = chan_scroll.min(max_chan_scroll);
@@ -8862,9 +8890,9 @@ impl App {
                                     );
                                     p.rect_filled(vsb, 2.0, Color32::from_rgb(24, 31, 42));
                                     let frac = chan_scroll as f32 / max_chan_scroll as f32;
-                                    let th =
-                                        (vsb.height() * visible_count as f32 / channels.len() as f32)
-                                            .clamp(18.0, vsb.height());
+                                    let vsb_h = vsb.height().max(1.0);
+                                    let th = (vsb_h * visible_count as f32 / channels.len() as f32)
+                                        .clamp(18.0_f32.min(vsb_h), vsb_h);
                                     let ty = vsb.top() + frac * (vsb.height() - th);
                                     let thumb = Rect::from_min_size(
                                         pos2(vsb.left(), ty),
@@ -8905,9 +8933,9 @@ impl App {
                                         && sb.width() > 1.0
                                     {
                                         if let Some(pp) = sb_resp.interact_pointer_pos() {
-                                            let thumb_w = (sb.width()
-                                                * (visible / n as f32))
-                                                .clamp(24.0, sb.width());
+                                            let sb_w = sb.width().max(1.0);
+                                            let thumb_w = (sb_w * (visible / n as f32))
+                                                .clamp(24.0_f32.min(sb_w), sb_w);
                                             let avail = sb.width() - thumb_w;
                                             scroll = if avail > 0.0 {
                                                 ((pp.x - sb.left() - thumb_w * 0.5) / avail)
@@ -8918,8 +8946,9 @@ impl App {
                                             };
                                         }
                                     }
-                                    let thumb_w =
-                                        (sb.width() * (visible / n as f32)).clamp(24.0, sb.width());
+                                    let sb_w = sb.width().max(1.0);
+                                    let thumb_w = (sb_w * (visible / n as f32))
+                                        .clamp(24.0_f32.min(sb_w), sb_w);
                                     let tx = sb.left()
                                         + (scroll / max_scroll) * (sb.width() - thumb_w);
                                     let thumb = Rect::from_min_size(
@@ -9123,7 +9152,14 @@ impl App {
                         });
                     });
                 });
-                if window_resize_handles(ui, root_rect, "logic_analyzer", &mut pos, &mut size, min_size) {
+                if window_resize_handles(
+                    ui,
+                    Rect::from_min_size(pos, size),
+                    "logic_analyzer",
+                    &mut pos,
+                    &mut size,
+                    min_size,
+                ) {
                     auto_pos = false;
                     pos = clamp_window_pos_to_screen(screen_rect, pos, size);
                     size = clamp_window_size_to_screen(screen_rect.size(), size, min_size);
@@ -9608,6 +9644,7 @@ impl App {
             self.update_ui.error = Some("No platform asset found in the release".to_string());
             return;
         };
+        let sums_url = self.update_ui.sums_url.clone();
         self.update_ui.busy = true;
         self.update_ui.error = None;
         self.update_ui.installed_exe = None;
@@ -9617,7 +9654,8 @@ impl App {
         let dir = Self::updates_dir();
         std::thread::spawn(move || {
             let res = (|| -> Result<InstalledUpdate, String> {
-                let (version, archive) = download_update_asset(&asset_url, &dir, &asset_name)?;
+                let (version, archive) =
+                    download_update_asset(&asset_url, &dir, &asset_name, sums_url.as_deref())?;
                 let extract_dir = dir.join(format!("extract-{version}"));
                 extract_update_archive(&archive, &extract_dir)?;
                 install_update_binaries(&extract_dir, &archive, &version)
@@ -9637,6 +9675,7 @@ impl App {
                 self.update_ui.release_url = rel.html_url;
                 self.update_ui.asset_name = rel.asset_name;
                 self.update_ui.asset_url = rel.asset_url;
+                self.update_ui.sums_url = rel.sums_url;
                 self.update_ui.status = format!("Update {} is available", rel.version);
             }
             Ok(UpdateMsg::Checked(Ok(None))) => {
@@ -12625,16 +12664,24 @@ fn fetch_latest_release() -> Result<Option<UpdateRelease>, String> {
     let suffix = platform_release_suffix();
     let mut asset_name = None;
     let mut asset_url = None;
+    let mut sums_url = None;
     if let Some(assets) = v.get("assets").and_then(|x| x.as_array()) {
         for a in assets {
             let Some(name) = a.get("name").and_then(|x| x.as_str()) else { continue };
-            if name.starts_with(&format!("ElectricCraft-{version}-")) && name.ends_with(suffix) {
+            let url = a
+                .get("browser_download_url")
+                .and_then(|x| x.as_str())
+                .map(|s| s.to_string());
+            if name.eq_ignore_ascii_case("SHA256SUMS.txt") {
+                sums_url = url;
+                continue;
+            }
+            if asset_name.is_none()
+                && name.starts_with(&format!("ElectricCraft-{version}-"))
+                && name.ends_with(suffix)
+            {
                 asset_name = Some(name.to_string());
-                asset_url = a
-                    .get("browser_download_url")
-                    .and_then(|x| x.as_str())
-                    .map(|s| s.to_string());
-                break;
+                asset_url = url;
             }
         }
     }
@@ -12647,14 +12694,131 @@ fn fetch_latest_release() -> Result<Option<UpdateRelease>, String> {
             .to_string(),
         asset_name,
         asset_url,
+        sums_url,
     }))
+}
+
+fn sha256_hex(data: &[u8]) -> String {
+    // Small dependency-free SHA-256 used to verify downloaded updates against
+    // the release's SHA256SUMS.txt before extracting or installing anything.
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1,
+        0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3,
+        0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786,
+        0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147,
+        0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13,
+        0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a,
+        0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208,
+        0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c,
+        0x1f83d9ab, 0x5be0cd19,
+    ];
+    let bit_len = (data.len() as u64).wrapping_mul(8);
+    let mut padded = Vec::with_capacity((data.len() + 9 + 63) & !63);
+    padded.extend_from_slice(data);
+    padded.push(0x80);
+    while padded.len() % 64 != 56 {
+        padded.push(0);
+    }
+    padded.extend_from_slice(&bit_len.to_be_bytes());
+    for chunk in padded.chunks_exact(64) {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([
+                chunk[i * 4],
+                chunk[i * 4 + 1],
+                chunk[i * 4 + 2],
+                chunk[i * 4 + 3],
+            ]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let mut a = h[0];
+        let mut b = h[1];
+        let mut c = h[2];
+        let mut d = h[3];
+        let mut e = h[4];
+        let mut f = h[5];
+        let mut g = h[6];
+        let mut hh = h[7];
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let temp1 = hh
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let temp2 = s0.wrapping_add(maj);
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(temp1);
+            d = c;
+            c = b;
+            b = a;
+            a = temp1.wrapping_add(temp2);
+        }
+        h[0] = h[0].wrapping_add(a);
+        h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c);
+        h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e);
+        h[5] = h[5].wrapping_add(f);
+        h[6] = h[6].wrapping_add(g);
+        h[7] = h[7].wrapping_add(hh);
+    }
+    let mut out = String::with_capacity(64);
+    for word in h {
+        use std::fmt::Write as _;
+        let _ = write!(out, "{word:08x}");
+    }
+    out
+}
+
+fn sha256_file_hex(path: &Path) -> Result<String, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    Ok(sha256_hex(&bytes))
+}
+
+fn checksum_from_sums(sums_text: &str, asset_name: &str) -> Option<String> {
+    for line in sums_text.lines() {
+        let mut parts = line.split_whitespace();
+        let digest = parts.next()?;
+        let name = parts.next()?.trim_start_matches('*');
+        if name == asset_name {
+            let digest = digest.to_ascii_lowercase();
+            if digest.len() == 64 && digest.chars().all(|c| c.is_ascii_hexdigit()) {
+                return Some(digest);
+            }
+            return None;
+        }
+    }
+    None
 }
 
 fn download_update_asset(
     url: &str,
     dir: &Path,
     asset_name: &str,
+    sums_url: Option<&str>,
 ) -> Result<(String, PathBuf), String> {
+    let sums_url = sums_url.ok_or_else(|| {
+        "release has no SHA256SUMS.txt asset; refusing to install an unverified update".to_string()
+    })?;
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let dest = dir.join(asset_name);
     let tmp = dest.with_extension(format!(
@@ -12662,6 +12826,7 @@ fn download_update_asset(
         dest.extension().and_then(|e| e.to_str()).unwrap_or("")
     ));
     let tmp_s = tmp.to_string_lossy().to_string();
+    let _ = std::fs::remove_file(&tmp);
     let raw = http_get_text(
         url,
         120,
@@ -12673,12 +12838,40 @@ fn download_update_asset(
             "--retry",
             "2",
         ],
-    )?;
-    let _ = raw;
-    if cfg!(windows) && dest.exists() {
-        std::fs::remove_file(&dest).ok();
+    );
+    if let Err(e) = raw {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
     }
-    std::fs::rename(&tmp, &dest).map_err(|e| e.to_string())?;
+    // Verify the archive against the release checksum file before extracting.
+    let verify = (|| -> Result<(), String> {
+        let sums_raw = http_get_text(
+            sums_url,
+            20,
+            &["-H", "User-Agent: ElectricCraft-Updater", "--retry", "2"],
+        )?;
+        let sums_text = String::from_utf8(sums_raw).map_err(|e| e.to_string())?;
+        let expected = checksum_from_sums(&sums_text, asset_name)
+            .ok_or_else(|| format!("{asset_name} is missing from SHA256SUMS.txt"))?;
+        let actual = sha256_file_hex(&tmp)?;
+        if !actual.eq_ignore_ascii_case(&expected) {
+            return Err(format!(
+                "checksum mismatch for {asset_name}: expected {expected}, got {actual}"
+            ));
+        }
+        Ok(())
+    })();
+    if let Err(e) = verify {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    if cfg!(windows) && dest.exists() {
+        let _ = std::fs::remove_file(&dest);
+    }
+    std::fs::rename(&tmp, &dest).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        e.to_string()
+    })?;
     let version = asset_name
         .trim_start_matches("ElectricCraft-")
         .split('-')
@@ -13836,7 +14029,7 @@ mod tests {
         click(&ctx, &mut app, led_pos);
         assert_eq!(app.wordgen.word_at(2), 0x8001, "LED click toggles its bit");
         // Edit the ASCII byte for the same address (low byte 01 -> 0A).
-        replace_text(&ctx, &mut app, wg + vec2(196.0, 316.0), "0A", ctrl);
+        replace_text(&ctx, &mut app, wg + vec2(194.0, 305.0), "0A", ctrl);
         assert_eq!(app.wordgen.word_at(2), 0x800A, "ASCII field edits the word low byte");
         // Inline editing in the WORDS buffer list: double-click row address 2,
         // type "ABC" (without leading zero) and confirm; value becomes 0ABC.
@@ -13856,7 +14049,7 @@ mod tests {
         frame_plain(&ctx, &mut app);
         let la = app.logic_analyzer.pos;
         // Clocks per division field: type 1 instead of the imported 3.
-        replace_text(&ctx, &mut app, la + vec2(43.0, 325.0), "1", ctrl);
+        replace_text(&ctx, &mut app, la + vec2(41.0, 311.0), "1", ctrl);
         assert_eq!(app.logic_analyzer.clocks_per_div, 1);
         assert_eq!(app.logic_analyzer.cpd_text, "1");
         frame_plain(&ctx, &mut app);
@@ -14030,8 +14223,7 @@ mod tests {
         app.wordgen.open = false;
         app.logic_analyzer.open = true;
         frame_plain(&ctx, &mut app);
-        let la_id = egui::Id::new("ewb_logic_analyzer");
-        let a0 = ctx.memory(|m| m.area_rect(la_id)).expect("LA rect");
+        let size_before = app.logic_analyzer.last_size;
         let lav0 = Rect::from_min_size(app.logic_analyzer.pos, app.logic_analyzer.last_size);
         let start = pos2(lav0.right() - 4.0, lav0.bottom() - 4.0);
         let end = start + vec2(-40.0, 50.0);
@@ -14043,10 +14235,10 @@ mod tests {
         for _ in 0..3 {
             frame_plain(&ctx, &mut app);
         }
-        let a1 = ctx.memory(|m| m.area_rect(la_id)).expect("LA rect after resize");
+        let size_after = app.logic_analyzer.last_size;
         assert!(
-            a1.height() > a0.height() + 25.0 && a1.width() < a0.width() - 15.0,
-            "Logic Analyzer should resize: before {a0:?} after {a1:?}"
+            size_after.y > size_before.y + 25.0 && size_after.x < size_before.x - 15.0,
+            "Logic Analyzer should resize: before {size_before:?} after {size_after:?}"
         );
     }
 
@@ -15760,5 +15952,29 @@ mod tests {
     }
 
 
+
+    #[test]
+    fn updater_sha256_and_checksum_parsing() {
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(
+            sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        let sums = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  ElectricCraft-1.2.3-linux-x86_64.tar.gz\n\
+                    AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA *ElectricCraft-1.2.3-windows-x86_64.zip\n";
+        assert_eq!(
+            checksum_from_sums(sums, "ElectricCraft-1.2.3-linux-x86_64.tar.gz").as_deref(),
+            Some("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+        );
+        assert_eq!(
+            checksum_from_sums(sums, "ElectricCraft-1.2.3-windows-x86_64.zip").as_deref(),
+            Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+        );
+        assert!(checksum_from_sums(sums, "missing").is_none());
+        assert!(checksum_from_sums("nothex  short", "short").is_none());
+    }
 
 }

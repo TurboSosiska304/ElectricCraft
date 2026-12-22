@@ -95,11 +95,20 @@ dist/       built release binaries
   (`free_from`/`free_to` on `Wire`), preserved in `.ecsch`, ignored by
   simulation/nets and omitted from `.ewb` export. `Shift+Delete` deletes a
   component while keeping its wires detached. The canvas pans with right-button
-  drag (also middle/Space+drag); `.ewb` export is a copy and never changes the
-  active `.ecsch` project path or clears its modified flag.
+  drag (also middle/Space+drag). Ctrl+S saves the active `.ecsch`/`.ewb` file
+  in place (EWB-style); saving/exporting to a new `.ewb` writes atomically and
+  makes it the active document. `.ecsch` ignores unknown fields only at
+  component/wire level: schematic-level unknown JSON fields are preserved via
+  `Schematic::extra_fields`.
 - The MCP server (`ec mcp`) is an experimental preview for agent integrations.
   Documentation must explicitly state its instability; do not promise stability
-  or an SLA.
+  or an SLA. The stdio server validates JSON-RPC 2.0 envelopes, negotiates
+  supported protocol revisions, rejects unknown tools with -32602 and validates
+  tool argument types instead of silently applying defaults.
+- In-app updates verify downloaded archives against the release
+  `SHA256SUMS.txt` before extraction; never bypass this check. Settings loaded
+  from disk are sanitized (grid step, unique/bounded recent files), and legacy
+  macOS/Windows `~/.config` settings are migrated to the platform config path.
 - Do not commit proprietary EWB binaries, keys or extracted resources; the EWB
   test corpus lives outside the repository.
 - The only author in `Cargo.toml`, `LICENSE` and new files is `TurboSosiska304`.
