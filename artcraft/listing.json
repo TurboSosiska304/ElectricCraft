@@ -6,7 +6,7 @@
   "category": "developer-tools",
   "version": "0.0.7",
   "summary": "Native Rust schematic editor, mixed circuit simulator and virtual instruments for Electronics Workbench 5.12 (.ewb) files.",
-  "description": "ElectricCraft is a native desktop application and CLI for opening, editing and simulating classic Electronics Workbench 5.12 (.ewb) schematics on Linux, Windows and macOS. It reads the original .ewb containers and Project_5_1 documents, renders EWB-style symbols verified against the original application, edits schematics (multi-select and marquee, copy/paste/duplicate, non-destructive wire detaching, combined move-and-wire mode and a top-right circuit power switch), simulates DC, transient and digital circuits, and includes interactive Word Generator, Logic Analyzer, Function Generator, MultiMeter and Oscilloscope windows plus file-manager dialogs. The repository also ships an experimental Model Context Protocol (MCP) stdio server for agent workflows.",
+  "description": "ElectricCraft is a native desktop application and CLI for opening, editing and simulating classic Electronics Workbench 5.12 (.ewb) schematics on Linux, Windows and macOS. It reads the original .ewb containers and Project_5_1 documents, renders EWB-style symbols verified against the original application, edits schematics (multi-select and marquee, copy/paste/duplicate, non-destructive wire detaching, combined move-and-wire mode and a top-right circuit power switch), simulates DC, transient and digital circuits, includes interactive Word Generator, Logic Analyzer, Function Generator, MultiMeter and Oscilloscope windows plus file-manager dialogs, and offers a dark theme, a classic Win98 theme and a checksum-verified in-app updater. The repository also ships an experimental Model Context Protocol (MCP) stdio server for agent workflows.",
   "license": {
     "spdx": "MPL-2.0",
     "name": "Mozilla Public License 2.0",
@@ -69,8 +69,8 @@
       "rpm": "ElectricCraft-0.0.7-linux-x86_64.rpm"
     },
     "windows": {
-      "archive": "ElectricCraft-0.0.7-windows-x86_64.zip",
-      "msi": "ElectricCraft-0.0.7-windows-x86_64.msi"
+      "archive": "ElectricCraft-0.0.7-windows-x64-portable.zip",
+      "msi": "ElectricCraft-0.0.7-windows-x64.msi"
     },
     "macos": {
       "archive": "ElectricCraft-0.0.7-macos-universal.tar.gz",

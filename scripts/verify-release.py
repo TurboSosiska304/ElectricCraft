@@ -24,8 +24,8 @@ PLATFORMS = {
         ("deb", "deb"),
         ("rpm", "rpm"),
     ),
-    "windows-x86_64": (
-        ("archive", "zip"),
+    "windows-x64": (
+        ("archive", "portable.zip"),
         ("msi", "msi"),
     ),
     "macos-universal": (
@@ -65,11 +65,17 @@ def sha256(path: Path) -> str:
     return h.hexdigest()
 
 
+def asset_filename(version: str, platform: str, ext: str) -> str:
+    if platform == "windows-x64" and ext == "portable.zip":
+        return f"ElectricCraft-{version}-{platform}-portable.zip"
+    return f"ElectricCraft-{version}-{platform}.{ext}"
+
+
 def expected_assets(version: str) -> list[str]:
     names: list[str] = []
     for platform, entries in PLATFORMS.items():
         for _, ext in entries:
-            names.append(f"ElectricCraft-{version}-{platform}.{ext}")
+            names.append(asset_filename(version, platform, ext))
     return names
 
 
@@ -148,7 +154,7 @@ def check_listing(version: str) -> None:
         key = platform.split("-", 1)[0]
         installers_platform = installers.get(key, {})
         for kind, ext in entries:
-            expected = f"ElectricCraft-{version}-{platform}.{ext}"
+            expected = asset_filename(version, platform, ext)
             actual = installers_platform.get(kind)
             if actual != expected:
                 fail(
@@ -204,7 +210,11 @@ def main() -> int:
         if name.endswith(".tar.gz"):
             ext = "tar.gz"
         check_magic(path, ext)
-        platform = next(p for p in PLATFORMS if f"-{p}." in name)
+        platform = next(
+            p
+            for p in PLATFORMS
+            if f"-{p}." in name or f"-{p}-" in name
+        )
         if ext in ("tar.gz", "zip"):
             check_archive_members(path, version, platform)
 

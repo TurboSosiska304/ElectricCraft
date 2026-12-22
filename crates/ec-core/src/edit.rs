@@ -39,6 +39,16 @@ pub fn editor_base_pins(partnum: u32) -> (u8, Vec<(u32, i32, i32)>) {
     if let Some(pins) = catalog::pin_offsets(partnum, drot) {
         return (drot, pins.to_vec());
     }
+    for pins in [
+        crate::wave4_a::builtin_base_pins(partnum),
+        crate::wave4_b::builtin_base_pins(partnum),
+        crate::wave4_c::builtin_base_pins(partnum),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        return (drot, pins);
+    }
     let pins: Vec<(u32, i32, i32)> = match partnum {
         // AC / DC current sources behave like voltage sources pin-wise
         7 | 10 => vec![(0, 0, 40), (1, 0, -20)],
@@ -56,6 +66,24 @@ pub fn editor_base_pins(partnum: u32) -> (u8, Vec<(u32, i32, i32)>) {
 /// Rotate pin offsets by 90° (screen-clockwise around the component anchor).
 pub fn rotate_offsets(pins: &[(u32, i32, i32)]) -> Vec<(u32, i32, i32)> {
     pins.iter().map(|&(p, dx, dy)| (p, -dy, dx)).collect()
+}
+
+/// Whether the editor's Rotate command may rotate `comp`.
+///
+/// Fixed-anchor built-ins (`Ground`, `Connector`, `Node`) and external cells
+/// without rotatable symbol geometry stay put. Digital gates and the Wave 4
+/// library cells have explicit 8-code rotation tables.
+pub fn can_rotate(comp: &Component) -> bool {
+    match &comp.kind {
+        ElementKind::Builtin(pn) => !matches!(pn, 8 | 9 | 39),
+        ElementKind::External { library, name } => {
+            digital_pin_offsets(name).is_some()
+                || crate::wave4_a::external_pin_offsets(library, name, 0).is_some()
+                || crate::wave4_b::external_pin_offsets(library, name, 0).is_some()
+                || crate::wave4_c::external_pin_offsets(library, name, 0).is_some()
+        }
+        _ => false,
+    }
 }
 
 /// Default values, model units and model name for a newly placed built-in part.
@@ -316,22 +344,33 @@ pub fn external_pin_offsets(
         if name.eq_ignore_ascii_case("VOLT") && rotation & 7 == 6 {
             return Some(vec![(0, 0, 30)]);
         }
-        return digital_pin_offsets(name).map(|pins| {
-            pins.into_iter()
-                .map(|(p, dx, dy)| {
-                    let (dx, dy) = orientation_transform(rotation, dx, dy);
-                    (p, dx, dy)
-                })
-                .collect()
-        });
+        if let Some(pins) = digital_pin_offsets(name) {
+            return Some(
+                pins.into_iter()
+                    .map(|(p, dx, dy)| {
+                        let (dx, dy) = orientation_transform(rotation, dx, dy);
+                        (p, dx, dy)
+                    })
+                    .collect(),
+            );
+        }
+        return crate::wave4_a::external_pin_offsets(library, name, rotation)
+            .or_else(|| crate::wave4_b::external_pin_offsets(library, name, rotation))
+            .or_else(|| crate::wave4_c::external_pin_offsets(library, name, rotation));
     }
     if library.eq_ignore_ascii_case("ANALOG") {
-        return analog_pin_offsets(name, rotation);
+        if let Some(pins) = analog_pin_offsets(name, rotation) {
+            return Some(pins);
+        }
     }
     if library.eq_ignore_ascii_case("CHIP") {
-        return chip_pin_offsets(name);
+        if let Some(pins) = chip_pin_offsets(name) {
+            return Some(pins);
+        }
     }
-    None
+    crate::wave4_a::external_pin_offsets(library, name, rotation)
+        .or_else(|| crate::wave4_b::external_pin_offsets(library, name, rotation))
+        .or_else(|| crate::wave4_c::external_pin_offsets(library, name, rotation))
 }
 
 /// EWB library-cell rotation table (differs from the built-in helper for
@@ -799,11 +838,11 @@ impl Schematic {
         let Some(comp) = self.components.get(id).cloned() else {
             return;
         };
+        if !can_rotate(&comp) {
+            return;
+        }
         match &comp.kind {
             ElementKind::Builtin(pn) => {
-                if matches!(pn, 8 | 9 | 39) {
-                    return;
-                }
                 let base: Vec<(u32, i32, i32)> = if let Some(p) = &comp.pins {
                     p.clone()
                 } else if let Some(p) = catalog::pin_offsets(*pn, comp.rotation) {
@@ -817,10 +856,7 @@ impl Schematic {
                     c.rotation = (c.rotation + 1) % 8;
                 }
             }
-            ElementKind::External { library, name }
-                if library.eq_ignore_ascii_case("DIGITAL")
-                    && digital_pin_offsets(name).is_some() =>
-            {
+            ElementKind::External { .. } => {
                 if let Some(c) = self.components.get_mut(id) {
                     c.rotation = (c.rotation + 1) % 8;
                 }

@@ -68,8 +68,8 @@ an experimental stdio MCP server.
 
 Release assets (v0.0.7):
 - Linux x86_64: ElectricCraft-0.0.7-linux-x86_64.deb / .rpm / .tar.gz
-- Windows x86_64: ElectricCraft-0.0.7-windows-x86_64.msi (publisher
-  TurboSosiska304, unsigned) / .zip
+- Windows x86_64: ElectricCraft-0.0.7-windows-x64.msi (publisher
+  TurboSosiska304, unsigned) / ElectricCraft-0.0.7-windows-x64-portable.zip
 - macOS universal: ElectricCraft-0.0.7-macos-universal.dmg / .tar.gz
 
 macOS is intentionally OPEN-ONLY: the .app is ad-hoc signed only, without an

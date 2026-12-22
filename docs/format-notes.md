@@ -129,7 +129,8 @@ JSON document:
   1 kHz, 0 V offset; voltage mode).
 - `.ecsch` files are UTF-8 JSON; a leading UTF-8 BOM is ignored on load and
   saves are atomic (temp file + rename). `derived_pins` is not serialized and is
-  recomputed on load.
+  recomputed on load. Unknown fields at the schematic level are kept in memory
+  and written back verbatim on re-save, so newer schema extensions are not lost.
 - `.ewb` export builds a minimal `Project_5_1` (`CircuitHeader`,
   `Circuit/Preferences`, `Elements`, `Wires`) and encodes it as EncryptionType 2.
   Wires with `free_from`/`free_to` are skipped.

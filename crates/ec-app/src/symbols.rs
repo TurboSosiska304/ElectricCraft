@@ -108,7 +108,7 @@ fn known_pin_points(comp: &Component) -> Option<Vec<(u32, Vec2)>> {
     })
 }
 
-fn wire_pin_points(sch: &Schematic, comp: &Component) -> Vec<(u32, Vec2)> {
+pub(crate) fn wire_pin_points(sch: &Schematic, comp: &Component) -> Vec<(u32, Vec2)> {
     let mut map: std::collections::BTreeMap<u32, Vec2> = std::collections::BTreeMap::new();
     if let Some(p) = known_pin_points(comp) {
         for (pin, pt) in p {
@@ -124,11 +124,49 @@ fn wire_pin_points(sch: &Schematic, comp: &Component) -> Vec<(u32, Vec2)> {
     map.into_iter().collect()
 }
 
-fn pos_of(comp: &Component) -> Vec2 {
+pub(crate) fn pos_of(comp: &Component) -> Vec2 {
     Vec2::new(comp.position.x as f32, comp.position.y as f32)
 }
 
-fn pts_bounds(pts: &[Vec2], pad: f32) -> Option<(Vec2, Vec2)> {
+/// Axis-aligned bounds of a local symbol rectangle transformed by an EWB
+/// orientation code. Used by Wave 4 library cells whose glyph extends beyond
+/// their terminal positions.
+fn rotated_local_bounds(pos: Vec2, rot: u8, min: Vec2, max: Vec2) -> (Vec2, Vec2) {
+    let mut lo = Vec2::new(f32::MAX, f32::MAX);
+    let mut hi = Vec2::new(f32::MIN, f32::MIN);
+    for (x, y) in [(min.x, min.y), (max.x, min.y), (max.x, max.y), (min.x, max.y)] {
+        let (dx, dy) = ec_core::orientation_transform(rot, x as i32, y as i32);
+        let p = pos + Vec2::new(dx as f32, dy as f32);
+        lo = lo.min(p);
+        hi = hi.max(p);
+    }
+    (lo, hi)
+}
+
+/// Axis-aligned bounds using the ANALOG library-cell orientation table
+/// (codes 2 and 6 mirror horizontally unlike the built-in transform).
+fn rotated_analog_bounds(pos: Vec2, rot: u8, min: Vec2, max: Vec2) -> (Vec2, Vec2) {
+    let mut lo = Vec2::new(f32::MAX, f32::MAX);
+    let mut hi = Vec2::new(f32::MIN, f32::MIN);
+    for (x, y) in [(min.x, min.y), (max.x, min.y), (max.x, max.y), (min.x, max.y)] {
+        let (mx, my) = match rot & 7 {
+            0 => (x, y),
+            1 => (-y, x),
+            2 => (-x, y),
+            3 => (y, x),
+            4 => (x, -y),
+            5 => (-y, -x),
+            6 => (-x, -y),
+            _ => (y, -x),
+        };
+        let p = pos + Vec2::new(mx, my);
+        lo = lo.min(p);
+        hi = hi.max(p);
+    }
+    (lo, hi)
+}
+
+pub(crate) fn pts_bounds(pts: &[Vec2], pad: f32) -> Option<(Vec2, Vec2)> {
     if pts.is_empty() {
         return None;
     }
@@ -223,6 +261,24 @@ fn special_bounds(sch: &Schematic, comp: &Component) -> Option<(Vec2, Vec2)> {
             }
             if up == "MONO" {
                 return Some((pos + Vec2::new(-20.0, -20.0), pos + Vec2::new(70.0, 60.0)));
+            }
+            // Wave 4 digital cells: include the glyph body, not just pins.
+            let local = match up.as_str() {
+                "VDD" | "PULL" => Some((-10.0, -22.0, 10.0, 20.0)),
+                "TRI" => Some((-20.0, -20.0, 40.0, 12.0)),
+                "SCHMITT" => Some((-20.0, -12.0, 40.0, 12.0)),
+                "RS" => Some((-20.0, -18.0, 40.0, 18.0)),
+                "SEG7" => Some((-20.0, -35.0, 40.0, 35.0)),
+                "TABLE" => Some((-20.0, -20.0, 40.0, 20.0)),
+                _ => None,
+            };
+            if let Some((x0, y0, x1, y1)) = local {
+                return Some(rotated_local_bounds(
+                    pos,
+                    comp.rotation & 7,
+                    Vec2::new(x0, y0),
+                    Vec2::new(x1, y1),
+                ));
             }
             if let Some((min, max)) = pts_bounds(&pins.iter().map(|(_, p)| *p).collect::<Vec<_>>(), 4.0) {
                 return Some((min, max));
@@ -443,6 +499,30 @@ fn special_bounds(sch: &Schematic, comp: &Component) -> Option<(Vec2, Vec2)> {
                     ),
                 ));
             }
+            let wave4_local = match up.as_str() {
+                // Wave 4 B sources use the built-in orientation transform.
+                "SINEWAVE" | "TRIWAVE" => Some(false),
+                "SQRWAVE" | "FSK" | "PWL" | "FM" | "VARC" | "CRYST" | "ANALOGSW" => {
+                    Some(true)
+                }
+                _ => None,
+            };
+            if let Some(analog_library) = wave4_local {
+                let (x0, y0, x1, y1) = match up.as_str() {
+                    "SINEWAVE" | "TRIWAVE" => (-20.0, -20.0, 40.0, 40.0),
+                    "SQRWAVE" | "FSK" | "PWL" => (-22.0, -22.0, 50.0, 42.0),
+                    "FM" => (-22.0, -22.0, 22.0, 42.0),
+                    "VARC" | "CRYST" => (-20.0, -17.0, 20.0, 17.0),
+                    _ => (-22.0, -22.0, 42.0, 42.0), // ANALOGSW
+                };
+                let lmin = Vec2::new(x0, y0);
+                let lmax = Vec2::new(x1, y1);
+                return Some(if analog_library {
+                    rotated_analog_bounds(pos, comp.rotation & 7, lmin, lmax)
+                } else {
+                    rotated_local_bounds(pos, comp.rotation & 7, lmin, lmax)
+                });
+            }
             let pins = wire_pin_points(sch, comp);
             if let Some(b) = pts_bounds(&pins.iter().map(|(_, p)| *p).collect::<Vec<_>>(), 12.0) {
                 return Some(b);
@@ -642,9 +722,20 @@ pub fn component_bounds(sch: &Schematic, comp: &Component) -> (Vec2, Vec2) {
                         max = pos + Vec2::new(43.0, if label_w > 0.0 { 62.0 } else { 48.0 });
                     }
                 }
-                19 | 32..=34 | 36 | 37 => {
+                19 => {
                     min = pos - Vec2::new(34.0, 28.0);
                     max = pos + Vec2::new(44.0, 28.0);
+                }
+                32..=34 | 36 | 37 => {
+                    // Four-terminal controlled sources/switches: keep the
+                    // control box, dependent diamond and labels inside bounds.
+                    if any {
+                        min -= Vec2::new(20.0, 10.0);
+                        max += Vec2::new(20.0, 10.0);
+                    } else {
+                        min = pos - Vec2::new(34.0, 30.0);
+                        max = pos + Vec2::new(54.0, 50.0);
+                    }
                 }
                 12 | 13 => {
                     let cx = (min.x + max.x) / 2.0;
@@ -685,13 +776,13 @@ pub struct PainterCtx<'a> {
 }
 
 impl<'a> PainterCtx<'a> {
-    fn stroke(&self, w: f32) -> Stroke {
+    pub(crate) fn stroke(&self, w: f32) -> Stroke {
         Stroke::new((self.xf.zoom * w).clamp(1.0, 2.6), self.ink)
     }
-    fn line(&self, a: Vec2, b: Vec2, stroke: Stroke) {
+    pub(crate) fn line(&self, a: Vec2, b: Vec2, stroke: Stroke) {
         self.p.line_segment([self.xf.w(a), self.xf.w(b)], stroke);
     }
-    fn polyline(&self, pts: &[Vec2], stroke: Stroke, closed: bool) {
+    pub(crate) fn polyline(&self, pts: &[Vec2], stroke: Stroke, closed: bool) {
         let screen: Vec<Pos2> = pts.iter().map(|v| self.xf.w(*v)).collect();
         if screen.len() < 2 {
             return;
@@ -702,10 +793,10 @@ impl<'a> PainterCtx<'a> {
             self.p.add(Shape::line(screen, stroke));
         }
     }
-    fn circle(&self, c: Vec2, r: f32, fill: Color32, stroke: Stroke) {
+    pub(crate) fn circle(&self, c: Vec2, r: f32, fill: Color32, stroke: Stroke) {
         self.p.circle(self.xf.w(c), self.xf.len(r), fill, stroke);
     }
-    fn rect(&self, min: Vec2, max: Vec2, fill: Color32, stroke: Stroke) {
+    pub(crate) fn rect(&self, min: Vec2, max: Vec2, fill: Color32, stroke: Stroke) {
         let r = self.xf.rect(min, max);
         self.p.rect_filled(r, egui::CornerRadius::ZERO, fill);
         if stroke.width > 0.0 {
@@ -717,28 +808,28 @@ impl<'a> PainterCtx<'a> {
             );
         }
     }
-    fn polygon(&self, pts: &[Vec2], fill: Color32, stroke: Stroke) {
+    pub(crate) fn polygon(&self, pts: &[Vec2], fill: Color32, stroke: Stroke) {
         let screen: Vec<Pos2> = pts.iter().map(|v| self.xf.w(*v)).collect();
         if screen.len() < 3 {
             return;
         }
         self.p.add(Shape::convex_polygon(screen, fill, stroke));
     }
-    fn text(&self, at: Vec2, align: Align2, text: &str, size: f32, color: Color32) {
+    pub(crate) fn text(&self, at: Vec2, align: Align2, text: &str, size: f32, color: Color32) {
         self.p.text(self.xf.w(at), align, text, FontId::proportional(size), color);
     }
 }
 
-fn pin(sch: &Schematic, comp: &Component, n: u32) -> Option<Vec2> {
+pub(crate) fn pin(sch: &Schematic, comp: &Component, n: u32) -> Option<Vec2> {
     sch.pin_position(comp.id, n)
         .map(|p| Vec2::new(p.x as f32, p.y as f32))
 }
 
-fn perp(u: Vec2) -> Vec2 {
+pub(crate) fn perp(u: Vec2) -> Vec2 {
     Vec2::new(-u.y, u.x)
 }
 
-fn arrow_head(ctx: &PainterCtx, tip: Vec2, dir: Vec2, stroke: Stroke) {
+pub(crate) fn arrow_head(ctx: &PainterCtx, tip: Vec2, dir: Vec2, stroke: Stroke) {
     let u = dir.normalized();
     let n = perp(u);
     let base = tip - u * 6.0;
@@ -746,7 +837,7 @@ fn arrow_head(ctx: &PainterCtx, tip: Vec2, dir: Vec2, stroke: Stroke) {
     ctx.line(base - n * 3.5, tip, stroke);
 }
 
-fn bezier(p0: Vec2, p1: Vec2, p2: Vec2, steps: usize) -> Vec<Vec2> {
+pub(crate) fn bezier(p0: Vec2, p1: Vec2, p2: Vec2, steps: usize) -> Vec<Vec2> {
     let mut out = Vec::with_capacity(steps + 1);
     for i in 0..=steps {
         let t = i as f32 / steps as f32;
@@ -987,7 +1078,7 @@ fn builtin_rot(rot: u8, v: Vec2, ccvs: bool) -> Vec2 {
     }
 }
 
-fn model_tail_label(comp: &Component) -> Option<String> {
+pub(crate) fn model_tail_label(comp: &Component) -> Option<String> {
     let tail = comp.model_name.rsplit(':').next().unwrap_or("").trim();
     if tail.is_empty() || tail.eq_ignore_ascii_case("ideal") {
         None
@@ -2122,6 +2213,12 @@ fn draw_builtin(ctx: &PainterCtx, sch: &Schematic, comp: &Component, pn: u32) {
             draw_ccvs(ctx, comp);
         }
         _ => {
+            if crate::wave4_a::draw_builtin(ctx, sch, comp, pn)
+                || crate::wave4_b::draw_builtin(ctx, sch, comp, pn)
+                || crate::wave4_c::draw_builtin(ctx, sch, comp, pn)
+            {
+                return;
+            }
             let label = short_name(comp, pn);
             draw_generic_box(ctx, sch, comp, &label);
         }
@@ -2179,6 +2276,12 @@ fn draw_external(
     name: &str,
 ) {
     if library.eq_ignore_ascii_case("DIGITAL") {
+        if crate::wave4_a::draw_external(ctx, sch, comp, library, name)
+            || crate::wave4_b::draw_external(ctx, sch, comp, library, name)
+            || crate::wave4_c::draw_external(ctx, sch, comp, library, name)
+        {
+            return;
+        }
         draw_digital_cell(ctx, sch, comp, name);
         return;
     }
@@ -2279,6 +2382,12 @@ fn draw_external(
             }
             _ => {}
         }
+    }
+    if crate::wave4_a::draw_external(ctx, sch, comp, library, name)
+        || crate::wave4_b::draw_external(ctx, sch, comp, library, name)
+        || crate::wave4_c::draw_external(ctx, sch, comp, library, name)
+    {
+        return;
     }
     // Fallback macro block (white box, thin black border, short name).
     let (min, max) = external_box(sch, comp);
@@ -3029,7 +3138,7 @@ fn pot_upper_label(comp: &Component) -> Option<String> {
     None
 }
 
-fn filled_arrow_head(ctx: &PainterCtx, tip: Vec2, dir: Vec2, stroke: Stroke) {
+pub(crate) fn filled_arrow_head(ctx: &PainterCtx, tip: Vec2, dir: Vec2, stroke: Stroke) {
     let u = dir.normalized();
     let n = perp(u);
     let base = tip - u * 8.0;

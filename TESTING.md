@@ -208,6 +208,30 @@ cargo build --release --locked
 - Rotate `polcap`, `diac/triac/scr`, `varl`, `lotra/trans` and JFETs/MOSFETs/CCVS
   with `R`: pin tables cover all 8 orientation codes.
 
+### 4f. Wave 4 symbols (21 elements)
+
+- Built-in controlled sources/switches in the **Sources** and **Controls**
+  palettes: place `32` VCVS, `33` CCCS, `34` VCCS, `36` voltage-controlled
+  switch and `37` current-controlled switch. Each has four terminals (control
+  pair on the left, output/switch pair on the right), a dashed coupling link
+  and `+/-` or current-arrow control markings; rotate with `R` through all
+  orientations.
+- Built-in library cells from `.ewb` files: `DIGITAL:Vdd` (supply rail) and
+  `DIGITAL:Pull` (pull-up/pull-down resistor) each have one bottom pin and draw
+  a short labelled glyph. `DIGITAL:Tri` (D/EN/Y triangle), `DIGITAL:Schmitt`
+  (hysteresis loop), `DIGITAL:RS` (R/S/Q/Q' block), `DIGITAL:Seg7` (a..g plus
+  COM), `DIGITAL:Table` (A..D and Y0..Y3 with a 2x2 grid), and
+  `ANALOG:sinewave` / `ANALOG:triwave` (`+`/`-` outputs plus `Vc` control)
+  render with deterministic pin tables rotated for all 8 orientation codes.
+- Wave 4 group C adds `ANALOG:sqrwave`, `fm`, `fsk`, `pwl` sources,
+  `varc` variable capacitor, `cryst` crystal and `analogsw` analog switch with
+  the same case-insensitive lookup and 8-code rotation support.
+- Select each element and rotate (`R`): pins remain attached to the drawn
+  leads; selection bounds follow the terminals. The palette previews and the
+  `.ecsch` round-trip should preserve the symbols unchanged. Simulation support
+  for these cells remains limited (controlled sources/switches and unsupported
+  macro cells emit simulator warnings); this wave is about symbol/pin fidelity.
+
 ### 5. Wire colors
 
 - Double-click a wire in Select → 10 basic colors + **Custom color (11th)…**

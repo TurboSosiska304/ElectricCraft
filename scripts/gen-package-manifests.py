@@ -196,7 +196,7 @@ end
 
 
 def render_winget(version: str, sums: dict[str, str]) -> dict[str, str]:
-    msi = f"ElectricCraft-{version}-windows-x86_64.msi"
+    msi = f"ElectricCraft-{version}-windows-x64.msi"
     digest = need(sums, msi)
     url = f"https://github.com/{REPO}/releases/download/v{version}/{msi}"
     ident = f"{PUBLISHER}.ElectricCraft"
@@ -262,7 +262,7 @@ ManifestVersion: 1.6.0
 
 
 def render_scoop(version: str, sums: dict[str, str]) -> str:
-    zip_name = f"ElectricCraft-{version}-windows-x86_64.zip"
+    zip_name = f"ElectricCraft-{version}-windows-x64-portable.zip"
     digest = need(sums, zip_name)
     data = {
         "version": version,
@@ -273,7 +273,7 @@ def render_scoop(version: str, sums: dict[str, str]) -> str:
             "64bit": {
                 "url": f"https://github.com/{REPO}/releases/download/v{version}/{zip_name}",
                 "hash": digest,
-                "extract_dir": f"ElectricCraft-{version}-windows-x86_64",
+                "extract_dir": f"ElectricCraft-{version}-windows-x64",
             }
         },
         "bin": ["ec.exe"],
@@ -282,8 +282,8 @@ def render_scoop(version: str, sums: dict[str, str]) -> str:
         "autoupdate": {
             "architecture": {
                 "64bit": {
-                    "url": f"https://github.com/{REPO}/releases/download/v$version/ElectricCraft-$version-windows-x86_64.zip",
-                    "extract_dir": "ElectricCraft-$version-windows-x86_64",
+                    "url": f"https://github.com/{REPO}/releases/download/v$version/ElectricCraft-$version-windows-x64-portable.zip",
+                    "extract_dir": "ElectricCraft-$version-windows-x64",
                 }
             }
         },

@@ -21,7 +21,7 @@ Author: **TurboSosiska304** · License: **MPL-2.0** ([`LICENSE`](LICENSE)).
 Russian documentation: [`README_ru.md`](README_ru.md), [`TESTING_ru.md`](TESTING_ru.md),
 [`AGENTS_ru.md`](AGENTS_ru.md), [`docs/BUILDING_ru.md`](docs/BUILDING_ru.md),
 [`docs/ARTCRAFT_ru.md`](docs/ARTCRAFT_ru.md), [`docs/ROADMAP_ru.md`](docs/ROADMAP_ru.md),
-[`docs/format-notes_ru.md`](docs/format-notes_ru.md).
+[`docs/format-notes_ru.md`](docs/format-notes_ru.md), [`CHANGELOG_ru.md`](CHANGELOG_ru.md).
 
 ![ElectricCraft showing ua741.ewb](docs/screenshots/ua741.png)
 
@@ -189,12 +189,19 @@ See [`TESTING.md`](TESTING.md) for the manual testing checklist.
   exact `[C]/100 Ohm /40%`-style labels, custom/legacy label line and
   percent-positioned wiper; `ANALOG:fwb`, `poly`, `mult`, `beeper`, `polcap`,
   `diac`, `triac`, `scr`, `am`, `bar`, `dbar`, `varl`, `lotra`, `trans`.
+- Wave 4 library cells: `DIGITAL:Vdd`, `DIGITAL:Pull`, `DIGITAL:Tri`,
+  `DIGITAL:Schmitt`, `DIGITAL:RS`, `DIGITAL:Seg7` (raw 7-segment display),
+  `DIGITAL:Table` (4×4 lookup table); `ANALOG:sinewave`, `triwave`, `sqrwave`,
+  `fm`, `fsk`, `pwl` waveform sources, `varc` variable capacitor, `cryst`
+  crystal and `analogsw` analog switch, all with rotatable pin tables.
 - Built-ins: ground glyph, EWB NPN/PNP BJT geometry and arrows, op-amp triangle
   and `−/+` signs, AC source, two-cell battery, diode/zener/LED filled glyphs,
   A/V meters, bulb with filament and `W/V` label order, SPDT switch contacts and
   hotkey labels, time-delay switch, transformer, relay, JFETs `22/23`, MOSFETs
-  `24..=31` (3- and 4-terminal, depletion/enhancement, N/P) and `35` CCVS with
-  `1 Ohm` label. Blue labels use EWB `rgb(127,127,255)`.
+  `24..=31` (3- and 4-terminal, depletion/enhancement, N/P), `35` CCVS with
+  `1 Ohm` label, and Wave 4 controlled sources/switches: `32` VCVS, `33` CCCS,
+  `34` VCCS, `36` VCS and `37` CCS, all with 4-terminal rotatable pin tables.
+  Blue labels use EWB `rgb(127,127,255)`.
 
 **Simulator**
 
@@ -347,8 +354,10 @@ printf '%s\n' \
   | dist/ec mcp
 ```
 
-The server returns standard JSON-RPC `result`/`error`; tool failures come back
-with `isError: true` and text content. It opens no network port.
+The server returns standard JSON-RPC `result`/`error` (validating the JSON-RPC
+2.0 envelope and argument types, and negotiating a supported MCP protocol
+revision); unknown tools return `-32602`, tool failures come back with
+`isError: true` and text content. It opens no network port.
 
 ## Build, CI/CD and releases
 
@@ -424,9 +433,11 @@ AUR/Homebrew/winget packaging, ArtCraft submission and release criteria) is in
   open-only universal DMG/tar.gz (no Developer ID/notarization), Linux ships
   `.deb`/`.rpm`/`.tar.gz`. macOS installation through ArtCraft Launcher requires
   a Developer ID in the future; currently open-only.
-- **Long tail**: remaining `CHIP:*` / `ANALOG:*` cells, controlled sources
-  `32..34`, controlled switches `36/37` and some uncommon built-ins still need
-  EWB-verified porting.
+- **Long tail**: remaining uncommon `CHIP:*` / `ANALOG:*` macros (timers,
+  filters, PLL, etc.) still use the generic white-box fallback and simulation is
+  analog-only for a subset of cells. Controlled sources/switches `32..37` and
+  the Wave 4 library cells have symbols and pin geometry, but some are not yet
+  simulated beyond the generic/controlled-source solver warnings.
 - **MCP/CLI**: experimental previews, no stability guarantees.
 - **UI details**: file dialogs are a custom dark file manager (places,
   breadcrumbs, sorting, filtering, keyboard navigation, New folder, overwrite

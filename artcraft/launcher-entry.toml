@@ -31,8 +31,8 @@ ink_dark = [94, 234, 212]  # #5eead4
 #   ElectricCraft-<ver>-linux-x86_64.tar.gz
 #   ElectricCraft-<ver>-linux-x86_64.deb
 #   ElectricCraft-<ver>-linux-x86_64.rpm
-#   ElectricCraft-<ver>-windows-x86_64.zip
-#   ElectricCraft-<ver>-windows-x86_64.msi
+#   ElectricCraft-<ver>-windows-x64-portable.zip
+#   ElectricCraft-<ver>-windows-x64.msi
 #   ElectricCraft-<ver>-macos-universal.tar.gz
 #   ElectricCraft-<ver>-macos-universal.dmg
 #   SHA256SUMS.txt

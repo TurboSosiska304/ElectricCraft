@@ -64,7 +64,7 @@ Starting from the installer-enabled release (`v0.0.2`), each `v*` Release has:
 | Platform | Assets |
 |---|---|
 | Linux x86_64 | `ElectricCraft-<ver>-linux-x86_64.tar.gz`, `.deb`, `.rpm` |
-| Windows x86_64 | `ElectricCraft-<ver>-windows-x86_64.zip`, `.msi` |
+| Windows x86_64 | `ElectricCraft-<ver>-windows-x64-portable.zip`, `.msi` |
 | macOS universal | `ElectricCraft-<ver>-macos-universal.tar.gz`, `.dmg` (open-only, ad-hoc signed) |
 | All | `SHA256SUMS.txt` |
 
@@ -81,6 +81,11 @@ Details:
   notarized**; users open it manually (right-click → Open). `mac_team = None` in
   `launcher-entry.toml` marks it open-only.
 - `SHA256SUMS.txt` covers all seven files.
+- Asset filenames follow the Launcher's `parse_asset_name` rules: Windows uses
+  the `windows-x64` token and the portable archive suffix
+  `-portable.zip` (`ElectricCraft-<ver>-windows-x64.msi` /
+  `ElectricCraft-<ver>-windows-x64-portable.zip`), so both MSI and portable
+  packages are recognised.
 
 ## Icon proposals
 
@@ -116,6 +121,9 @@ Ready-to-use files:
 - [`../artcraft/SUBMISSION.md`](../artcraft/SUBMISSION.md) and
   [`../artcraft/SUBMISSION_ru.md`](../artcraft/SUBMISSION_ru.md) — copy-paste
   submission texts and step-by-step instructions.
+- [`../scripts/check-artcraft.py`](../scripts/check-artcraft.py) — validates the
+  listing version/asset names, icon/screenshot limits, required publisher and
+  license fields, and the open-only macOS flags; runs in CI.
 
 ## Recommended plan
 

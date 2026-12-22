@@ -11,6 +11,9 @@
 
 mod settings;
 mod symbols;
+mod wave4_a;
+mod wave4_b;
+mod wave4_c;
 
 use ec_core::{catalog, project, ElementKind, Endpoint, Point, Schematic};
 use ec_ewb::{export_schematic_ewb, import_file, Header, ImportedEwb};
@@ -323,14 +326,26 @@ fn normalize_existing_path(path: &Path) -> PathBuf {
     let canon = std::fs::canonicalize(&abs).unwrap_or(abs);
     #[cfg(windows)]
     if let Some(s) = canon.to_str() {
-        if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
-            return PathBuf::from(format!(r"\\{rest}"));
-        }
-        if let Some(rest) = s.strip_prefix(r"\\?\") {
-            return PathBuf::from(rest);
+        let stripped = strip_verbatim_prefix(s);
+        if stripped != s {
+            return PathBuf::from(stripped);
         }
     }
     canon
+}
+
+/// Convert a Windows `\\?\` verbatim path (including `\\?\UNC\server\share`)
+/// into the normal user-visible form. Kept cross-platform so it is unit-tested
+/// even on Linux CI.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn strip_verbatim_prefix(s: &str) -> String {
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = s.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        s.to_string()
+    }
 }
 
 fn resolve_dir(base: &Path, dir: &Path) -> PathBuf {
@@ -3427,7 +3442,7 @@ impl App {
                 self.doc
                     .as_ref()
                     .and_then(|d| d.schematic.element(id))
-                    .map(|c| matches!(c.kind, ElementKind::Builtin(pn) if !matches!(pn, 8 | 9 | 39)))
+                    .map(ec_core::edit::can_rotate)
                     .unwrap_or(false)
             })
             .collect();
@@ -12613,7 +12628,7 @@ fn version_is_newer(latest: &str, current: &str) -> bool {
 
 fn platform_release_suffix() -> &'static str {
     if cfg!(target_os = "windows") {
-        "windows-x86_64.zip"
+        "windows-x64-portable.zip"
     } else if cfg!(target_os = "macos") {
         "macos-universal.tar.gz"
     } else {
@@ -15964,17 +15979,50 @@ mod tests {
             "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         );
         let sums = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  ElectricCraft-1.2.3-linux-x86_64.tar.gz\n\
-                    AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA *ElectricCraft-1.2.3-windows-x86_64.zip\n";
+                    AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA *ElectricCraft-1.2.3-windows-x64-portable.zip\n";
         assert_eq!(
             checksum_from_sums(sums, "ElectricCraft-1.2.3-linux-x86_64.tar.gz").as_deref(),
             Some("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
         );
         assert_eq!(
-            checksum_from_sums(sums, "ElectricCraft-1.2.3-windows-x86_64.zip").as_deref(),
+            checksum_from_sums(sums, "ElectricCraft-1.2.3-windows-x64-portable.zip").as_deref(),
             Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
         );
         assert!(checksum_from_sums(sums, "missing").is_none());
         assert!(checksum_from_sums("nothex  short", "short").is_none());
+    }
+
+    #[test]
+    fn windows_verbatim_and_unc_paths_are_user_friendly() {
+        assert_eq!(
+            strip_verbatim_prefix(r"\\?\C:\Users\runner\file.ecsch"),
+            r"C:\Users\runner\file.ecsch"
+        );
+        assert_eq!(
+            strip_verbatim_prefix(r"\\?\UNC\server\share\file.ecsch"),
+            r"\\server\share\file.ecsch"
+        );
+        assert_eq!(
+            strip_verbatim_prefix(r"C:\Users\runner\file.ecsch"),
+            r"C:\Users\runner\file.ecsch"
+        );
+        assert_eq!(strip_verbatim_prefix("/tmp/file.ecsch"), "/tmp/file.ecsch");
+    }
+
+    #[test]
+    fn updater_refuses_download_without_checksum_manifest() {
+        let dir = std::env::temp_dir().join(format!("ec_updater_nosums_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let err = download_update_asset(
+            "https://example.invalid/archive.zip",
+            &dir,
+            "ElectricCraft-9.9.9-windows-x64-portable.zip",
+            None,
+        )
+        .unwrap_err();
+        assert!(err.contains("SHA256SUMS.txt"), "{err}");
+        assert!(!dir.exists(), "no download directory should be created without checksum source");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
 }

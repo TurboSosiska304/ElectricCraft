@@ -127,6 +127,9 @@ dist/       собранные релизные бинарники
 - Перед тегом поднимите `[workspace.package].version` в `Cargo.toml`, прогоните
   тесты, пересоберите бинарники в `dist/`, обновите имена файлов в
   `artcraft/listing.json`.
+- Держите Windows-ассеты с именами `*-windows-x64.msi` и
+  `*-windows-x64-portable.zip` (токены `parse_asset_name` Launcher) и проверяйте
+  `python3 scripts/check-artcraft.py`.
 - macOS остаётся open-only (`mac_team = None` в
   `artcraft/launcher-entry.toml`), пока нет Apple Developer ID. Не заявляйте об
   установке macOS через ArtCraft Launcher.
@@ -160,7 +163,11 @@ dist/       собранные релизные бинарники
   `AM`, `BAR`, `DBAR`, `VARL`, `LOTRA`, `TRANS`, `CHIP:74151/7493/74181/count`,
   а также встроенные `Switch/Time-delay/Transformer/Relay/Diode/Zener/LED/
   Ampere/Voltmeter/Bulb`, JFET `22/23`, MOSFET `24..=31` (3- и 4-выводные) и
-  `35` CCVS. Остальные `CHIP:*`/`ANALOG:*`, управляемые источники `32..=34`,
-  управляемые ключи `36/37` и часть экзотических встроенных элементов ещё
-  требуют отдельной сверки.
+  `35` CCVS, а также четвёртая волна: управляемые источники/ключи
+  `32/33/34/36/37`, `DIGITAL:Vdd/Pull/Tri/Schmitt/RS/Seg7/Table` и
+  `ANALOG:sinewave/triwave/sqrwave/fm/fsk/pwl/varc/cryst/analogsw`. Таблицы
+  выводов и отрисовка четвёртой волны лежат в `ec-core/src/wave4_{a,b,c}.rs`
+  и `ec-app/src/wave4_{a,b,c}.rs` и подключены из `catalog.rs`/`edit.rs` и
+  `symbols.rs`. Остальные редкие макросы `CHIP:*`/`ANALOG:*` и часть встроенных
+  элементов всё ещё используют универсальный fallback или ждут сверки с EWB.
 - Экспериментальные CLI/MCP-интерфейсы могут меняться.

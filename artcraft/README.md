@@ -11,6 +11,12 @@ ArtCraft ecosystem:
 - `SUBMISSION.md` — copy-paste submission notes and the exact steps for
   Crafting Hub and ArtCraft Launcher. Russian version: [`SUBMISSION_ru.md`](SUBMISSION_ru.md).
 
+Validate the metadata locally (also run in CI) with:
+
+```bash
+python3 scripts/check-artcraft.py
+```
+
 ## Current release layout
 
 Starting with the installer-enabled release, each tagged `v*` release contains:
@@ -18,7 +24,7 @@ Starting with the installer-enabled release, each tagged `v*` release contains:
 | Platform | Assets |
 |---|---|
 | Linux x86_64 | `ElectricCraft-<ver>-linux-x86_64.tar.gz`, `.deb`, `.rpm` |
-| Windows x86_64 | `ElectricCraft-<ver>-windows-x86_64.zip`, `.msi` |
+| Windows x86_64 | `ElectricCraft-<ver>-windows-x64-portable.zip`, `.msi` (Launcher-compatible `windows-x64` token and `-portable.zip`) |
 | macOS universal | `ElectricCraft-<ver>-macos-universal.tar.gz`, `.dmg` (open-only, ad-hoc signed, not notarized) |
 | All | `SHA256SUMS.txt` |
 

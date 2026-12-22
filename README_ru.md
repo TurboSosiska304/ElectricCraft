@@ -19,7 +19,7 @@ MCP-режим для агентных интеграций находятся �
 Английская версия: [`README.md`](README.md), [`TESTING.md`](TESTING.md),
 [`AGENTS.md`](AGENTS.md), [`docs/BUILDING.md`](docs/BUILDING.md),
 [`docs/ARTCRAFT.md`](docs/ARTCRAFT.md), [`docs/ROADMAP.md`](docs/ROADMAP.md),
-[`docs/format-notes.md`](docs/format-notes.md).
+[`docs/format-notes.md`](docs/format-notes.md), [`CHANGELOG.md`](CHANGELOG.md).
 
 ![ElectricCraft: схема ua741.ewb](docs/screenshots/ua741.png)
 
@@ -257,6 +257,18 @@ Logic Analyzer пишет диаграммы:
     подписью `[C]/400 uH/100%`; `lotra` — линия передачи с внутренним
     резистором-зигзагом и подписью `ltline1`; `trans` — линия без зигзага и
     подписью `tline1`, повороты 0..7;
+- **символы четвёртой волны — ещё 21 элемент (EWB 5.12)**:
+  - **библиотека DIGITAL**: `Vdd` и `Pull` — однопиновые терминалы с коротким
+    символом; `Tri` — треугольный буфер `D/EN/Y`; `Schmitt` — триггер с петлёй
+    гистерезиса; `RS` — блок `R/S/Q/Q'`; `Seg7` — семисегментный индикатор
+    (`a..g`, `COM`); `Table` — таблица 4×4 (`A..D`, `Y0..Y3`);
+  - **библиотека ANALOG**: `sinewave`, `triwave`, `sqrwave`, `fm`, `fsk`,
+    `pwl` — источники сигналов/модуляции; `varc` — переменный конденсатор;
+    `cryst` — кварцевый резонатор; `analogsw` — аналоговый ключ;
+  - **встроенные управляемые источники и ключи**: `32` VCVS, `33` CCCS,
+    `34` VCCS, `36` ключ, управляемый напряжением, `37` ключ, управляемый
+    током — по 4 вывода, пунктирная связь управления, ромбы зависимых
+    источников/контакты ключей, таблицы всех 8 поворотов;
 - **обновление из приложения**: кнопка **Update / Обновление** в верхней панели проверяет последний релиз GitHub в фоновом потоке, сверяет скачанный архив с `SHA256SUMS.txt` релиза, распаковывает архив под текущую платформу, заменяет `electriccraft`/`ec` (при необходимости — в пользовательский каталог с правами записи) и предлагает **Перезапустить** для запуска новой версии. Несохранённые изменения блокируют перезапуск до сохранения/сброса.
 - **настройки и язык (Settings)**: окно настроек с разделами `GENERAL`,
   `SCHEMATIC SYMBOLS` и `SAFETY`; в `GENERAL` доступен выбор темы `Dark` /
@@ -495,7 +507,7 @@ macOS и Windows (с fallback для Windows).
 - `.github/workflows/release.yml` — по тегу `v*` (или вручную) собирает:
   - Linux x86_64: `ElectricCraft-<ver>-linux-x86_64.tar.gz`, `.deb`, `.rpm`
     (`.deb`/`.rpm` через `scripts/package-linux.sh` и nFPM);
-  - Windows x86_64: `ElectricCraft-<ver>-windows-x86_64.zip`, `.msi`
+  - Windows x86_64: `ElectricCraft-<ver>-windows-x64-portable.zip`, `.msi`
     (`scripts/package-windows.ps1`, WiX Toolset v3);
   - macOS universal: `ElectricCraft-<ver>-macos-universal.tar.gz`, `.dmg`
     (open-only, ad-hoc подпись, `scripts/package-macos.sh`);
@@ -541,7 +553,7 @@ CLI `ec` покрывает базовый сценарий: `info`, `dump`, `de
 файлы и CSV пишутся атомарно. Это ранний интерфейс: аргументы, вывод и коды
 ошибок могут меняться.
 
-`ec mcp` поднимает **экспериментальный** MCP-сервер (Model Context Protocol,
+`ec mcp` поднимает **экспериментальный** MCP-сервер (Model Context Protocol, проверяет оболочку JSON-RPC 2.0 и типы аргументов, согласует поддерживаемую версию протокола; неизвестный инструмент возвращает `-32602`),
 JSON-RPC 2.0, newline-delimited JSON поверх stdio) для агентных интеграций.
 Инструменты работают в процессе через ту же библиотеку `ops`, что и CLI (без
 запуска дочернего процесса `ec` на каждый вызов), а `ec_info`/`ec_nets`/
@@ -609,9 +621,12 @@ AUR/Homebrew/winget, отправка в ArtCraft и критерии готов
 - **Пакеты**: Windows MSI/zip не подписаны; macOS DMG — open-only, ad-hoc
   подпись без Developer ID/notarization; Linux — `.deb`/`.rpm`/`.tar.gz`.
   Установка macOS через ArtCraft Launcher требует Developer ID в будущем.
-- **Хвост символов**: оставшиеся `CHIP:*`/`ANALOG:*`, управляемые источники
-  `32..34`, управляемые ключи `36/37` и часть редких встроенных элементов ещё
-  ждут портирования и проверки по EWB.
+- **Хвост символов**: Wave 4 добавила `DIGITAL:Vdd/Pull/Tri/Schmitt/RS/Seg7/Table`,
+  `ANALOG:sinewave/triwave/sqrwave/fm/fsk/pwl/varc/cryst/analogsw` и встроенные
+  управляемые источники/ключи `32/33/34/36/37` (символы и таблицы выводов для
+  всех поворотов). Часть из них ещё не имеет полноценной симуляции; редкие
+  `CHIP:*`/`ANALOG:*` макросы (таймеры, фильтры, PLL и т.п.) пока рисуются
+  универсальным белым блоком.
 - **MCP/CLI**: экспериментальные preview-интерфейсы без гарантий стабильности.
 - **Детали UI**: диалоги файлов — собственный тёмный файловый менеджер (места,
   breadcrumbs, сортировка, фильтр, клавиатура, «Новая папка», подтверждение

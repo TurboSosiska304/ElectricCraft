@@ -71,7 +71,7 @@ The `cross-check` job in CI runs these commands.
 
 ```bash
 python3 scripts/package.py --platform linux-x86_64 --bin-dir target/release
-python3 scripts/package.py --platform windows-x86_64 \
+python3 scripts/package.py --platform windows-x64 \
   --bin-dir target/x86_64-pc-windows-msvc/release --ext .exe
 python3 scripts/package.py --platform macos-universal --bin-dir dist/macos-universal-bin
 ```
@@ -148,7 +148,7 @@ Builds run on native runners:
 | Platform | Runner | Build | Release assets |
 |---|---|---|---|
 | Linux x86_64 | `ubuntu-latest` | `cargo build --release --locked --workspace --target x86_64-unknown-linux-gnu` | `ElectricCraft-<ver>-linux-x86_64.tar.gz`, `.deb`, `.rpm` |
-| Windows x86_64 | `windows-latest` | `cargo build --release --locked --workspace --target x86_64-pc-windows-msvc` | `ElectricCraft-<ver>-windows-x86_64.zip`, `.msi` |
+| Windows x86_64 | `windows-latest` | `cargo build --release --locked --workspace --target x86_64-pc-windows-msvc` | `ElectricCraft-<ver>-windows-x64-portable.zip`, `.msi` |
 | macOS universal | `macos-latest` | build `aarch64-apple-darwin` + `x86_64-apple-darwin`, `lipo -create` | `ElectricCraft-<ver>-macos-universal.tar.gz`, `.dmg` |
 
 Linux additionally downloads nFPM 2.49.2 and runs `scripts/package-linux.sh`.

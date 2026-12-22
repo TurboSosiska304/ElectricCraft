@@ -71,10 +71,10 @@ P1 (can slip to post-`0.1.0`):
   target path preview; clear errors for missing paths/unsupported files.
 - [ ] Keyboard shortcuts reference in Help; complete EN/RU localization audit for
   new UI strings.
-- [ ] Grid/high-DPI/zoom polish; verify rendering and hit-testing on HiDPI
-  displays.
-- [ ] Keep `.ecsch` backward compatible; preserve unknown JSON fields and
-  document schema/versioning rules.
+- [x] Grid/high-DPI/zoom polish: DPI-aware floating window sizes/positions and
+  resize handles (outer visible border), tested for scaled logical screens.
+- [x] Keep `.ecsch` backward compatible; tolerate UTF-8 BOM, preserve unknown
+  schematic-level JSON fields and document schema/versioning rules.
 
 ## 4. EWB 5.12 compatibility and format hardening (P0)
 
@@ -128,10 +128,11 @@ P1:
 - [ ] Freeze and document the `0.1.0` CLI surface (`info`, `dump`, `decode`,
   `encode`, `nets`, `json`, `pins`, `check`, `convert`, `sim`, `parts`, `mcp`),
   exit codes and `ec sim --csv` column schema.
-- [ ] Add CLI integration tests runnable on all three platforms; keep
-  `ec --version` consistent with workspace version.
-- [ ] Keep `ec mcp` explicitly labeled **experimental preview**; add stdio
-  protocol tests, document all tools and make no network access.
+- [x] Add CLI integration tests runnable on all three platforms; keep
+  `ec --version` consistent with workspace version (CI smoke-tests binaries).
+- [x] Keep `ec mcp` explicitly labeled **experimental preview**; add stdio
+  protocol tests, document all tools, validate JSON-RPC/arguments and make no
+  network access.
 
 ## 7. ArtCraft and community listing (P0)
 
@@ -148,8 +149,9 @@ P1:
 - [ ] Green `cargo test --locked --workspace` and `cargo check --all-targets`
   on Linux, Windows and macOS; cross-target checks stay green.
 - [ ] Add regression/UI scenario tests for the features added in this roadmap.
-- [ ] Add `CHANGELOG.md` and user installation/troubleshooting guide per
-  platform (including open-only macOS first-launch steps).
+- [x] Add `CHANGELOG.md` (and `CHANGELOG_ru.md`); installation instructions per
+  platform live in README/BUILDING (open-only macOS first-launch included);
+  detailed troubleshooting guide remains a nice-to-have.
 - [ ] Keep English primary docs and `*_ru.md` counterparts synchronized:
   README, TESTING, AGENTS, BUILDING, ARTCRAFT, ROADMAP, format notes.
 - [ ] Release-candidate pass: tag `v0.1.0-rc.1`, verify all artifacts and

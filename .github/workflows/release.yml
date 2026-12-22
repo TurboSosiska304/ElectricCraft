@@ -26,7 +26,7 @@ jobs:
             target: x86_64-unknown-linux-gnu
             exe_ext: ""
           - os: windows-latest
-            platform: windows-x86_64
+            platform: windows-x64
             target: x86_64-pc-windows-msvc
             exe_ext: ".exe"
           - os: macos-latest

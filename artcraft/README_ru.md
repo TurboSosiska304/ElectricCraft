@@ -11,6 +11,12 @@
 - `SUBMISSION.md` — заметки и точные шаги для отправки в Crafting Hub и
   ArtCraft Launcher (English). Русская версия: [`SUBMISSION_ru.md`](SUBMISSION_ru.md).
 
+Проверить метаданные локально (также запускается в CI):
+
+```bash
+python3 scripts/check-artcraft.py
+```
+
 ## Состав релиза
 
 Начиная с релиза с установочными пакетами, каждый тег `v*` содержит:
@@ -18,7 +24,7 @@
 | Платформа | Файлы |
 |---|---|
 | Linux x86_64 | `ElectricCraft-<ver>-linux-x86_64.tar.gz`, `.deb`, `.rpm` |
-| Windows x86_64 | `ElectricCraft-<ver>-windows-x86_64.zip`, `.msi` |
+| Windows x86_64 | `ElectricCraft-<ver>-windows-x64-portable.zip`, `.msi` (токен `windows-x64` и `-portable.zip` по правилам Launcher) |
 | macOS universal | `ElectricCraft-<ver>-macos-universal.tar.gz`, `.dmg` (open-only, ad-hoc подпись, без notarization) |
 | Все | `SHA256SUMS.txt` |
 

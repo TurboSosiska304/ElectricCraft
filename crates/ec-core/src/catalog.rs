@@ -114,6 +114,12 @@ pub fn part_name(partnum: u32) -> &'static str {
 /// `(partnum, rotation_code)`. Only combinations observed in application
 /// produced files are present.
 pub fn pin_offsets(partnum: u32, rotation: u8) -> Option<&'static [(u32, i32, i32)]> {
+    if let Some(pins) = crate::wave4_a::builtin_pin_offsets(partnum, rotation)
+        .or_else(|| crate::wave4_b::builtin_pin_offsets(partnum, rotation))
+        .or_else(|| crate::wave4_c::builtin_pin_offsets(partnum, rotation))
+    {
+        return Some(pins);
+    }
     let pins: &'static [(u32, i32, i32)] = match (partnum, rotation) {
         (0, 0) | (0, 2) => &[(0, 0, 40), (1, 0, -20)],
         (0, 1) => &[(0, -20, 0), (1, 40, 0)],

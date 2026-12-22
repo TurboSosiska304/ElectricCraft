@@ -65,7 +65,7 @@
 | Платформа | Файлы |
 |---|---|
 | Linux x86_64 | `ElectricCraft-<ver>-linux-x86_64.tar.gz`, `.deb`, `.rpm` |
-| Windows x86_64 | `ElectricCraft-<ver>-windows-x86_64.zip`, `.msi` |
+| Windows x86_64 | `ElectricCraft-<ver>-windows-x64-portable.zip`, `.msi` |
 | macOS universal | `ElectricCraft-<ver>-macos-universal.tar.gz`, `.dmg` (open-only, ad-hoc подпись) |
 | Все | `SHA256SUMS.txt` |
 
@@ -82,6 +82,11 @@
   «Открыть»). `mac_team = None` в `launcher-entry.toml` помечает его как
   open-only.
 - `SHA256SUMS.txt` покрывает все семь файлов.
+- Имена файлов соответствуют правилам `parse_asset_name` Launcher: Windows
+  использует токен `windows-x64` и суффикс переносимого архива
+  `-portable.zip` (`ElectricCraft-<ver>-windows-x64.msi` /
+  `ElectricCraft-<ver>-windows-x64-portable.zip`), поэтому распознаются и MSI,
+  и portable-пакет.
 
 ## Варианты иконки
 
@@ -117,6 +122,9 @@
 - [`../artcraft/SUBMISSION.md`](../artcraft/SUBMISSION.md) и
   [`../artcraft/SUBMISSION_ru.md`](../artcraft/SUBMISSION_ru.md) — готовые тексты
   заявки и пошаговая инструкция.
+- [`../scripts/check-artcraft.py`](../scripts/check-artcraft.py) — проверяет
+  версию/имена ассетов листинга, лимиты иконки/скриншотов, обязательные поля
+  издателя и лицензии, а также open-only флаги macOS; запускается в CI.
 
 ## Рекомендуемый план
 

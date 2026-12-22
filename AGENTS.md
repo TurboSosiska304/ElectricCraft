@@ -141,6 +141,9 @@ dist/       built release binaries
   `scripts/verify-release.py`, and publishes a GitHub Release.
 - Before tagging, bump `[workspace.package].version` in `Cargo.toml`, run tests,
   rebuild `dist/` binaries, update `artcraft/listing.json` asset names.
+- Keep Windows release assets named `*-windows-x64.msi` and
+  `*-windows-x64-portable.zip` (Launcher `parse_asset_name` tokens) and check
+  `python3 scripts/check-artcraft.py`.
 - macOS stays open-only (`mac_team = None` in `artcraft/launcher-entry.toml`)
   until an Apple Developer ID is available. Do not claim macOS installation via
   ArtCraft Launcher.
@@ -159,7 +162,11 @@ dist/       built release binaries
   `FWB`, `POLY`, `MULT`, `BEEPER`, `POLCAP`, `DIAC`, `TRIAC`, `SCR`, `AM`,
   `BAR`, `DBAR`, `VARL`, `LOTRA`, `TRANS`, `CHIP:74151/7493/74181/count`,
   `Switch/Time-delay/Transformer/Relay/Diode/Zener/LED/Ampere/Voltmeter/Bulb`,
-  JFET `22/23`, MOSFET `24..=31`, `35` CCVS. Remaining `CHIP:*`/`ANALOG:*`,
-  controlled sources `32..=34`, controlled switches `36/37` and some uncommon
-  built-ins still need porting/verification.
+  JFET `22/23`, MOSFET `24..=31`, `35` CCVS, Wave 4 controlled sources/switches
+  `32/33/34/36/37`, `DIGITAL:Vdd/Pull/Tri/Schmitt/RS/Seg7/Table` and
+  `ANALOG:sinewave/triwave/sqrwave/fm/fsk/pwl/varc/cryst/analogsw`. Wave 4 pin
+  tables/drawing live in `ec-core/src/wave4_{a,b,c}.rs` and
+  `ec-app/src/wave4_{a,b,c}.rs`, dispatched from `catalog.rs`/`edit.rs` and
+  `symbols.rs`. Remaining uncommon `CHIP:*`/`ANALOG:*` macros and some built-ins
+  still use the generic fallback or need EWB verification.
 - CLI/MCP interfaces are experimental previews and may change.

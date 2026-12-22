@@ -938,3 +938,51 @@ fn ecsch_preserves_unknown_schematic_fields_on_roundtrip() {
     assert!(project::from_json(&with_bom).is_ok());
 }
 
+
+#[test]
+fn wave4_components_rotate_and_route_from_fresh_pins() {
+    let mut sch = Schematic::default();
+    let vcvs = sch.add_builtin(32, Point::new(100, 100), 0);
+    assert_eq!(sch.components[vcvs].known_pins().unwrap().len(), 4);
+    let before: Vec<_> = (0..4)
+        .map(|p| sch.components[vcvs].pin_position(p).unwrap())
+        .collect();
+    for turn in 1..=4u8 {
+        sch.rotate_component(vcvs);
+        assert_eq!(sch.components[vcvs].rotation, turn % 8);
+        assert_eq!(
+            sch.components[vcvs].known_pins().unwrap().len(),
+            4,
+            "rotation {turn}"
+        );
+    }
+    // Four quarter-turns return the explicit pin geometry to its start.
+    let after: Vec<_> = (0..4)
+        .map(|p| sch.components[vcvs].pin_position(p).unwrap())
+        .collect();
+    assert_eq!(before, after);
+
+    // Wave 4 library cells support R rotation (pin table changes, no stale pins).
+    for (lib, name) in [
+        ("DIGITAL", "Vdd"),
+        ("DIGITAL", "Tri"),
+        ("DIGITAL", "Seg7"),
+        ("ANALOG", "sinewave"),
+    ] {
+        let id = sch.add_external(lib, name, Point::new(300, 300));
+        let start = sch.components[id].pin_position(0).unwrap();
+        assert!(ec_core::edit::can_rotate(&sch.components[id]), "{lib}:{name}");
+        sch.rotate_component(id);
+        assert_eq!(sch.components[id].rotation, 1, "{lib}:{name}");
+        assert_ne!(
+            sch.components[id].pin_position(0).unwrap(),
+            start,
+            "{lib}:{name} pin should move after rotation"
+        );
+    }
+    // Fixed anchors remain unrotatable.
+    let ground = sch.add_builtin(8, Point::new(0, 0), 0);
+    assert!(!ec_core::edit::can_rotate(&sch.components[ground]));
+    let unknown = sch.add_external("CHIP", "tpl1", Point::new(0, 0));
+    assert!(!ec_core::edit::can_rotate(&sch.components[unknown]));
+}

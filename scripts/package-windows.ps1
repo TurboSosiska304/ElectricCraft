@@ -37,7 +37,7 @@ $TempRoot = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [System.IO.Path]::
 $Work = Join-Path $TempRoot ("electriccraft-wix-" + [guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Force -Path $Work | Out-Null
 $WixObj = Join-Path $Work "product.wixobj"
-$Msi = Join-Path $OutDirAbs "ElectricCraft-$Version-windows-x86_64.msi"
+$Msi = Join-Path $OutDirAbs "ElectricCraft-$Version-windows-x64.msi"
 
 $Wxs = Join-Path $Root "installer\windows\product.wxs"
 $Icon = Join-Path $Root "assets\icons\electriccraft.ico"

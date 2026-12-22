@@ -3,10 +3,11 @@
 
 Usage (from the repository root):
     python3 scripts/package.py --platform linux-x86_64 --bin-dir target/release
-    python3 scripts/package.py --platform windows-x86_64 --bin-dir target/release --ext .exe
+    python3 scripts/package.py --platform windows-x64 --bin-dir target/release --ext .exe
     python3 scripts/package.py --platform macos-universal --bin-dir dist/macos-universal-bin
 
-The output archive is written to dist/release/ElectricCraft-<version>-<platform>.<ext>.
+The output archive is written to dist/release/ElectricCraft-<version>-<platform>.<ext>
+(Windows: ElectricCraft-<version>-windows-x64-portable.zip).
 """
 
 from __future__ import annotations
@@ -48,7 +49,7 @@ def main() -> int:
     parser.add_argument("--bins-dir", "--bin-dir", dest="bin_dir", required=True,
                         help="directory containing the built electriccraft and ec binaries")
     parser.add_argument("--platform", required=True,
-                        help="archive platform label, e.g. linux-x86_64, windows-x86_64, macos-universal")
+                        help="archive platform label, e.g. linux-x86_64, windows-x64, macos-universal")
     parser.add_argument("--version", default=None, help="version (defaults to Cargo.toml workspace version)")
     parser.add_argument("--out-dir", default=str(ROOT / "dist" / "release"),
                         help="directory for the output archive")
@@ -68,7 +69,9 @@ def main() -> int:
 
     stem = f"ElectricCraft-{version}-{platform}"
     is_windows = platform.lower().startswith("windows")
-    archive_path = out_dir / (stem + (".zip" if is_windows else ".tar.gz"))
+    archive_path = out_dir / (
+        (stem + "-portable.zip") if is_windows else (stem + ".tar.gz")
+    )
 
     with tempfile.TemporaryDirectory(prefix="ec-package-") as tmp:
         stage = Path(tmp)

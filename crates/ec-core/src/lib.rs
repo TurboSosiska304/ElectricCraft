@@ -5,6 +5,11 @@ pub mod edit;
 pub mod model;
 pub mod project;
 
+// Wave 4 ported symbols (pin geometry tables live in per-group modules).
+pub(crate) mod wave4_a;
+pub(crate) mod wave4_b;
+pub(crate) mod wave4_c;
+
 pub use catalog::{PartGroup, PartInfo};
 pub use edit::SchematicFragment;
 pub use model::{
