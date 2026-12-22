@@ -3282,28 +3282,45 @@ impl App {
         });
     }
 
-    /// Ctrl+S in-place save for an already named `.ecsch` project. New or
-    /// `.ewb`-backed documents open the Save dialog instead.
+    fn document_save_format(&self) -> SaveFormat {
+        self.doc
+            .as_ref()
+            .and_then(|d| d.path.extension().and_then(|e| e.to_str()))
+            .map(|e| {
+                if e.eq_ignore_ascii_case("ewb") {
+                    SaveFormat::Ewb
+                } else {
+                    SaveFormat::Ecsch
+                }
+            })
+            .unwrap_or(SaveFormat::Ecsch)
+    }
+
+    /// Ctrl+S: save immediately into the current file (`.ecsch` or `.ewb`).
+    /// Only a brand-new document without a chosen path opens the save dialog.
     fn save_quick(&mut self) {
         let Some(doc) = &self.doc else { return };
-        let is_ecsch = !doc.is_new
-            && doc
-                .path
-                .extension()
-                .map(|e| e.eq_ignore_ascii_case("ecsch"))
-                .unwrap_or(false);
-        if !is_ecsch {
-            self.open_save_dialog(SaveFormat::Ecsch);
+        if doc.is_new || doc.path.as_os_str().is_empty() {
+            self.open_save_dialog(self.document_save_format());
             return;
         }
+        let ext = doc
+            .path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .unwrap_or_default();
+        let format = match ext.as_str() {
+            "ecsch" => SaveFormat::Ecsch,
+            "ewb" => SaveFormat::Ewb,
+            _ => {
+                self.open_save_dialog(SaveFormat::Ecsch);
+                return;
+            }
+        };
         let path = doc.path.clone();
-        let schematic = doc.schematic.clone();
-        let description = doc.description.clone();
-        match project::save_project(&path, &schematic, &description) {
+        match self.write_document_to(&path, format) {
             Ok(()) => {
-                self.update_doc_after_project_save(&path);
-                self.record_recent(&path);
-                self.params_after_file_write();
                 self.status = format!("Saved {}", path.display());
                 self.error = None;
             }
@@ -3313,6 +3330,53 @@ impl App {
                 self.status = msg;
             }
         }
+    }
+
+    fn update_doc_after_ewb_save(&mut self, path: &Path) {
+        let raw_size = std::fs::metadata(path).map(|m| m.len() as usize).unwrap_or(0);
+        if let Some(doc) = &mut self.doc {
+            doc.path = path.to_path_buf();
+            doc.is_new = false;
+            doc.modified = false;
+            doc.raw_size = raw_size;
+            doc.doc_size = 0;
+            doc.checksum = None;
+            doc.doc_roundtrip = true;
+            doc.encryption_type = Some(2);
+            if !doc.header.description.eq(&doc.description) {
+                doc.header = Header::canonical(&doc.description, 2);
+            }
+        }
+    }
+
+    /// Write the current schematic to `path` in the requested format, then
+    /// update the document path/format/clean flags so subsequent Ctrl+S saves
+    /// go directly to this file (EWB-style behaviour).
+    fn write_document_to(&mut self, path: &Path, format: SaveFormat) -> Result<(), String> {
+        let (schematic, description, header) = {
+            let doc = self.doc.as_ref().ok_or_else(|| "No schematic loaded".to_string())?;
+            let header = if doc.encryption_type.is_some() {
+                doc.header.with_encryption_type(2)
+            } else {
+                Header::canonical(&doc.description, 2)
+            };
+            (doc.schematic.clone(), doc.description.clone(), header)
+        };
+        match format {
+            SaveFormat::Ecsch => {
+                project::save_project(path, &schematic, &description)?;
+                self.update_doc_after_project_save(path);
+            }
+            SaveFormat::Ewb => {
+                let bytes = export_schematic_ewb(&schematic, &header)
+                    .map_err(|e| format!("export failed: {e}"))?;
+                project::write_atomic(path, &bytes)?;
+                self.update_doc_after_ewb_save(path);
+            }
+        }
+        self.record_recent(path);
+        self.params_after_file_write();
+        Ok(())
     }
 
     /// Refresh the `LoadedDoc` metadata after a native `.ecsch` save so the
@@ -3352,31 +3416,7 @@ impl App {
     /// current project path/format and its modified flag untouched.
     fn perform_save(&mut self, sd: &SaveDialog) -> Result<PathBuf, String> {
         let path = save_target_path(sd)?;
-        let (schematic, description, header) = {
-            let doc = self.doc.as_ref().ok_or_else(|| "No schematic loaded".to_string())?;
-            let header = if doc.encryption_type.is_some() {
-                doc.header.with_encryption_type(2)
-            } else {
-                Header::canonical(&doc.description, 2)
-            };
-            (doc.schematic.clone(), doc.description.clone(), header)
-        };
-        match sd.format {
-            SaveFormat::Ecsch => {
-                project::save_project(&path, &schematic, &description)?;
-                self.update_doc_after_project_save(&path);
-            }
-            SaveFormat::Ewb => {
-                let bytes = export_schematic_ewb(&schematic, &header)
-                    .map_err(|e| format!("export failed: {e}"))?;
-                // Export is a copy: preserve the current .ecsch/.ewb document
-                // path and its modified flag so the original project keeps
-                // saving to its own file.
-                project::write_atomic(&path, &bytes)?;
-            }
-        }
-        self.record_recent(&path);
-        self.params_after_file_write();
+        self.write_document_to(&path, sd.format)?;
         Ok(path)
     }
 
@@ -3642,7 +3682,7 @@ impl App {
             self.save_quick();
         }
         if save_as {
-            self.open_save_dialog(SaveFormat::Ecsch);
+            self.open_save_dialog(self.document_save_format());
         }
         if export {
             self.export_quick_dialog();
@@ -8337,17 +8377,17 @@ impl App {
                     modern_window_body(ui, |ui| {
                         let avail_w = ui.available_width();
                         let avail_h = ui.available_height();
-                        let grid_card_h = (avail_h - 148.0).max(92.0);
+                        let grid_card_h = (avail_h - 164.0).max(80.0);
                         // ── waveform card ──
                         Frame::default()
                             .fill(CARD_BG)
                             .stroke(Stroke::new(1.0_f32, BORDER))
                             .corner_radius(10)
-                            .inner_margin(Margin::same(10))
+                            .inner_margin(Margin::same(8))
                             .show(ui, |ui| {
                                 ui.vertical(|ui| {
-                                ui.set_width(avail_w - 22.0);
-                                ui.set_min_height(grid_card_h - 20.0);
+                                ui.set_width(avail_w - 18.0);
+                                ui.set_min_height(grid_card_h - 16.0);
                                 ui.horizontal(|ui| {
                                     ui.label(
                                         RichText::new("WAVEFORM")
@@ -8382,7 +8422,7 @@ impl App {
                                 });
                                 ui.add_space(4.0);
                                 let plot_w = ui.available_width();
-                                let plot_h = (grid_card_h - 20.0 - 22.0).max(48.0);
+                                let plot_h = (grid_card_h - 16.0 - 22.0).max(40.0);
                                 let (rect, response) = ui.allocate_exact_size(
                                     vec2(plot_w, plot_h),
                                     Sense::click_and_drag(),
@@ -8724,7 +8764,7 @@ impl App {
                                 });
                             });
 
-                        ui.add_space(4.0);
+                        ui.add_space(2.0);
                         let idx1 = if n > 0 {
                             (t1.round() as usize).min(n - 1)
                         } else {
@@ -8810,7 +8850,7 @@ impl App {
                                 });
                             });
                         });
-                        ui.add_space(4.0);
+                        ui.add_space(2.0);
                         // Row 2: scale + clock + trigger.
                         ui.horizontal_top(|ui| {
                             modern_card(ui, "Clocks / division", |ui| {
@@ -11079,8 +11119,18 @@ fn modern_titlebar(
 ) -> bool {
     let width = ui.available_width().max(200.0);
     let (rect, _) = ui.allocate_exact_size(vec2(width, 36.0), Sense::hover());
+    let xr = Rect::from_min_size(
+        pos2(rect.right() - 36.0, rect.center().y - 10.0),
+        vec2(20.0, 20.0),
+    );
+    // Keep the drag surface away from the close button so X clicks are never
+    // swallowed by the titlebar drag widget.
+    let drag_rect = Rect::from_min_max(
+        rect.min,
+        pos2((xr.left() - 4.0).max(rect.left() + 24.0), rect.bottom()),
+    );
     let drag_id = ui.id().with(("modern_title_drag", title));
-    let resp = ui.interact(rect, drag_id, Sense::click_and_drag());
+    let resp = ui.interact(drag_rect, drag_id, Sense::click_and_drag());
     let dragged = resp.dragged();
     if dragged {
         let d = resp.drag_delta();
@@ -11158,10 +11208,6 @@ fn modern_titlebar(
         }
     }
     // Close button.
-    let xr = Rect::from_min_size(
-        pos2(rect.right() - 34.0, rect.center().y - 11.0),
-        vec2(22.0, 22.0),
-    );
     let xresp = ui.interact(
         xr,
         ui.id().with(("modern_title_close", title)),
@@ -11207,10 +11253,9 @@ fn window_resize_handles(
     min: Vec2,
 ) -> bool {
     let ppp = ui.ctx().pixels_per_point().clamp(0.5, 4.0);
-    // Keep the grab zones comfortable in physical pixels on 100% displays and
-    // proportional (not huge) on 200%/300% HiDPI displays.
-    let edge = 6.0_f32.max(8.0 / ppp).clamp(5.0, 10.0);
-    let corner = 24.0_f32.max(32.0 / ppp).clamp(20.0, 32.0);
+    // Thin outer-edge grab zones (never overlapping titlebar buttons/content).
+    let edge = 4.0_f32.max(5.0 / ppp).clamp(3.0, 6.0);
+    let corner = 10.0_f32.max(12.0 / ppp).clamp(8.0, 12.0);
     let x0 = rect.left();
     let x1 = rect.right();
     let y0 = rect.top();
@@ -11304,7 +11349,7 @@ fn modern_card<R>(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui) -> R) -> R
         .fill(CARD_BG)
         .stroke(Stroke::new(1.0_f32, BORDER))
         .corner_radius(10)
-        .inner_margin(Margin::same(8))
+        .inner_margin(Margin::same(6))
         .show(ui, |ui| {
             ui.vertical(|ui| {
                 if !title.is_empty() {
@@ -13665,6 +13710,11 @@ mod tests {
             frame_plain(&ctx, &mut app);
         }
         assert_eq!(app.logic_analyzer.last_size, Vec2::new(LA_DEFAULT_SIZE[0], LA_DEFAULT_SIZE[1]));
+        // The title-bar close X is not blocked by the top-right resize corner.
+        let la_pos = app.logic_analyzer.pos;
+        let la_size = app.logic_analyzer.last_size;
+        click(&ctx, &mut app, pos2(la_pos.x + la_size.x - 26.0, la_pos.y + 18.0));
+        assert!(!app.logic_analyzer.open, "close X stays clickable");
         // Smaller secondary instrument windows also render without panicking.
         for (idx, part) in [(2, 2u32), (3, 3), (4, 4)] {
             let id = app.doc.as_mut().unwrap().schematic.add_instrument(part, Point::new(idx as i32 * 100, 100));
@@ -13827,7 +13877,7 @@ mod tests {
     }
 
     #[test]
-    fn export_ewb_is_copy_and_preserves_project_path() {
+    fn save_dialog_sets_current_file_and_ctrl_s_writes_it() {
         let ctx = test_ctx();
         let mut app = App::fresh(None);
         let dir = std::env::temp_dir().join(format!("ec_export_copy_test_{}", std::process::id()));
@@ -13836,6 +13886,10 @@ mod tests {
         app.new_blank();
         app.doc.as_mut().unwrap().schematic.add_builtin(1, Point::new(0, 0), 0);
         app.mark_changed();
+        // A brand-new document asks where to save once.
+        app.save_quick();
+        assert!(app.save_dialog.is_some(), "first Ctrl+S chooses a save location");
+        app.save_dialog = None;
         let mut sd = SaveDialog {
             browser: FileBrowser::new(dir.clone()),
             filename: "project".into(),
@@ -13846,32 +13900,43 @@ mod tests {
         let project_path = app.perform_save(&sd).unwrap();
         assert_eq!(app.doc.as_ref().unwrap().path, project_path);
         assert!(!app.doc.as_ref().unwrap().modified);
-
-        // Edit, then export .ewb: export must not steal the project path/flags.
+        // Subsequent Ctrl+S writes the project in place without a dialog.
         app.push_undo();
         app.doc.as_mut().unwrap().schematic.add_builtin(1, Point::new(140, 0), 0);
         app.mark_changed();
-        assert!(app.doc.as_ref().unwrap().modified);
+        app.save_quick();
+        assert!(app.save_dialog.is_none(), "existing file saves without dialog");
+        assert!(!app.doc.as_ref().unwrap().modified);
+        let (reloaded, _) = project::load_project(&project_path).unwrap();
+        assert_eq!(reloaded.components.len(), 2);
+
+        // Saving to a new .ewb path makes it the active file too; Ctrl+S then
+        // overwrites that .ewb directly (EWB-style save behaviour).
+        app.push_undo();
+        app.doc.as_mut().unwrap().schematic.add_builtin(1, Point::new(280, 0), 0);
+        app.mark_changed();
         sd.format = SaveFormat::Ewb;
         sd.filename = "export".into();
         let ewb_path = app.perform_save(&sd).unwrap();
         assert!(ewb_path.is_file());
         let doc = app.doc.as_ref().unwrap();
-        assert_eq!(doc.path, project_path, "export keeps the current project path");
-        assert!(doc.modified, "exporting a copy does not clear unsaved changes");
-        assert!(!doc.is_new);
-        assert_eq!(doc.encryption_type, None);
-
-        // Ctrl+S / quick save still writes the edited project in place.
+        assert_eq!(doc.path, ewb_path);
+        assert!(!doc.modified);
+        assert_eq!(doc.encryption_type, Some(2));
+        app.push_undo();
+        app.doc.as_mut().unwrap().schematic.add_builtin(1, Point::new(420, 0), 0);
+        app.mark_changed();
         app.save_quick();
+        assert!(app.save_dialog.is_none(), ".ewb file saves without dialog");
         assert!(!app.doc.as_ref().unwrap().modified);
-        let (reloaded, _) = project::load_project(&project_path).unwrap();
-        assert_eq!(reloaded.components.len(), 2);
+        let imp = import_file(&ewb_path).unwrap();
+        assert_eq!(imp.schematic.components.len(), 4);
+        assert_eq!(app.doc.as_ref().unwrap().path, ewb_path);
         // Atomic writes leave no temporary sibling files behind.
         let leftovers: Vec<_> = std::fs::read_dir(&dir)
             .unwrap()
             .filter_map(|e| e.ok())
-            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp-"))
             .collect();
         assert!(leftovers.is_empty(), "leftover temp files: {leftovers:?}");
         let _ = std::fs::remove_dir_all(&dir);
