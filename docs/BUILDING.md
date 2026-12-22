@@ -29,7 +29,7 @@ Russian version: [`BUILDING_ru.md`](BUILDING_ru.md).
 ## Local build
 
 ```bash
-# all workspace tests (94 tests; corpus tests are skipped when ../EWB512 is missing)
+# all workspace tests (95 tests; corpus tests are skipped when ../EWB512 is missing)
 cargo test --locked --workspace
 
 # debug build
@@ -171,8 +171,8 @@ Release `ElectricCraft v<version>` (re-running updates an existing release).
    `dist/ec` on Linux.
 3. Commit, tag and push:
    ```bash
-   git tag v0.0.5
-   git push origin v0.0.5
+   git tag v0.0.6
+   git push origin v0.0.6
    ```
 4. Watch the `Release` workflow; verify the release contains all seven
    archives/installers plus `SHA256SUMS.txt`.

@@ -649,38 +649,64 @@ impl FileBrowser {
 }
 
 fn file_places(lang: Lang) -> Vec<(String, PathBuf)> {
-    let mut out: Vec<(String, PathBuf)> = Vec::new();
-    let mut add = |label: String, path: PathBuf| {
-        if path.is_dir() && !out.iter().any(|(_, p)| p == &path) {
-            out.push((label, path));
-        }
-    };
-    let home = std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from)
-        .filter(|p| p.is_dir());
-    if let Some(home) = &home {
-        add(tr(lang, "Home", "Домашняя").to_string(), home.clone());
-        for (en, ru, sub) in [
-            ("Desktop", "Рабочий стол", "Desktop"),
-            ("Documents", "Документы", "Documents"),
-            ("Downloads", "Загрузки", "Downloads"),
-        ] {
-            add(tr(lang, en, ru).to_string(), home.join(sub));
-        }
+    use std::sync::OnceLock;
+    struct Place {
+        en: &'static str,
+        ru: &'static str,
+        path: PathBuf,
     }
-    add(tr(lang, "Working folder", "Рабочая папка").to_string(), std::env::current_dir().unwrap_or_default());
-    add(tr(lang, "Start folder", "Стартовая папка").to_string(), default_start_dir());
-    #[cfg(unix)]
-    add(tr(lang, "Root", "Корень").to_string(), PathBuf::from("/"));
-    #[cfg(windows)]
-    for letter in b'A'..=b'Z' {
-        let root = PathBuf::from(format!("{}:\\", letter as char));
-        if root.is_dir() {
-            add(format!("{}:", letter as char), root);
+    static PLACES: OnceLock<Vec<Place>> = OnceLock::new();
+    let places = PLACES.get_or_init(|| {
+        let mut out: Vec<Place> = Vec::new();
+        let mut add = |en: &'static str, ru: &'static str, path: PathBuf| {
+            if path.is_dir() && !out.iter().any(|p| p.path == path) {
+                out.push(Place { en, ru, path });
+            }
+        };
+        let home = std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(PathBuf::from)
+            .filter(|p| p.is_dir());
+        if let Some(home) = &home {
+            add("Home", "Домашняя", home.clone());
+            add("Desktop", "Рабочий стол", home.join("Desktop"));
+            add("Documents", "Документы", home.join("Documents"));
+            add("Downloads", "Загрузки", home.join("Downloads"));
         }
-    }
-    out
+        add(
+            "Working folder",
+            "Рабочая папка",
+            std::env::current_dir().unwrap_or_default(),
+        );
+        add("Start folder", "Стартовая папка", default_start_dir());
+        #[cfg(unix)]
+        add("Root", "Корень", PathBuf::from("/"));
+        #[cfg(windows)]
+        for letter in b'A'..=b'Z' {
+            let root = PathBuf::from(format!("{}:\\", letter as char));
+            if root.is_dir() {
+                add("Drive", "Диск", root);
+            }
+        }
+        out
+    });
+    places
+        .iter()
+        .map(|p| {
+            let label = if lang == Lang::Ru {
+                match p.en {
+                    "Drive" => format!("{}:", p.path.display().to_string().trim_end_matches(|c| c == '\\' || c == '/')),
+                    _ => p.ru.to_string(),
+                }
+            } else {
+                match p.en {
+                    "Drive" => format!("{}:", p.path.display().to_string().trim_end_matches(|c| c == '\\' || c == '/')),
+                    _ => p.en.to_string(),
+                }
+            };
+            (label, p.path.clone())
+        })
+        .collect()
 }
 
 fn sort_header(ui: &mut Ui, label: &str, key: FileSort, width: f32, browser: &mut FileBrowser) {
@@ -1063,12 +1089,13 @@ fn show_file_browser_ui(
             let mut row_error: Option<String> = None;
             {
                 let entries = &browser.entries;
-                ScrollArea::vertical()
-                    .id_salt("file_browser_list")
-                    .auto_shrink([false, false])
-                    .max_height((ui.available_height() - 6.0).max(100.0))
-                    .show(ui, |ui| {
-                        if visible_idx.is_empty() {
+                let list_h = (ui.available_height() - 6.0).max(100.0);
+                if visible_idx.is_empty() {
+                    ScrollArea::vertical()
+                        .id_salt("file_browser_list")
+                        .auto_shrink([false, false])
+                        .max_height(list_h)
+                        .show(ui, |ui| {
                             ui.add_space(10.0);
                             ui.label(
                                 RichText::new(tr(
@@ -1078,44 +1105,55 @@ fn show_file_browser_ui(
                                 ))
                                 .color(MUTED),
                             );
-                        }
-                        for &idx in &visible_idx {
-                            let e = &entries[idx];
-                            let selected = browser.selected.as_ref() == Some(&e.path);
-                            let selectable = e.is_dir || e.supported || mode == FileDialogMode::Save;
-                            let resp = file_row(
-                                ui,
-                                e,
-                                selected,
-                                selectable,
-                                lang,
-                                name_w,
-                                size_w,
-                                mod_w,
-                                type_w,
-                            );
-                            if resp.double_clicked() {
-                                clicked_selection = Some(e.path.clone());
-                                if e.is_dir {
-                                    pending_dir = Some(e.path.clone());
-                                } else if mode == FileDialogMode::Open && !e.supported {
-                                    row_error = Some(
-                                        tr(
-                                            lang,
-                                            "Unsupported file type — choose an .ewb or .ecsch file",
-                                            "Неподдерживаемый тип файла — выберите .ewb или .ecsch",
-                                        )
-                                        .to_string(),
-                                    );
-                                } else {
-                                    activated = Some(e.path.clone());
+                        });
+                } else {
+                    // Virtualized list: only visible rows are laid out, so huge
+                    // folders (Windows downloads, /usr, project trees) stay smooth.
+                    let row_h = 25.0 + ui.spacing().item_spacing.y;
+                    ScrollArea::vertical()
+                        .id_salt("file_browser_list")
+                        .auto_shrink([false, false])
+                        .max_height(list_h)
+                        .show_rows(ui, row_h, visible_idx.len(), |ui, row_range| {
+                            for row in row_range {
+                                let e = &entries[visible_idx[row]];
+                                let selected = browser.selected.as_ref() == Some(&e.path);
+                                let selectable =
+                                    e.is_dir || e.supported || mode == FileDialogMode::Save;
+                                let resp = file_row(
+                                    ui,
+                                    e,
+                                    selected,
+                                    selectable,
+                                    lang,
+                                    name_w,
+                                    size_w,
+                                    mod_w,
+                                    type_w,
+                                );
+                                if resp.double_clicked() {
+                                    clicked_selection = Some(e.path.clone());
+                                    if e.is_dir {
+                                        pending_dir = Some(e.path.clone());
+                                    } else if mode == FileDialogMode::Open && !e.supported {
+                                        row_error = Some(
+                                            tr(
+                                                lang,
+                                                "Unsupported file type — choose an .ewb or .ecsch file",
+                                                "Неподдерживаемый тип файла — выберите .ewb или .ecsch",
+                                            )
+                                            .to_string(),
+                                        );
+                                    } else {
+                                        activated = Some(e.path.clone());
+                                    }
+                                } else if resp.clicked() {
+                                    clicked_selection = Some(e.path.clone());
+                                    row_error = None;
                                 }
-                            } else if resp.clicked() {
-                                clicked_selection = Some(e.path.clone());
-                                row_error = None;
                             }
-                        }
-                    });
+                        });
+                }
             }
             if let Some(p) = clicked_selection {
                 browser.selected = Some(p);
@@ -1714,6 +1752,56 @@ enum PendingAction {
 }
 
 /// Deletion waiting for the optional confirmation dialog (Settings → Safety).
+#[derive(Clone, Debug, Default)]
+struct UpdateRelease {
+    version: String,
+    html_url: String,
+    asset_name: Option<String>,
+    asset_url: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+enum UpdateMsg {
+    Checked(Result<Option<UpdateRelease>, String>),
+    Downloaded(Result<(String, PathBuf), String>),
+}
+
+struct UpdateUi {
+    open: bool,
+    busy: bool,
+    checked: bool,
+    current: String,
+    latest: Option<String>,
+    release_url: String,
+    asset_name: Option<String>,
+    asset_url: Option<String>,
+    downloaded_path: Option<PathBuf>,
+    error: Option<String>,
+    status: String,
+    rx: Option<std::sync::mpsc::Receiver<UpdateMsg>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum DeleteRequest {
+impl Default for UpdateUi {
+    fn default() -> Self {
+        Self {
+            open: false,
+            busy: false,
+            checked: false,
+            current: env!("CARGO_PKG_VERSION").to_string(),
+            latest: None,
+            release_url: String::new(),
+            asset_name: None,
+            asset_url: None,
+            downloaded_path: None,
+            error: None,
+            status: String::new(),
+            rx: None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum DeleteRequest {
     Selection { keep_wires: bool },
@@ -1786,6 +1874,7 @@ struct App {
     pending_action: Option<PendingAction>,
     after_save_action: Option<PendingAction>,
     initial_window_fitted: bool,
+    update_ui: UpdateUi,
 }
 
 fn default_start_dir() -> PathBuf {
@@ -2048,6 +2137,7 @@ impl App {
             pending_action: None,
             after_save_action: None,
             initial_window_fitted: false,
+            update_ui: UpdateUi::default(),
         };
         if let Some(path) = initial {
             app.load_path(&path);
@@ -4270,6 +4360,7 @@ impl eframe::App for App {
             self.initial_window_fitted = true;
             self.fit_initial_window_to_monitor(ctx);
         }
+        self.poll_update_messages(ctx);
         if ctx.input(|i| i.viewport().close_requested()) && self.has_unsaved_changes() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.pending_action = Some(PendingAction::Quit);
@@ -4393,6 +4484,21 @@ impl App {
                     }
                     if tb_button(ui, tr(lang, "Help", "Справка"), self.help_open, tr(lang, "Quick guide and testing checklist (F1)", "Краткая справка и чек-лист (F1)")).clicked() {
                         self.help_open = !self.help_open;
+                    }
+                    let update_ready = self.update_ui.open;
+                    let update_label = if self.update_ui.latest.is_some()
+                        && self.update_ui.downloaded_path.is_none()
+                        && !self.update_ui.busy
+                    {
+                        tr(lang, "Update!", "Обновление!")
+                    } else {
+                        tr(lang, "Update", "Обновление")
+                    };
+                    if tb_button(ui, update_label, update_ready, tr(lang, "Check for updates / download a new release", "Проверить обновления / скачать новый релиз")).clicked() {
+                        self.update_ui.open = !self.update_ui.open;
+                        if self.update_ui.open && !self.update_ui.checked && !self.update_ui.busy {
+                            self.start_update_check(ctx);
+                        }
                     }
                     if tb_button(ui, tr(lang, "Settings", "Настройки"), self.settings_open, tr(lang, "Settings: language, control mode, symbols, grid, panes and deletion safety (Ctrl+,)", "Настройки: язык, режим управления, символы, сетка, окна и подтверждение удаления (Ctrl+,)")).clicked() {
                         self.settings_open = !self.settings_open;
@@ -6017,6 +6123,9 @@ impl App {
 
         // ── settings dialog ──
         self.show_settings(ctx);
+
+        // ── in-app updater ──
+        self.show_update_dialog(ctx);
 
         // ── wire color palette ──
         self.show_wire_color_popup(ctx);
@@ -9363,6 +9472,237 @@ impl App {
         }
     }
 
+    fn updates_dir() -> PathBuf {
+        settings::config_path()
+            .and_then(|p| p.parent().map(|d| d.join("updates")))
+            .unwrap_or_else(|| std::env::temp_dir().join("electriccraft-updates"))
+    }
+
+    fn start_update_check(&mut self, ctx: &egui::Context) {
+        if self.update_ui.busy {
+            return;
+        }
+        self.update_ui.busy = true;
+        self.update_ui.checked = true;
+        self.update_ui.error = None;
+        self.update_ui.latest = None;
+        self.update_ui.downloaded_path = None;
+        self.update_ui.status = "Checking GitHub releases…".to_string();
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.update_ui.rx = Some(rx);
+        std::thread::spawn(move || {
+            let res = fetch_latest_release();
+            let _ = tx.send(UpdateMsg::Checked(res));
+        });
+        ctx.request_repaint();
+    }
+
+    fn start_update_download(&mut self, ctx: &egui::Context) {
+        if self.update_ui.busy {
+            return;
+        }
+        let (Some(asset_name), Some(asset_url)) = (
+            self.update_ui.asset_name.clone(),
+            self.update_ui.asset_url.clone(),
+        ) else {
+            self.update_ui.error = Some("No platform asset found in the release".to_string());
+            return;
+        };
+        self.update_ui.busy = true;
+        self.update_ui.error = None;
+        self.update_ui.status = "Downloading update…".to_string();
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.update_ui.rx = Some(rx);
+        let dir = Self::updates_dir();
+        std::thread::spawn(move || {
+            let res = download_update_asset(&asset_url, &dir, &asset_name);
+            let _ = tx.send(UpdateMsg::Downloaded(res));
+        });
+        ctx.request_repaint();
+    }
+
+    fn poll_update_messages(&mut self, ctx: &egui::Context) {
+        let Some(rx) = &self.update_ui.rx else { return };
+        match rx.try_recv() {
+            Ok(UpdateMsg::Checked(Ok(Some(rel)))) => {
+                self.update_ui.busy = false;
+                self.update_ui.rx = None;
+                self.update_ui.latest = Some(rel.version.clone());
+                self.update_ui.release_url = rel.html_url;
+                self.update_ui.asset_name = rel.asset_name;
+                self.update_ui.asset_url = rel.asset_url;
+                self.update_ui.status = format!("Update {} is available", rel.version);
+            }
+            Ok(UpdateMsg::Checked(Ok(None))) => {
+                self.update_ui.busy = false;
+                self.update_ui.rx = None;
+                self.update_ui.status = "You are running the latest version".to_string();
+            }
+            Ok(UpdateMsg::Checked(Err(e))) => {
+                self.update_ui.busy = false;
+                self.update_ui.rx = None;
+                self.update_ui.error = Some(e);
+                self.update_ui.status = "Update check failed".to_string();
+            }
+            Ok(UpdateMsg::Downloaded(Ok((ver, path)))) => {
+                self.update_ui.busy = false;
+                self.update_ui.rx = None;
+                self.update_ui.latest = Some(ver);
+                self.update_ui.downloaded_path = Some(path);
+                self.update_ui.status = "Update downloaded".to_string();
+            }
+            Ok(UpdateMsg::Downloaded(Err(e))) => {
+                self.update_ui.busy = false;
+                self.update_ui.rx = None;
+                self.update_ui.error = Some(e);
+                self.update_ui.status = "Update download failed".to_string();
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.update_ui.busy = false;
+                self.update_ui.rx = None;
+            }
+        }
+        if self.update_ui.busy {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        } else {
+            ctx.request_repaint();
+        }
+    }
+
+    fn show_update_dialog(&mut self, ctx: &egui::Context) {
+        if !self.update_ui.open {
+            return;
+        }
+        let lang = self.lang;
+        let mut open = self.update_ui.open;
+        let mut check = false;
+        let mut download = false;
+        let mut open_page = false;
+        let mut open_folder = false;
+        let (win_size, _) = fit_window_for_ctx(ctx, [440.0, 250.0], [360.0, 220.0]);
+        egui::Window::new(tr(lang, "Updates", "Обновление"))
+            .id(egui::Id::new("ec_updates"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_size(win_size)
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.label(
+                    RichText::new(format!(
+                        "{}: {}",
+                        tr(lang, "Installed version", "Установленная версия"),
+                        self.update_ui.current
+                    ))
+                    .strong()
+                    .color(TEXT),
+                );
+                ui.add_space(4.0);
+                if let Some(v) = &self.update_ui.latest {
+                    ui.label(
+                        RichText::new(format!(
+                            "{}: v{}",
+                            tr(lang, "Available version", "Доступная версия"),
+                            v
+                        ))
+                        .color(ACCENT),
+                    );
+                }
+                if !self.update_ui.status.is_empty() {
+                    ui.label(RichText::new(&self.update_ui.status).size(11.5).color(MUTED));
+                }
+                if let Some(err) = &self.update_ui.error {
+                    ui.label(
+                        RichText::new(format!("{}: {err}", tr(lang, "Error", "Ошибка")))
+                            .size(11.5)
+                            .color(ERR_RED),
+                    );
+                }
+                if let Some(path) = &self.update_ui.downloaded_path {
+                    ui.label(
+                        RichText::new(format!(
+                            "{}: {}",
+                            tr(lang, "Downloaded to", "Скачано в"),
+                            path.display()
+                        ))
+                        .size(11.0)
+                        .color(MUTED),
+                    );
+                    ui.label(
+                        RichText::new(tr(
+                            lang,
+                            "Extract/replace the binaries and restart the app (automatic install is the next step).",
+                            "Распакуй/замени бинарники и перезапусти приложение (автоустановка — следующий шаг).",
+                        ))
+                        .size(10.5)
+                        .color(MUTED),
+                    );
+                }
+                ui.add_space(8.0);
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .add_enabled(
+                            !self.update_ui.busy,
+                            egui::Button::new(
+                                RichText::new(tr(lang, "Check for updates", "Проверить обновления"))
+                                    .color(TEXT),
+                            )
+                            .fill(PANEL_HI)
+                            .stroke(Stroke::new(1.0_f32, BORDER))
+                            .corner_radius(6),
+                        )
+                        .clicked()
+                    {
+                        check = true;
+                    }
+                    if self.update_ui.latest.is_some()
+                        && self.update_ui.asset_url.is_some()
+                        && !self.update_ui.busy
+                        && self.update_ui.downloaded_path.is_none()
+                    {
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new(tr(lang, "Download update", "Скачать обновление"))
+                                        .color(Color32::from_rgb(8, 22, 36)),
+                                )
+                                .fill(ACCENT)
+                                .stroke(Stroke::NONE)
+                                .corner_radius(6),
+                            )
+                            .clicked()
+                        {
+                            download = true;
+                        }
+                    }
+                    if !self.update_ui.release_url.is_empty() && ui.button(tr(lang, "Release page", "Страница релиза")).clicked() {
+                        open_page = true;
+                    }
+                    if self.update_ui.downloaded_path.is_some() && ui.button(tr(lang, "Open folder", "Открыть папку")).clicked() {
+                        open_folder = true;
+                    }
+                });
+                if self.update_ui.busy {
+                    ui.add_space(6.0);
+                    ui.spinner();
+                }
+            });
+        self.update_ui.open = open;
+        if check {
+            self.start_update_check(ctx);
+        }
+        if download {
+            self.start_update_download(ctx);
+        }
+        if open_page {
+            open_in_browser(&self.update_ui.release_url);
+        }
+        if open_folder {
+            open_in_browser(&Self::updates_dir().to_string_lossy());
+        }
+    }
+
     fn show_settings(&mut self, ctx: &egui::Context) {
         if !self.settings_open {
             return;
@@ -9984,8 +10324,9 @@ impl App {
         }
     }
 
-    /// Custom Save/Export dialog: embedded file browser, format switch,
-    /// overwrite confirmation and Enter-to-confirm in the filename field.
+    /// Custom Save/Export dialog: visible action bar at the top, filename and
+    /// format, Enter-to-confirm, overwrite confirmation and a fast virtualized
+    /// folder browser below.
     fn show_save_dialog(&mut self, ctx: &egui::Context) {
         let lang = self.lang;
         let Some(mut sd) = self.save_dialog.take() else { return };
@@ -9993,16 +10334,18 @@ impl App {
         let mut save_clicked = false;
         let mut enter_save = false;
         let mut saved_ok = false;
-        let (save_size, save_min) = fit_window_for_ctx(ctx, [920.0, 640.0], [740.0, 520.0]);
+        let (save_size, save_min) = fit_window_for_ctx(ctx, [900.0, 600.0], [620.0, 420.0]);
         egui::Window::new(tr(lang, "Save schematic", "Сохранить схему"))
             .collapsible(false)
             .resizable(true)
             .default_size(save_size)
             .min_width(save_min.x)
             .min_height(save_min.y)
+            .id(egui::Id::new("ec_save_dialog"))
             .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
+                // ── sticky, always-visible save controls at the top ──
+                ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new(tr(lang, "Format:", "Формат:")).color(MUTED));
                     let old_format = sd.format;
                     ui.radio_value(&mut sd.format, SaveFormat::Ecsch, "ElectricCraft (.ecsch)");
@@ -10027,39 +10370,7 @@ impl App {
                         sd.overwrite_prompt = false;
                     }
                 });
-                ui.add_space(4.0);
-                let prev_cwd = sd.browser.cwd.clone();
-                let prev_sel = sd.browser.selected.clone();
-                let activated =
-                    show_file_browser_ui(ui, lang, &mut sd.browser, FileDialogMode::Save);
-                if sd.browser.cwd != prev_cwd {
-                    sd.overwrite_prompt = false;
-                    sd.error = None;
-                }
-                let picked = activated.or_else(|| {
-                    if sd.browser.selected != prev_sel {
-                        sd.browser.selected.clone()
-                    } else {
-                        None
-                    }
-                });
-                if let Some(p) = picked {
-                    if p.is_file() {
-                        let ext = match sd.format {
-                            SaveFormat::Ecsch => "ecsch",
-                            SaveFormat::Ewb => "ewb",
-                        };
-                        let stem = p
-                            .file_stem()
-                            .map(|s| s.to_string_lossy().to_string())
-                            .filter(|s| !s.is_empty())
-                            .unwrap_or_else(|| "schematic".to_string());
-                        sd.filename = format!("{stem}.{ext}");
-                        sd.overwrite_prompt = false;
-                    }
-                }
-                ui.separator();
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new(tr(lang, "Folder:", "Папка:")).color(MUTED));
                     ui.add(
                         egui::Label::new(
@@ -10072,11 +10383,11 @@ impl App {
                     )
                     .on_hover_text(sd.browser.cwd.display().to_string());
                 });
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new(tr(lang, "File:", "Файл:")).color(MUTED));
                     let fresp = ui.add(
                         egui::TextEdit::singleline(&mut sd.filename)
-                            .desired_width(420.0)
+                            .desired_width(340.0)
                             .font(TextStyle::Monospace),
                     );
                     if fresp.changed() {
@@ -10117,22 +10428,27 @@ impl App {
                 if let Some(err) = &sd.error {
                     ui.label(RichText::new(err).color(ERR_RED).size(12.0));
                 }
-                ui.separator();
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     let label = if sd.overwrite_prompt {
                         tr(lang, "Overwrite", "Перезаписать")
                     } else {
                         match sd.format {
-                            SaveFormat::Ecsch => tr(lang, "Save project", "Сохранить проект"),
+                            SaveFormat::Ecsch => tr(lang, "Save", "Сохранить"),
                             SaveFormat::Ewb => tr(lang, "Export .ewb", "Экспорт .ewb"),
                         }
                     };
+                    let enabled = !sd.filename.trim().is_empty();
                     if ui
-                        .add(
-                            egui::Button::new(RichText::new(format!("  {label}  ")).color(Color32::from_rgb(8, 22, 36)))
-                                .fill(if sd.overwrite_prompt { AMBER } else { ACCENT })
-                                .stroke(Stroke::NONE)
-                                .corner_radius(6),
+                        .add_enabled(
+                            enabled,
+                            egui::Button::new(
+                                RichText::new(format!("  {label}  "))
+                                    .color(Color32::from_rgb(8, 22, 36)),
+                            )
+                            .fill(if sd.overwrite_prompt { AMBER } else { ACCENT })
+                            .stroke(Stroke::NONE)
+                            .corner_radius(6)
+                            .min_size(vec2(132.0, 28.0)),
                         )
                         .clicked()
                     {
@@ -10141,10 +10457,12 @@ impl App {
                     if enter_save {
                         save_clicked = save_dialog_button_pressed(&mut sd);
                     }
-                    if sd.overwrite_prompt {
-                        if ui.button(tr(lang, "Choose another name", "Выбрать другое имя")).clicked() {
-                            sd.overwrite_prompt = false;
-                        }
+                    if sd.overwrite_prompt
+                        && ui
+                            .button(tr(lang, "Choose another name", "Выбрать другое имя"))
+                            .clicked()
+                    {
+                        sd.overwrite_prompt = false;
                     }
                     if ui.button(tr(lang, "Cancel", "Отмена")).clicked() {
                         keep_open = false;
@@ -10152,13 +10470,44 @@ impl App {
                     ui.label(
                         RichText::new(tr(
                             lang,
-                            "Click a file to reuse its name; double-click to open its folder or fill the name. Enter confirms the selected file.",
-                            "Клик по файлу подставляет его имя; двойной клик открывает папку или подставляет имя. Enter подтверждает выбранный файл.",
+                            "Enter saves · click a file to reuse its name · double-click a folder to enter it.",
+                            "Enter — сохранить · клик по файлу подставляет имя · двойной клик по папке открывает её.",
                         ))
                         .size(10.5)
                         .color(MUTED),
                     );
                 });
+                ui.separator();
+                let prev_cwd = sd.browser.cwd.clone();
+                let prev_sel = sd.browser.selected.clone();
+                let activated =
+                    show_file_browser_ui(ui, lang, &mut sd.browser, FileDialogMode::Save);
+                if sd.browser.cwd != prev_cwd {
+                    sd.overwrite_prompt = false;
+                    sd.error = None;
+                }
+                let picked = activated.or_else(|| {
+                    if sd.browser.selected != prev_sel {
+                        sd.browser.selected.clone()
+                    } else {
+                        None
+                    }
+                });
+                if let Some(p) = picked {
+                    if p.is_file() {
+                        let ext = match sd.format {
+                            SaveFormat::Ecsch => "ecsch",
+                            SaveFormat::Ewb => "ewb",
+                        };
+                        let stem = p
+                            .file_stem()
+                            .map(|s| s.to_string_lossy().to_string())
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| "schematic".to_string());
+                        sd.filename = format!("{stem}.{ext}");
+                        sd.overwrite_prompt = false;
+                    }
+                }
             });
         if save_clicked {
             match self.perform_save(&sd) {
@@ -12024,6 +12373,149 @@ fn short_type_name(c: &ec_core::Component) -> String {
     }
 }
 
+fn version_is_newer(latest: &str, current: &str) -> bool {
+    fn parse(v: &str) -> Vec<u64> {
+        v.trim_start_matches('v')
+            .split(|c: char| !c.is_ascii_digit())
+            .filter(|s| !s.is_empty())
+            .filter_map(|s| s.parse().ok())
+            .collect()
+    }
+    let a = parse(latest);
+    let b = parse(current);
+    a > b
+}
+
+fn platform_release_suffix() -> &'static str {
+    if cfg!(target_os = "windows") {
+        "windows-x86_64.zip"
+    } else if cfg!(target_os = "macos") {
+        "macos-universal.tar.gz"
+    } else {
+        "linux-x86_64.tar.gz"
+    }
+}
+
+fn http_get_text(url: &str, timeout_secs: u32, extra_args: &[&str]) -> Result<Vec<u8>, String> {
+    // curl is bundled with Windows 10+, macOS and virtually every Linux distro;
+    // using it avoids pulling a full TLS stack into the desktop binary.
+    let mut cmd = std::process::Command::new("curl");
+    cmd.arg("-fsSL").arg("--max-time").arg(timeout_secs.to_string());
+    cmd.args(extra_args);
+    cmd.arg(url);
+    let output = cmd.output().map_err(|e| format!("curl is unavailable: {e}"))?;
+    if !output.status.success() {
+        let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(if err.is_empty() {
+            format!("HTTP request failed ({})", output.status)
+        } else {
+            err
+        });
+    }
+    Ok(output.stdout)
+}
+
+fn fetch_latest_release() -> Result<Option<UpdateRelease>, String> {
+    let raw = http_get_text(
+        "https://api.github.com/repos/TurboSosiska304/ElectricCraft/releases/latest",
+        12,
+        &[
+            "-H",
+            "User-Agent: ElectricCraft-Updater",
+            "-H",
+            "Accept: application/vnd.github+json",
+        ],
+    )?;
+    let text = String::from_utf8(raw).map_err(|e| e.to_string())?;
+    let v: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    let tag = v.get("tag_name").and_then(|x| x.as_str()).unwrap_or_default();
+    let version = tag.trim_start_matches('v').to_string();
+    if version.is_empty() {
+        return Err("release has no tag_name".to_string());
+    }
+    if !version_is_newer(&version, env!("CARGO_PKG_VERSION")) {
+        return Ok(None);
+    }
+    let suffix = platform_release_suffix();
+    let mut asset_name = None;
+    let mut asset_url = None;
+    if let Some(assets) = v.get("assets").and_then(|x| x.as_array()) {
+        for a in assets {
+            let Some(name) = a.get("name").and_then(|x| x.as_str()) else { continue };
+            if name.starts_with(&format!("ElectricCraft-{version}-")) && name.ends_with(suffix) {
+                asset_name = Some(name.to_string());
+                asset_url = a
+                    .get("browser_download_url")
+                    .and_then(|x| x.as_str())
+                    .map(|s| s.to_string());
+                break;
+            }
+        }
+    }
+    Ok(Some(UpdateRelease {
+        version,
+        html_url: v
+            .get("html_url")
+            .and_then(|x| x.as_str())
+            .unwrap_or_default()
+            .to_string(),
+        asset_name,
+        asset_url,
+    }))
+}
+
+fn download_update_asset(
+    url: &str,
+    dir: &Path,
+    asset_name: &str,
+) -> Result<(String, PathBuf), String> {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let dest = dir.join(asset_name);
+    let tmp = dest.with_extension(format!(
+        "{}.part",
+        dest.extension().and_then(|e| e.to_str()).unwrap_or("")
+    ));
+    let tmp_s = tmp.to_string_lossy().to_string();
+    let raw = http_get_text(
+        url,
+        120,
+        &[
+            "-H",
+            "User-Agent: ElectricCraft-Updater",
+            "-o",
+            &tmp_s,
+            "--retry",
+            "2",
+        ],
+    )?;
+    let _ = raw;
+    if cfg!(windows) && dest.exists() {
+        std::fs::remove_file(&dest).ok();
+    }
+    std::fs::rename(&tmp, &dest).map_err(|e| e.to_string())?;
+    let version = asset_name
+        .trim_start_matches("ElectricCraft-")
+        .split('-')
+        .next()
+        .unwrap_or_default()
+        .to_string();
+    Ok((version, dest))
+}
+fn open_in_browser(target: &str) {
+    let target = target.to_string();
+    #[cfg(target_os = "windows")]
+    let _ = std::process::Command::new("cmd")
+        .arg("/C")
+        .arg("start")
+        .arg("")
+        .arg(&target)
+        .spawn();
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("open").arg(&target).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let _ = std::process::Command::new("xdg-open").arg(&target).spawn();
+}
+
 const WINDOW_ICON_PNG: &[u8] = include_bytes!("../../../assets/icons/electriccraft.png");
 
 fn load_window_icon() -> Option<std::sync::Arc<egui::IconData>> {
@@ -13629,6 +14121,30 @@ mod tests {
         let after_nudge = app.doc.as_ref().unwrap().schematic.components[0].position;
         assert_eq!(after_nudge.x, before_nudge.x + 20, "nudge follows grid step");
         assert_eq!(after_nudge.y, before_nudge.y);
+    }
+
+    #[test]
+    fn update_ui_defaults_and_dialog_render() {
+        let ctx = test_ctx();
+        let mut app = App::fresh(None);
+        app.new_blank();
+        assert_eq!(app.update_ui.current, env!("CARGO_PKG_VERSION"));
+        app.update_ui.open = true;
+        app.update_ui.status = "Checking GitHub releases…".to_string();
+        for _ in 0..3 {
+            frame_plain(&ctx, &mut app);
+        }
+        assert!(app.update_ui.open);
+    }
+
+    #[test]
+    fn update_version_comparison_works() {
+        assert!(version_is_newer("v0.0.6", "0.0.5"));
+        assert!(version_is_newer("0.1.0", "0.0.6"));
+        assert!(version_is_newer("1.0.0", "0.9.9"));
+        assert!(!version_is_newer("0.0.6", "0.0.6"));
+        assert!(!version_is_newer("0.0.5", "0.0.6"));
+        assert!(!version_is_newer("", "0.0.6"));
     }
 
     #[test]

@@ -2,7 +2,7 @@
 """Verify ElectricCraft release assets, checksums and archive contents.
 
 Usage:
-    python3 scripts/verify-release.py --version 0.0.5 --dir release-assets
+    python3 scripts/verify-release.py --version 0.0.6 --dir release-assets
 """
 
 from __future__ import annotations
