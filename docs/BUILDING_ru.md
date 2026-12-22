@@ -29,7 +29,7 @@ ElectricCraft собирается как обычный Cargo workspace. Linux,
 ## Локальная сборка
 
 ```bash
-# тесты всего workspace (95 тестов; корпусные тесты пропускаются без ../EWB512)
+# тесты всего workspace (96 тестов; корпусные тесты пропускаются без ../EWB512)
 cargo test --locked --workspace
 
 # отладочная сборка

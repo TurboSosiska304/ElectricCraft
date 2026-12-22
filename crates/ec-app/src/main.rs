@@ -1751,7 +1751,6 @@ enum PendingAction {
     Quit,
 }
 
-/// Deletion waiting for the optional confirmation dialog (Settings → Safety).
 #[derive(Clone, Debug, Default)]
 struct UpdateRelease {
     version: String,
@@ -1781,8 +1780,6 @@ struct UpdateUi {
     rx: Option<std::sync::mpsc::Receiver<UpdateMsg>>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum DeleteRequest {
 impl Default for UpdateUi {
     fn default() -> Self {
         Self {

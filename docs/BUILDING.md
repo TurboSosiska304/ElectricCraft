@@ -29,7 +29,7 @@ Russian version: [`BUILDING_ru.md`](BUILDING_ru.md).
 ## Local build
 
 ```bash
-# all workspace tests (95 tests; corpus tests are skipped when ../EWB512 is missing)
+# all workspace tests (96 tests; corpus tests are skipped when ../EWB512 is missing)
 cargo test --locked --workspace
 
 # debug build
