@@ -133,7 +133,7 @@ jobs:
           VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
           for bin in dist/macos-universal-bin/electriccraft dist/macos-universal-bin/ec; do
             test -f "$bin"
-            lipo -verify_arch arm64 x86_64 "$bin"
+            lipo "$bin" -verify_arch arm64 x86_64
           done
           dist/macos-universal-bin/ec --version | tee version.txt
           grep -qx "ec ${VERSION}" version.txt
