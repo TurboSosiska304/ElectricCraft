@@ -141,6 +141,10 @@ P1:
 - [ ] Open the community-app proposal/PR for `storytold/craft-launcher`
   (`kind = community`, `mac_team = None`, open-only on macOS) and answer review
   feedback.
+- [x] For `0.0.7`: sync `artcraft/listing.json` / `launcher-entry.toml` /
+  submission notes with the released assets, use Launcher-compatible Windows
+  names (`windows-x64.msi`, `windows-x64-portable.zip`) and validate metadata in
+  CI via `scripts/check-artcraft.py`.
 - [ ] Sync `artcraft/listing.json` / `launcher-entry.toml` with the `0.1.0`
   asset names and final icon; keep Russian submission notes in sync.
 

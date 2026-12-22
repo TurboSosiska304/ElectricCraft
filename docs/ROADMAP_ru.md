@@ -150,6 +150,11 @@ P1:
   `artcraft/listing.json`; обновить скриншоты с выбранной иконкой D.
 - [ ] Открыть предложение/PR community app для `storytold/craft-launcher`
   (`kind = community`, `mac_team = None`, macOS open-only) и ответить на ревью.
+- [x] Для `0.0.7`: синхронизировать `artcraft/listing.json` /
+  `launcher-entry.toml` / заметки отправки с релизными файлами, использовать
+  совместимые с Launcher Windows-имена (`windows-x64.msi`,
+  `windows-x64-portable.zip`) и проверять метаданные в CI через
+  `scripts/check-artcraft.py`.
 - [ ] Синхронизировать `artcraft/listing.json` / `launcher-entry.toml` с именами
   файлов `0.1.0` и финальной иконкой; держать русские заметки отправки
   актуальными.
