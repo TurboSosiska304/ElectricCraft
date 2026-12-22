@@ -4,7 +4,7 @@
   "name": "ElectricCraft",
   "kind": "app",
   "category": "developer-tools",
-  "version": "0.0.6",
+  "version": "0.0.7",
   "summary": "Native Rust schematic editor, mixed circuit simulator and virtual instruments for Electronics Workbench 5.12 (.ewb) files.",
   "description": "ElectricCraft is a native desktop application and CLI for opening, editing and simulating classic Electronics Workbench 5.12 (.ewb) schematics on Linux, Windows and macOS. It reads the original .ewb containers and Project_5_1 documents, renders EWB-style symbols verified against the original application, edits schematics (multi-select and marquee, copy/paste/duplicate, non-destructive wire detaching, combined move-and-wire mode and a top-right circuit power switch), simulates DC, transient and digital circuits, and includes interactive Word Generator, Logic Analyzer, Function Generator, MultiMeter and Oscilloscope windows plus file-manager dialogs. The repository also ships an experimental Model Context Protocol (MCP) stdio server for agent workflows.",
   "license": {
@@ -64,17 +64,17 @@
   ],
   "installers": {
     "linux": {
-      "archive": "ElectricCraft-0.0.6-linux-x86_64.tar.gz",
-      "deb": "ElectricCraft-0.0.6-linux-x86_64.deb",
-      "rpm": "ElectricCraft-0.0.6-linux-x86_64.rpm"
+      "archive": "ElectricCraft-0.0.7-linux-x86_64.tar.gz",
+      "deb": "ElectricCraft-0.0.7-linux-x86_64.deb",
+      "rpm": "ElectricCraft-0.0.7-linux-x86_64.rpm"
     },
     "windows": {
-      "archive": "ElectricCraft-0.0.6-windows-x86_64.zip",
-      "msi": "ElectricCraft-0.0.6-windows-x86_64.msi"
+      "archive": "ElectricCraft-0.0.7-windows-x86_64.zip",
+      "msi": "ElectricCraft-0.0.7-windows-x86_64.msi"
     },
     "macos": {
-      "archive": "ElectricCraft-0.0.6-macos-universal.tar.gz",
-      "dmg": "ElectricCraft-0.0.6-macos-universal.dmg",
+      "archive": "ElectricCraft-0.0.7-macos-universal.tar.gz",
+      "dmg": "ElectricCraft-0.0.7-macos-universal.dmg",
       "open_only": true,
       "note": "The macOS DMG contains an ad-hoc signed universal app (arm64 + x86_64) without Developer ID signing or notarization. ArtCraft Launcher should use mac_team = None (open-only on macOS) until a Developer ID is available."
     }

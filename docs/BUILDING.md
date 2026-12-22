@@ -171,8 +171,8 @@ Release `ElectricCraft v<version>` (re-running updates an existing release).
    `dist/ec` on Linux.
 3. Commit, tag and push:
    ```bash
-   git tag v0.0.6
-   git push origin v0.0.6
+   git tag v0.0.7
+   git push origin v0.0.7
    ```
 4. Watch the `Release` workflow; verify the release contains all seven
    archives/installers plus `SHA256SUMS.txt`.

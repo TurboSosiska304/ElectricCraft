@@ -12,7 +12,7 @@ mixed-mode circuit simulator and virtual instruments that opens legacy
 > independent project and is not affiliated with or endorsed by the owners of
 > Electronics Workbench / Multisim.
 
-**Status:** early pre-release version `0.0.6`. The application, CLI and
+**Status:** early pre-release version `0.0.7`. The application, CLI and
 especially the experimental MCP (agent) mode are under active development:
 stability, full EWB 5.12 coverage and API/format compatibility are not yet
 guaranteed.
@@ -136,7 +136,7 @@ See [`TESTING.md`](TESTING.md) for the manual testing checklist.
   schematic and runs the selected simulation mode (purely digital sheets switch
   to `Digital` automatically); `OFF` stops simulation and clears results and lit
   probes/Logic Analyzer outputs.
-- **Settings** (`Settings` / `Ctrl+,`): language `English` / `Русский`, control
+- **Settings** (`Settings` / `Ctrl+,`): language `English` / `Русский`, theme (`Dark` / classic `Win98`), control
   mode, symbol style `EWB / non-GOST` or `GOST (ГОСТ)`, drafting grid, snap,
   grid step (5/10/20/25/50), mouse-wheel zoom, fit on open, auto-open
   instrument windows, status bar and optional delete confirmation. Applied
@@ -146,7 +146,7 @@ See [`TESTING.md`](TESTING.md) for the manual testing checklist.
   `EC_LANG=ru|en` and `EC_GOST=1` for testing).
 - Wire colors: double-click a wire to pick from 10 basic colors or an arbitrary
   RGB custom color (stored in `.ecsch`; `.ewb` keeps the palette index).
-- **In-app updates**: the **Update** toolbar button checks the latest GitHub release in a background thread and downloads the matching platform archive (automatic binary replacement is the next step).
+- **In-app updates**: the **Update** toolbar button checks the latest GitHub release in a background thread, downloads and extracts the matching platform archive, replaces `electriccraft`/`ec` (with a user-writable fallback directory when needed), and offers **Restart now** to launch the updated version. Unsaved changes block restart until saved/discarded.
 - **Canvas navigation**: hold the right mouse button and drag to pan the sheet
   (middle mouse and Space+drag also work); mouse wheel zooms toward the cursor.
 - **DPI-aware layout**: native and floating windows fit the monitor's logical

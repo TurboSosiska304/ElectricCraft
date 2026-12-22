@@ -173,8 +173,8 @@ Release `ElectricCraft v<version>` (повторный запуск обновл
    `dist/electriccraft` и `dist/ec`.
 3. Закоммитить, поставить тег и запушить:
    ```bash
-   git tag v0.0.6
-   git push origin v0.0.6
+   git tag v0.0.7
+   git push origin v0.0.7
    ```
 4. Дождаться job'а `Release`; проверить, что в релизе есть все семь
    архивов/установщиков и `SHA256SUMS.txt`.

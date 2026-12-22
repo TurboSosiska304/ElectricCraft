@@ -40,6 +40,32 @@ impl Default for SymbolStyle {
     }
 }
 
+/// Visual theme of the application chrome.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AppTheme {
+    Dark,
+    Win98,
+}
+
+impl Default for AppTheme {
+    fn default() -> Self {
+        AppTheme::Dark
+    }
+}
+
+impl AppTheme {
+    pub fn label(self, lang: Lang) -> &'static str {
+        match self {
+            AppTheme::Dark => match lang {
+                Lang::En => "Dark",
+                Lang::Ru => "Тёмная",
+            },
+            AppTheme::Win98 => "Win98",
+        }
+    }
+}
+
 /// How the Select tool behaves on the schematic sheet.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -61,6 +87,7 @@ impl Default for ControlMode {
 #[serde(default)]
 pub struct AppSettings {
     pub language: Lang,
+    pub theme: AppTheme,
     pub symbol_style: SymbolStyle,
     pub control_mode: ControlMode,
     pub show_grid: bool,
@@ -88,6 +115,7 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             language: Lang::default(),
+            theme: AppTheme::default(),
             symbol_style: SymbolStyle::default(),
             control_mode: ControlMode::default(),
             show_grid: false,
@@ -261,6 +289,7 @@ mod tests {
         let path = dir.join("settings.json");
         let s = AppSettings {
             language: Lang::Ru,
+            theme: AppTheme::Win98,
             symbol_style: SymbolStyle::Gost,
             control_mode: ControlMode::Combined,
             show_grid: true,
@@ -277,6 +306,7 @@ mod tests {
         s.save_to(&path).unwrap();
         let loaded = AppSettings::load_from(&path);
         assert_eq!(loaded.language, Lang::Ru);
+        assert_eq!(loaded.theme, AppTheme::Win98);
         assert_eq!(loaded.symbol_style, SymbolStyle::Gost);
         assert_eq!(loaded.control_mode, ControlMode::Combined);
         assert!(loaded.show_grid);

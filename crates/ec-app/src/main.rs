@@ -26,27 +26,64 @@ use eframe::egui::{
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use settings::{normalize_grid_step, tr, AppSettings, ControlMode, Lang, SymbolStyle, GRID_STEP_CHOICES};
+use settings::{normalize_grid_step, tr, AppSettings, AppTheme, ControlMode, Lang, SymbolStyle, GRID_STEP_CHOICES};
+use std::sync::atomic::{AtomicBool, Ordering};
 use symbols::{PainterCtx, Xf};
 
 // ───────────────────────────── theme ─────────────────────────────
 // One small palette shared by the workbench chrome and custom-painted widgets.
 
-const BG: Color32 = Color32::from_rgb(15, 18, 23);
-const PANEL: Color32 = Color32::from_rgb(23, 27, 34);
-const PANEL_HI: Color32 = Color32::from_rgb(30, 36, 45);
-const PANEL_HOVER: Color32 = Color32::from_rgb(38, 46, 58);
-const BORDER: Color32 = Color32::from_rgb(46, 56, 70);
-const TEXT: Color32 = Color32::from_rgb(228, 233, 242);
-const MUTED: Color32 = Color32::from_rgb(138, 150, 168);
-const ACCENT: Color32 = Color32::from_rgb(56, 189, 248);
-const ACCENT_DIM: Color32 = Color32::from_rgb(18, 56, 76);
-const AMBER: Color32 = Color32::from_rgb(251, 191, 36);
-const PAPER: Color32 = Color32::from_rgb(255, 255, 255);
-const GRID_MINOR: Color32 = Color32::from_rgb(244, 244, 244);
-const GRID_MAJOR: Color32 = Color32::from_rgb(229, 229, 229);
-const OK_GREEN: Color32 = Color32::from_rgb(52, 211, 153);
-const ERR_RED: Color32 = Color32::from_rgb(248, 113, 113);
+static WIN98_THEME: AtomicBool = AtomicBool::new(false);
+
+fn win98_theme() -> bool {
+    WIN98_THEME.load(Ordering::Relaxed)
+}
+fn set_win98_theme(on: bool) {
+    WIN98_THEME.store(on, Ordering::Relaxed);
+}
+fn theme_rgb(dark: [u8; 3], win: [u8; 3]) -> Color32 {
+    let c = if win98_theme() { win } else { dark };
+    Color32::from_rgb(c[0], c[1], c[2])
+}
+fn radius_px(n: f32) -> CornerRadius {
+    CornerRadius::same(if win98_theme() { 0 } else { n.round().max(0.0) as u8 })
+}
+fn titlebar_text() -> Color32 {
+    if win98_theme() { Color32::WHITE } else { c_text() }
+}
+fn on_accent() -> Color32 {
+    if win98_theme() { Color32::WHITE } else { Color32::from_rgb(8, 22, 36) }
+}
+fn on_error() -> Color32 {
+    if win98_theme() { Color32::WHITE } else { Color32::from_rgb(40, 8, 12) }
+}
+fn c_bg() -> Color32 { theme_rgb([15, 18, 23], [192, 192, 192]) }
+fn c_panel() -> Color32 { theme_rgb([23, 27, 34], [192, 192, 192]) }
+fn c_panel_hi() -> Color32 { theme_rgb([30, 36, 45], [212, 208, 200]) }
+fn c_panel_hover() -> Color32 { theme_rgb([38, 46, 58], [212, 208, 200]) }
+fn c_border() -> Color32 { theme_rgb([46, 56, 70], [128, 128, 128]) }
+fn c_text() -> Color32 { theme_rgb([228, 233, 242], [0, 0, 0]) }
+fn c_muted() -> Color32 { theme_rgb([138, 150, 168], [64, 64, 64]) }
+fn c_accent() -> Color32 { theme_rgb([56, 189, 248], [0, 0, 128]) }
+fn c_accent_dim() -> Color32 { theme_rgb([18, 56, 76], [212, 208, 200]) }
+fn c_amber() -> Color32 { theme_rgb([251, 191, 36], [128, 128, 0]) }
+fn c_paper() -> Color32 { theme_rgb([255, 255, 255], [255, 255, 255]) }
+fn c_grid_minor() -> Color32 { theme_rgb([244, 244, 244], [220, 220, 220]) }
+fn c_grid_major() -> Color32 { theme_rgb([229, 229, 229], [192, 192, 192]) }
+fn c_ok_green() -> Color32 { theme_rgb([52, 211, 153], [0, 128, 0]) }
+fn c_err_red() -> Color32 { theme_rgb([248, 113, 113], [128, 0, 0]) }
+fn c_card_bg() -> Color32 { theme_rgb([28, 33, 43], [192, 192, 192]) }
+fn c_field_bg() -> Color32 { theme_rgb([15, 19, 26], [255, 255, 255]) }
+fn c_field_border() -> Color32 { theme_rgb([52, 64, 82], [64, 64, 64]) }
+fn c_btn_bg() -> Color32 { theme_rgb([36, 44, 58], [192, 192, 192]) }
+fn c_btn_hover() -> Color32 { theme_rgb([48, 61, 79], [212, 208, 200]) }
+fn c_win_bg() -> Color32 { theme_rgb([22, 26, 34], [192, 192, 192]) }
+fn c_win_header() -> Color32 { theme_rgb([30, 36, 47], [0, 0, 128]) }
+fn c_plot_bg() -> Color32 { theme_rgb([12, 16, 22], [255, 255, 255]) }
+fn c_plot_grid() -> Color32 { theme_rgb([38, 46, 60], [128, 128, 128]) }
+fn c_trace_cyan() -> Color32 { theme_rgb([56, 189, 248], [0, 0, 160]) }
+fn c_cursor_red() -> Color32 { theme_rgb([251, 113, 133], [128, 0, 0]) }
+fn c_cursor_blue() -> Color32 { theme_rgb([96, 165, 250], [0, 0, 128]) }
 
 /// Round one world coordinate to the nearest multiple of the configured grid
 /// step. The step comes from Settings, so placement, dragging and keyboard
@@ -717,10 +754,10 @@ fn sort_header(ui: &mut Ui, label: &str, key: FileSort, width: f32, browser: &mu
     };
     let resp = ui.add_sized(
         [width, 22.0],
-        egui::Button::new(RichText::new(format!("{label}{arrow}")).size(11.5).color(MUTED))
+        egui::Button::new(RichText::new(format!("{label}{arrow}")).size(11.5).color(c_muted()))
             .fill(Color32::TRANSPARENT)
             .stroke(Stroke::NONE)
-            .corner_radius(4),
+            .corner_radius(if win98_theme() { 0.0 } else { 4.0 }),
     );
     if resp.clicked() {
         if browser.sort == key {
@@ -746,23 +783,23 @@ fn file_row(
     let full_w = ui.available_width().max(360.0);
     let (rect, resp) = ui.allocate_exact_size(vec2(full_w, 25.0), Sense::click());
     let bg = if selected {
-        ACCENT_DIM
+        c_accent_dim()
     } else if resp.hovered() {
-        PANEL_HOVER
+        c_panel_hover()
     } else {
         Color32::TRANSPARENT
     };
     let p = ui.painter_at(rect);
-    p.rect_filled(rect, CornerRadius::same(5), bg);
+    p.rect_filled(rect, radius_px(5.0), bg);
     let (tag, tag_color) = if e.is_dir {
-        ("DIR", AMBER)
+        ("DIR", c_amber())
     } else if e
         .path
         .extension()
         .map(|x| x.eq_ignore_ascii_case("ecsch"))
         .unwrap_or(false)
     {
-        ("EC", ACCENT)
+        ("EC", c_accent())
     } else if e
         .path
         .extension()
@@ -771,7 +808,7 @@ fn file_row(
     {
         ("EWB", Color32::from_rgb(52, 211, 153))
     } else {
-        ("FILE", MUTED)
+        ("FILE", c_muted())
     };
     p.text(
         pos2(rect.left() + 6.0, rect.center().y),
@@ -782,7 +819,7 @@ fn file_row(
     );
     let tag_w = 36.0;
     let name_x = rect.left() + tag_w;
-    let name_color = if selectable || e.is_dir { TEXT } else { MUTED };
+    let name_color = if selectable || e.is_dir { c_text() } else { c_muted() };
     let name = if e.is_dir {
         format!("{}/", e.name)
     } else {
@@ -812,7 +849,7 @@ fn file_row(
         Align2::RIGHT_CENTER,
         size_label,
         FontId::monospace(10.5),
-        MUTED,
+        c_muted(),
     );
     let mod_clip = Rect::from_min_max(
         pos2(mod_x + 2.0, rect.top()),
@@ -823,7 +860,7 @@ fn file_row(
         Align2::LEFT_CENTER,
         fmt_system_time(e.modified),
         FontId::monospace(10.5),
-        MUTED,
+        c_muted(),
     );
     let type_clip = Rect::from_min_max(
         pos2(type_x + 2.0, rect.top()),
@@ -834,7 +871,7 @@ fn file_row(
         Align2::LEFT_CENTER,
         file_kind_label(e, lang),
         FontId::proportional(11.5),
-        MUTED,
+        c_muted(),
     );
     if selectable || e.is_dir {
         resp.on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -872,7 +909,7 @@ fn show_file_browser_ui(
                     RichText::new(tr(lang, "PLACES", "МЕСТА"))
                         .size(10.5)
                         .strong()
-                        .color(MUTED),
+                        .color(c_muted()),
                 );
                 for (label, path) in file_places(lang) {
                     let selected = browser.cwd == path;
@@ -880,11 +917,11 @@ fn show_file_browser_ui(
                         egui::Button::new(
                             RichText::new(format!("› {label}"))
                                 .size(12.0)
-                                .color(if selected { TEXT } else { MUTED }),
+                                .color(if selected { c_text() } else { c_muted() }),
                         )
-                        .fill(if selected { ACCENT_DIM } else { Color32::TRANSPARENT })
+                        .fill(if selected { c_accent_dim() } else { Color32::TRANSPARENT })
                         .stroke(Stroke::NONE)
-                        .corner_radius(4)
+                        .corner_radius(if win98_theme() { 0.0 } else { 4.0 })
                         .min_size(vec2(146.0, 22.0)),
                     );
                     if resp.clicked() {
@@ -898,11 +935,11 @@ fn show_file_browser_ui(
                         egui::Button::new(
                             RichText::new(format!("+ {}", tr(lang, "New folder", "Новая папка")))
                                 .size(12.0)
-                                .color(ACCENT),
+                                .color(c_accent()),
                         )
-                        .fill(PANEL_HI)
-                        .stroke(Stroke::new(1.0_f32, BORDER))
-                        .corner_radius(5)
+                        .fill(c_panel_hi())
+                        .stroke(Stroke::new(1.0_f32, c_border()))
+                        .corner_radius(if win98_theme() { 0.0 } else { 5.0 })
                         .min_size(vec2(146.0, 24.0)),
                     )
                     .on_hover_text(tr(
@@ -978,14 +1015,14 @@ fn show_file_browser_ui(
                 let crumbs = browser.breadcrumbs();
                 for (i, (label, path)) in crumbs.iter().enumerate() {
                     if i > 0 {
-                        ui.label(RichText::new(">").size(11.0).color(MUTED));
+                        ui.label(RichText::new(">").size(11.0).color(c_muted()));
                     }
                     if ui
                         .add(
-                            egui::Button::new(RichText::new(label).size(11.5).color(ACCENT))
+                            egui::Button::new(RichText::new(label).size(11.5).color(c_accent()))
                                 .fill(Color32::TRANSPARENT)
                                 .stroke(Stroke::NONE)
-                                .corner_radius(4),
+                                .corner_radius(if win98_theme() { 0.0 } else { 4.0 }),
                         )
                         .clicked()
                     {
@@ -994,7 +1031,7 @@ fn show_file_browser_ui(
                 }
             });
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(tr(lang, "Filter:", "Фильтр:")).size(11.5).color(MUTED));
+                ui.label(RichText::new(tr(lang, "Filter:", "Фильтр:")).size(11.5).color(c_muted()));
                 ui.add(
                     egui::TextEdit::singleline(&mut browser.filter)
                         .desired_width(170.0)
@@ -1013,7 +1050,7 @@ fn show_file_browser_ui(
                 );
             });
             if let Some(err) = &browser.error {
-                ui.label(RichText::new(err).color(ERR_RED).size(11.5));
+                ui.label(RichText::new(err).color(c_err_red()).size(11.5));
             }
             ui.add_space(2.0);
             let full_w = ui.available_width().max(380.0);
@@ -1103,7 +1140,7 @@ fn show_file_browser_ui(
                                     "This folder has no matching items.",
                                     "В папке нет подходящих элементов.",
                                 ))
-                                .color(MUTED),
+                                .color(c_muted()),
                             );
                         });
                 } else {
@@ -1760,9 +1797,16 @@ struct UpdateRelease {
 }
 
 #[derive(Clone, Debug)]
+struct InstalledUpdate {
+    version: String,
+    exe: PathBuf,
+    archive: PathBuf,
+}
+
+#[derive(Clone, Debug)]
 enum UpdateMsg {
     Checked(Result<Option<UpdateRelease>, String>),
-    Downloaded(Result<(String, PathBuf), String>),
+    Installed(Result<InstalledUpdate, String>),
 }
 
 struct UpdateUi {
@@ -1775,6 +1819,7 @@ struct UpdateUi {
     asset_name: Option<String>,
     asset_url: Option<String>,
     downloaded_path: Option<PathBuf>,
+    installed_exe: Option<PathBuf>,
     error: Option<String>,
     status: String,
     rx: Option<std::sync::mpsc::Receiver<UpdateMsg>>,
@@ -1792,6 +1837,7 @@ impl Default for UpdateUi {
             asset_name: None,
             asset_url: None,
             downloaded_path: None,
+            installed_exe: None,
             error: None,
             status: String::new(),
             rx: None,
@@ -1848,6 +1894,8 @@ struct App {
     // Persistent preferences (loaded from / saved to settings.json).
     gost_style: bool,
     lang: Lang,
+    theme: AppTheme,
+    applied_theme: Option<AppTheme>,
     grid_snap: bool,
     grid_step: u32,
     scroll_zoom: bool,
@@ -1929,44 +1977,85 @@ fn find_samples() -> Vec<(String, PathBuf)> {
     out
 }
 
-/// Install the dark workbench visuals and the slightly larger font/spacing
-/// scale shared by all panels and dialogs.
-fn install_style(ctx: &egui::Context) {
-        let mut visuals = egui::Visuals::dark();
-        visuals.panel_fill = PANEL;
-        visuals.window_fill = PANEL_HI;
-        visuals.faint_bg_color = PANEL_HI;
-        visuals.extreme_bg_color = BG;
-        visuals.widgets.noninteractive.bg_fill = PANEL;
-        visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT);
-        visuals.widgets.inactive.bg_fill = PANEL_HI;
-        visuals.widgets.inactive.weak_bg_fill = PANEL_HI;
-        visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT);
-        visuals.widgets.hovered.bg_fill = PANEL_HOVER;
-        visuals.widgets.hovered.weak_bg_fill = PANEL_HOVER;
-        visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, TEXT);
-        visuals.widgets.active.bg_fill = ACCENT_DIM;
-        visuals.widgets.active.weak_bg_fill = ACCENT_DIM;
-        visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, TEXT);
-        visuals.selection.bg_fill = ACCENT_DIM;
-        visuals.selection.stroke = Stroke::new(1.0_f32, ACCENT);
-        visuals.window_stroke = Stroke::new(1.0_f32, BORDER);
-        visuals.window_corner_radius = CornerRadius::same(10);
-        ctx.set_visuals(visuals);
+/// Install the workbench visuals for the selected application theme.
+fn apply_theme_style(ctx: &egui::Context, theme: AppTheme) {
+    let win98 = theme == AppTheme::Win98;
+    set_win98_theme(win98);
+    let mut visuals = if win98 { egui::Visuals::light() } else { egui::Visuals::dark() };
+    visuals.panel_fill = c_panel();
+    visuals.window_fill = if win98 { c_panel() } else { c_panel_hi() };
+    visuals.faint_bg_color = if win98 { c_panel_hi() } else { c_panel_hi() };
+    visuals.extreme_bg_color = if win98 { c_field_bg() } else { c_bg() };
+    visuals.override_text_color = Some(c_text());
+    visuals.widgets.noninteractive.bg_fill = c_panel();
+    visuals.widgets.noninteractive.weak_bg_fill = c_panel();
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, c_border());
+    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, c_text());
+    visuals.widgets.noninteractive.corner_radius = radius_px(3.0);
+    visuals.widgets.inactive.bg_fill = if win98 { c_btn_bg() } else { c_panel_hi() };
+    visuals.widgets.inactive.weak_bg_fill = if win98 { c_btn_bg() } else { c_panel_hi() };
+    visuals.widgets.inactive.bg_stroke = Stroke::new(
+        1.0_f32,
+        if win98 { Color32::from_rgb(255, 255, 255) } else { c_border() },
+    );
+    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, c_text());
+    visuals.widgets.inactive.corner_radius = radius_px(3.0);
+    visuals.widgets.hovered.bg_fill = if win98 { c_btn_hover() } else { c_panel_hover() };
+    visuals.widgets.hovered.weak_bg_fill = if win98 { c_btn_hover() } else { c_panel_hover() };
+    visuals.widgets.hovered.bg_stroke = Stroke::new(
+        1.0_f32,
+        if win98 { Color32::from_rgb(0, 0, 128) } else { c_border() },
+    );
+    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, c_text());
+    visuals.widgets.hovered.corner_radius = radius_px(3.0);
+    visuals.widgets.active.bg_fill = if win98 { c_accent_dim() } else { c_accent_dim() };
+    visuals.widgets.active.weak_bg_fill = if win98 { c_accent_dim() } else { c_accent_dim() };
+    visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, c_accent());
+    visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, if win98 { c_text() } else { c_text() });
+    visuals.widgets.active.corner_radius = radius_px(3.0);
+    visuals.widgets.open.bg_fill = c_accent_dim();
+    visuals.widgets.open.weak_bg_fill = c_accent_dim();
+    visuals.selection.bg_fill = if win98 { c_accent() } else { c_accent_dim() };
+    visuals.selection.stroke = Stroke::new(1.0_f32, if win98 { Color32::WHITE } else { c_accent() });
+    visuals.window_stroke = Stroke::new(1.0_f32, c_border());
+    visuals.window_corner_radius = radius_px(10.0);
+    visuals.menu_corner_radius = radius_px(6.0);
+    if win98 {
+        visuals.window_shadow = egui::epaint::Shadow::NONE;
+        visuals.popup_shadow = egui::epaint::Shadow::NONE;
+    } else {
+        visuals.window_shadow = egui::epaint::Shadow {
+            offset: [0, 10],
+            blur: 30,
+            spread: 0,
+            color: Color32::from_black_alpha(140),
+        };
+    }
+    ctx.set_visuals(visuals);
 
-        let mut style = (*ctx.style()).clone();
+    let mut style = (*ctx.style()).clone();
+    if win98 {
+        style.spacing.item_spacing = Vec2::new(6.0, 4.0);
+        style.spacing.button_padding = Vec2::new(8.0, 3.0);
+        style.text_styles.insert(TextStyle::Body, FontId::proportional(13.0));
+        style.text_styles.insert(TextStyle::Button, FontId::proportional(12.5));
+        style.text_styles.insert(TextStyle::Small, FontId::proportional(11.0));
+        style.text_styles.insert(TextStyle::Monospace, FontId::monospace(12.0));
+    } else {
         style.spacing.item_spacing = Vec2::new(8.0, 6.0);
         style.spacing.button_padding = Vec2::new(10.0, 5.0);
         style.text_styles.insert(TextStyle::Body, FontId::proportional(14.0));
         style.text_styles.insert(TextStyle::Button, FontId::proportional(13.5));
         style.text_styles.insert(TextStyle::Small, FontId::proportional(11.5));
         style.text_styles.insert(TextStyle::Monospace, FontId::monospace(12.5));
-        // Generous resize handles so the painted bottom-right grip and the
-        // window edges are easy to grab, including slightly inside the frame.
-        style.interaction.resize_grab_radius_side = 8.0;
-        style.interaction.resize_grab_radius_corner = 22.0;
-        ctx.set_style(style);
+    }
+    style.interaction.resize_grab_radius_side = 8.0;
+    style.interaction.resize_grab_radius_corner = 22.0;
+    ctx.set_style(style);
+}
 
+fn install_style(ctx: &egui::Context) {
+    apply_theme_style(ctx, AppTheme::Dark);
 }
 
 impl App {
@@ -1979,6 +2068,8 @@ impl App {
         let mut app = Self::fresh(None);
         let saved = AppSettings::load();
         app.apply_settings(&saved);
+        apply_theme_style(&cc.egui_ctx, app.theme);
+        app.applied_theme = Some(app.theme);
         if let Some(path) = initial_path {
             app.load_path(&path);
         }
@@ -2020,6 +2111,10 @@ impl App {
     /// Select so the combined pin-to-pin flow is ready at once.
     fn apply_settings(&mut self, s: &AppSettings) {
         self.lang = s.language;
+        if self.theme != s.theme {
+            self.applied_theme = None;
+        }
+        self.theme = s.theme;
         self.gost_style = s.symbol_style == SymbolStyle::Gost;
         self.control_mode = s.control_mode;
         if self.control_mode == ControlMode::Combined && self.tool == Tool::Wire {
@@ -2053,6 +2148,7 @@ impl App {
     fn current_settings(&self) -> AppSettings {
         AppSettings {
             language: self.lang,
+            theme: self.theme,
             symbol_style: if self.gost_style { SymbolStyle::Gost } else { SymbolStyle::Ewb },
             control_mode: self.control_mode,
             show_grid: self.show_grid,
@@ -2112,6 +2208,8 @@ impl App {
             settings_open: false,
             gost_style: false,
             lang: Lang::default(),
+            theme: AppTheme::default(),
+            applied_theme: None,
             grid_snap: true,
             grid_step: 10,
             scroll_zoom: true,
@@ -2829,20 +2927,20 @@ impl App {
                         "В схеме есть несохранённые изменения.",
                     ))
                     .strong()
-                    .color(TEXT),
+                    .color(c_text()),
                 );
-                ui.label(RichText::new(file_name).monospace().size(12.0).color(AMBER));
+                ui.label(RichText::new(file_name).monospace().size(12.0).color(c_amber()));
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     if ui
                         .add(
                             egui::Button::new(
                                 RichText::new(format!("  {}  ", tr(lang, "Save", "Сохранить")))
-                                    .color(Color32::from_rgb(8, 22, 36)),
+                                    .color(on_accent()),
                             )
-                            .fill(ACCENT)
+                            .fill(c_accent())
                             .stroke(Stroke::NONE)
-                            .corner_radius(6),
+                            .corner_radius(if win98_theme() { 0.0 } else { 6.0 }),
                         )
                         .clicked()
                     {
@@ -3911,9 +4009,9 @@ fn power_switch(ui: &mut Ui, on: bool, lang: Lang) -> bool {
     };
     p.rect(
         rect,
-        CornerRadius::same(6),
+        radius_px(6.0),
         fill,
-        Stroke::new(1.0_f32, if resp.hovered() { border } else { BORDER }),
+        Stroke::new(1.0_f32, if resp.hovered() { border } else { c_border() }),
         StrokeKind::Inside,
     );
     // Custom power glyph (arc with top gap + vertical stem) so it never
@@ -3953,7 +4051,7 @@ fn power_switch(ui: &mut Ui, on: bool, lang: Lang) -> bool {
     );
     p.rect_filled(
         track,
-        CornerRadius::same(7),
+        radius_px(7.0),
         if on {
             Color32::from_rgb(16, 185, 129)
         } else {
@@ -3993,13 +4091,13 @@ fn schematic_is_pure_digital(sch: &Schematic) -> bool {
 }
 
 fn tb_button(ui: &mut Ui, label: &str, active: bool, hint: &str) -> egui::Response {
-    let fill = if active { ACCENT_DIM } else { PANEL_HI };
-    let stroke = Stroke::new(1.0_f32, if active { ACCENT } else { BORDER });
+    let fill = if active { c_accent_dim() } else { c_panel_hi() };
+    let stroke = Stroke::new(1.0_f32, if active { c_accent() } else { c_border() });
     ui.add(
-        egui::Button::new(RichText::new(label).color(TEXT).size(12.5))
+        egui::Button::new(RichText::new(label).color(c_text()).size(12.5))
             .fill(fill)
             .stroke(stroke)
-            .corner_radius(6)
+            .corner_radius(if win98_theme() { 0.0 } else { 6.0 })
             .min_size(vec2(0.0, 22.0)),
     )
     .on_hover_text(hint)
@@ -4394,6 +4492,10 @@ impl App {
     /// Main per-frame UI pass: toolbar, side browser, central schematic canvas,
     /// status bar and every floating dialog/instrument window in z-order.
     fn draw_app(&mut self, ctx: &egui::Context) {
+        if self.applied_theme != Some(self.theme) {
+            apply_theme_style(ctx, self.theme);
+            self.applied_theme = Some(self.theme);
+        }
         let lang = self.lang;
         self.handle_shortcuts(ctx);
         self.handle_dropped(ctx);
@@ -4412,7 +4514,7 @@ impl App {
         egui::TopBottomPanel::top("topbar")
             .frame(
                 Frame::default()
-                    .fill(PANEL)
+                    .fill(c_panel())
                     .inner_margin(Margin::symmetric(10, 4)),
             )
             .show(ctx, |ui| {
@@ -4421,11 +4523,11 @@ impl App {
                 ui.horizontal(|ui| {
                     let (rect, _) = ui.allocate_exact_size(Vec2::new(22.0, 22.0), Sense::hover());
                     ui.painter()
-                        .rect_filled(rect, CornerRadius::same(6), ACCENT_DIM);
+                        .rect_filled(rect, radius_px(6.0), c_accent_dim());
                     ui.painter().rect_stroke(
                         rect,
-                        CornerRadius::same(6),
-                        Stroke::new(1.2_f32, ACCENT),
+                        radius_px(6.0),
+                        Stroke::new(1.2_f32, c_accent()),
                         StrokeKind::Inside,
                     );
                     ui.painter().text(
@@ -4433,10 +4535,10 @@ impl App {
                         Align2::CENTER_CENTER,
                         "⚡",
                         FontId::proportional(13.0),
-                        ACCENT,
+                        c_accent(),
                     );
-                    ui.label(RichText::new("ElectricCraft").size(14.5).strong().color(TEXT));
-                    ui.label(RichText::new("EWB 5.12").size(9.5).color(MUTED));
+                    ui.label(RichText::new("ElectricCraft").size(14.5).strong().color(c_text()));
+                    ui.label(RichText::new("EWB 5.12").size(9.5).color(c_muted()));
                     ui.separator();
                     if tb_button(ui, tr(lang, "New", "Создать"), false, tr(lang, "Create a blank schematic", "Создать пустую схему")).clicked() {
                         do_new = true;
@@ -4520,7 +4622,7 @@ impl App {
                                 RichText::new(text)
                                     .monospace()
                                     .size(11.5)
-                                    .color(if dirty { AMBER } else { MUTED }),
+                                    .color(if dirty { c_amber() } else { c_muted() }),
                             );
                         }
                     });
@@ -4538,7 +4640,7 @@ impl App {
         egui::TopBottomPanel::top("palette")
             .frame(
                 Frame::default()
-                    .fill(PANEL_HI)
+                    .fill(c_panel_hi())
                     .inner_margin(Margin::symmetric(10, 4)),
             )
             .show(ctx, |ui| {
@@ -4695,7 +4797,7 @@ impl App {
                                                 "Library blocks (ANALOG / DIGITAL / CHIP) are imported from ExtComp records and shown as colored blocks on the sheet.",
                                             )
                                             .size(12.0)
-                                            .color(MUTED),
+                                            .color(c_muted()),
                                         );
                                     }
                                     for p in any {
@@ -4749,30 +4851,30 @@ impl App {
             egui::TopBottomPanel::bottom("statusbar")
                 .frame(
                     Frame::default()
-                        .fill(PANEL)
+                        .fill(c_panel())
                         .inner_margin(Margin::symmetric(12, 5)),
                 )
                 .show(ctx, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(&self.status).size(11.5).color(MUTED));
+                        ui.label(RichText::new(&self.status).size(11.5).color(c_muted()));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             let zoom = self.view.zoom;
                             ui.label(
                                 RichText::new(format!("{:.0}%", zoom * 100.0))
                                     .monospace()
                                     .size(11.5)
-                                    .color(MUTED),
+                                    .color(c_muted()),
                             );
                             if let Some(w) = self.cursor_world {
                                 ui.label(
                                     RichText::new(format!("x {:.0}  y {:.0}", w.x, w.y))
                                         .monospace()
                                         .size(11.5)
-                                        .color(MUTED),
+                                        .color(c_muted()),
                                 );
                             }
                             if let Some(txt) = sel_info {
-                                ui.label(RichText::new(txt).size(11.5).color(ACCENT));
+                                ui.label(RichText::new(txt).size(11.5).color(c_accent()));
                             }
                         });
                     });
@@ -4793,22 +4895,22 @@ impl App {
                 .resizable(true)
                 .frame(
                     Frame::default()
-                        .fill(PANEL)
+                        .fill(c_panel())
                         .inner_margin(Margin::symmetric(10, 8)),
                 )
                 .show(ctx, |ui| {
                     if let Some(doc) = &self.doc {
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new(tr(lang, "SCHEMATIC", "СХЕМА")).size(10.5).color(MUTED).strong());
+                            ui.label(RichText::new(tr(lang, "SCHEMATIC", "СХЕМА")).size(10.5).color(c_muted()).strong());
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 if ui
                                     .add(
                                         egui::Button::new(
-                                            RichText::new("◀").size(10.5).color(MUTED),
+                                            RichText::new("◀").size(10.5).color(c_muted()),
                                         )
                                         .fill(Color32::TRANSPARENT)
                                         .stroke(Stroke::NONE)
-                                        .corner_radius(4)
+                                        .corner_radius(if win98_theme() { 0.0 } else { 4.0 })
                                         .min_size(vec2(22.0, 20.0)),
                                     )
                                     .on_hover_text(tr(lang, "Collapse browser (B)", "Свернуть браузер (B)"))
@@ -4832,10 +4934,10 @@ impl App {
                                 RichText::new(display_name)
                                     .size(15.0)
                                     .strong()
-                                    .color(TEXT),
+                                    .color(c_text()),
                             );
                             if doc.modified {
-                                ui.label(RichText::new(tr(lang, "modified", "изменено")).size(11.0).color(AMBER));
+                                ui.label(RichText::new(tr(lang, "modified", "изменено")).size(11.0).color(c_amber()));
                             }
                         });
                         if !doc.description.is_empty() {
@@ -4843,7 +4945,7 @@ impl App {
                             if !first.is_empty() {
                                 ui.add(
                                     egui::Label::new(
-                                        RichText::new(first).size(11.5).color(MUTED),
+                                        RichText::new(first).size(11.5).color(c_muted()),
                                     )
                                     .truncate(),
                                 )
@@ -4853,19 +4955,19 @@ impl App {
                         ui.add_space(6.0);
                         ui.horizontal_wrapped(|ui| {
                             match doc.encryption_type {
-                                Some(n) => badge(ui, &format!("EWB enc {n}"), MUTED),
-                                None => badge(ui, tr(lang, ".ecsch project", "проект .ecsch"), ACCENT),
+                                Some(n) => badge(ui, &format!("EWB enc {n}"), c_muted()),
+                                None => badge(ui, tr(lang, ".ecsch project", "проект .ecsch"), c_accent()),
                             }
                             if doc.doc_roundtrip {
-                                badge(ui, tr(lang, "doc roundtrip exact", "roundtrip точен"), OK_GREEN);
+                                badge(ui, tr(lang, "doc roundtrip exact", "roundtrip точен"), c_ok_green());
                             } else {
-                                badge(ui, tr(lang, "doc roundtrip DIFFERS", "roundtrip ОТЛИЧАЕТСЯ"), ERR_RED);
+                                badge(ui, tr(lang, "doc roundtrip DIFFERS", "roundtrip ОТЛИЧАЕТСЯ"), c_err_red());
                             }
                             if let Some((_, _, ok)) = doc.checksum {
                                 if ok {
-                                    badge(ui, "CRC-32 OK", OK_GREEN);
+                                    badge(ui, "CRC-32 OK", c_ok_green());
                                 } else {
-                                    badge(ui, tr(lang, "CRC mismatch", "CRC не совпал"), ERR_RED);
+                                    badge(ui, tr(lang, "CRC mismatch", "CRC не совпал"), c_err_red());
                                 }
                             }
                         });
@@ -4880,12 +4982,12 @@ impl App {
                                 doc.load_ms
                             ))
                             .size(11.0)
-                            .color(MUTED),
+                            .color(c_muted()),
                         );
                         ui.add_space(8.0);
                         ui.separator();
                         ui.add_space(4.0);
-                        ui.label(RichText::new(tr(lang, "COMPONENTS", "КОМПОНЕНТЫ")).size(10.5).color(MUTED).strong());
+                        ui.label(RichText::new(tr(lang, "COMPONENTS", "КОМПОНЕНТЫ")).size(10.5).color(c_muted()).strong());
                         ui.add_space(2.0);
                         ScrollArea::vertical()
                             .id_salt("components_scroll")
@@ -4900,7 +5002,7 @@ impl App {
                                         &left_extra,
                                         Selection::Component(c.id),
                                     );
-                                    let fill = if selected { ACCENT_DIM } else { Color32::TRANSPARENT };
+                                    let fill = if selected { c_accent_dim() } else { Color32::TRANSPARENT };
                                     let resp = ui.add(
                                         egui::Button::new(
                                             RichText::new(format!(
@@ -4915,11 +5017,11 @@ impl App {
                                             ))
                                             .monospace()
                                             .size(12.0)
-                                            .color(if selected { TEXT } else { MUTED }),
+                                            .color(if selected { c_text() } else { c_muted() }),
                                         )
                                         .fill(fill)
                                         .stroke(Stroke::NONE)
-                                        .corner_radius(4)
+                                        .corner_radius(if win98_theme() { 0.0 } else { 4.0 })
                                         .min_size(Vec2::new(ui.available_width(), 22.0)),
                                     );
                                     if resp.clicked() {
@@ -4943,7 +5045,7 @@ impl App {
                     } else {
                         ui.vertical_centered(|ui| {
                             ui.add_space(40.0);
-                            ui.label(RichText::new(tr(lang, "No schematic loaded", "Схема не открыта")).color(MUTED));
+                            ui.label(RichText::new(tr(lang, "No schematic loaded", "Схема не открыта")).color(c_muted()));
                             ui.add_space(8.0);
                             if ui.button(tr(lang, "Open .ewb…", "Открыть .ewb…")).clicked() {
                                 do_open = true;
@@ -4962,7 +5064,7 @@ impl App {
                 .exact_width(28.0)
                 .frame(
                     Frame::default()
-                        .fill(PANEL)
+                        .fill(c_panel())
                         .inner_margin(Margin::symmetric(3, 8)),
                 )
                 .show(ctx, |ui| {
@@ -4970,11 +5072,11 @@ impl App {
                         if ui
                             .add(
                                 egui::Button::new(
-                                    RichText::new("▶").size(11.0).color(ACCENT),
+                                    RichText::new("▶").size(11.0).color(c_accent()),
                                 )
-                                .fill(PANEL_HI)
-                                .stroke(Stroke::new(1.0_f32, BORDER))
-                                .corner_radius(6)
+                                .fill(c_panel_hi())
+                                .stroke(Stroke::new(1.0_f32, c_border()))
+                                .corner_radius(if win98_theme() { 0.0 } else { 6.0 })
                                 .min_size(vec2(22.0, 24.0)),
                             )
                             .on_hover_text(tr(lang, "Show schematic browser (B)", "Показать браузер схемы (B)"))
@@ -4983,7 +5085,7 @@ impl App {
                             reopen_left = true;
                         }
                         ui.add_space(6.0);
-                        ui.label(RichText::new("B").size(9.5).color(MUTED).strong());
+                        ui.label(RichText::new("B").size(9.5).color(c_muted()).strong());
                     });
                 });
             if reopen_left {
@@ -5049,13 +5151,13 @@ impl App {
             let mut status_override: Option<String> = None;
 
             egui::CentralPanel::default()
-                .frame(Frame::default().fill(PAPER).inner_margin(Margin::same(0)))
+                .frame(Frame::default().fill(c_paper()).inner_margin(Margin::same(0)))
                 .show(ctx, |ui| {
                     let (response, painter) =
                         ui.allocate_painter(ui.available_size(), Sense::click_and_drag());
                     let rect = response.rect;
                     *canvas_rect = Some(rect);
-                    painter.rect_filled(rect, CornerRadius::ZERO, PAPER);
+                    painter.rect_filled(rect, CornerRadius::ZERO, c_paper());
                     // Snapping helpers capture the current Settings values so
                     // placement, dragging and wire routing share one grid step.
                     let grid_snap = *grid_snap_opt;
@@ -5890,7 +5992,7 @@ impl App {
                             painter.rect_stroke(
                                 r,
                                 CornerRadius::ZERO,
-                                Stroke::new(1.5_f32, ACCENT),
+                                Stroke::new(1.5_f32, c_accent()),
                                 StrokeKind::Inside,
                             );
                         }
@@ -5937,14 +6039,14 @@ impl App {
                     }
                     if let Some((_, _, gw)) = expand_gate {
                         let sp = xf.w(gw);
-                        painter.circle_stroke(sp, 7.0, Stroke::new(2.2_f32, ACCENT));
+                        painter.circle_stroke(sp, 7.0, Stroke::new(2.2_f32, c_accent()));
                         painter.line_segment(
                             [sp - Vec2::new(4.0, 0.0), sp + Vec2::new(4.0, 0.0)],
-                            Stroke::new(2.0_f32, ACCENT),
+                            Stroke::new(2.0_f32, c_accent()),
                         );
                         painter.line_segment(
                             [sp - Vec2::new(0.0, 4.0), sp + Vec2::new(0.0, 4.0)],
-                            Stroke::new(2.0_f32, ACCENT),
+                            Stroke::new(2.0_f32, c_accent()),
                         );
                     }
                     if let Some(start_ep) = *wire_start {
@@ -5959,13 +6061,13 @@ impl App {
                                 _ => s,
                             };
                             let stroke =
-                                Stroke::new((xf.zoom * 1.5).clamp(1.5, 3.0), ACCENT);
+                                Stroke::new((xf.zoom * 1.5).clamp(1.5, 3.0), c_accent());
                             // orthogonal preview: horizontal then vertical
                             let corner = Pos2::new(e.x, s.y);
                             painter.line_segment([s, corner], stroke);
                             painter.line_segment([corner, e], stroke);
-                            painter.circle_filled(s, 4.5, ACCENT);
-                            painter.circle_stroke(e, 5.0, Stroke::new(1.8_f32, ACCENT));
+                            painter.circle_filled(s, 4.5, c_accent());
+                            painter.circle_stroke(e, 5.0, Stroke::new(1.8_f32, c_accent()));
                         }
                     }
 
@@ -6159,7 +6261,7 @@ impl App {
                 .resizable(false)
                 .anchor(Align2::CENTER_TOP, [0.0, 84.0])
                 .show(ctx, |ui| {
-                    ui.label(RichText::new(err).color(ERR_RED));
+                    ui.label(RichText::new(err).color(c_err_red()));
                     ui.add_space(4.0);
                     if ui.button(tr(lang, "Dismiss", "Закрыть")).clicked() {
                         self.error = None;
@@ -6245,7 +6347,7 @@ impl App {
                             .to_string(),
                         },
                     };
-                    ui.label(RichText::new(label).size(11.5).color(MUTED));
+                    ui.label(RichText::new(label).size(11.5).color(c_muted()));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui
                             .add_enabled(
@@ -6255,11 +6357,11 @@ impl App {
                                         "  {}  ",
                                         tr(lang, "Open", "Открыть")
                                     ))
-                                    .color(Color32::from_rgb(8, 22, 36)),
+                                    .color(on_accent()),
                                 )
-                                .fill(ACCENT)
+                                .fill(c_accent())
                                 .stroke(Stroke::NONE)
-                                .corner_radius(6),
+                                .corner_radius(if win98_theme() { 0.0 } else { 6.0 }),
                             )
                             .clicked()
                         {
@@ -6300,9 +6402,9 @@ impl App {
             .fixed_pos(pos)
             .frame(
                 Frame::default()
-                    .fill(PANEL_HI)
-                    .stroke(Stroke::new(1.2_f32, ACCENT))
-                    .corner_radius(10)
+                    .fill(c_panel_hi())
+                    .stroke(Stroke::new(1.2_f32, c_accent()))
+                    .corner_radius(if win98_theme() { 0.0 } else { 10.0 })
                     .inner_margin(Margin::symmetric(12, 10)),
             )
             .show(ctx, |ui| {
@@ -6311,15 +6413,15 @@ impl App {
                         RichText::new(format!("Wire #{} · color", popup.wire + 1))
                             .size(12.0)
                             .strong()
-                            .color(TEXT),
+                            .color(c_text()),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui
                             .add(
-                                egui::Button::new(RichText::new("×").size(14.0).color(MUTED))
+                                egui::Button::new(RichText::new("×").size(14.0).color(c_muted()))
                                     .fill(Color32::TRANSPARENT)
                                     .stroke(Stroke::NONE)
-                                    .corner_radius(4),
+                                    .corner_radius(if win98_theme() { 0.0 } else { 4.0 }),
                             )
                             .on_hover_text("Close (Esc)")
                             .clicked()
@@ -6362,14 +6464,14 @@ impl App {
                     if ui
                         .add(
                             egui::Button::new(
-                                RichText::new("Custom color (11th)…").size(12.0).color(TEXT),
+                                RichText::new("Custom color (11th)…").size(12.0).color(c_text()),
                             )
-                            .fill(if popup.custom_open { ACCENT_DIM } else { PANEL })
+                            .fill(if popup.custom_open { c_accent_dim() } else { c_panel() })
                             .stroke(Stroke::new(
                                 1.0_f32,
-                                if popup.custom_open { ACCENT } else { BORDER },
+                                if popup.custom_open { c_accent() } else { c_border() },
                             ))
-                            .corner_radius(6),
+                            .corner_radius(if win98_theme() { 0.0 } else { 6.0 }),
                         )
                         .on_hover_text("Open the color picker and choose any color")
                         .clicked()
@@ -6404,7 +6506,7 @@ impl App {
                             ))
                             .monospace()
                             .size(11.0)
-                            .color(MUTED),
+                            .color(c_muted()),
                         );
                         if ui.button("Apply custom").clicked() {
                             wire.custom_color = Some(symbols::color_to_custom_rgb(color));
@@ -6460,9 +6562,9 @@ impl App {
             .fixed_pos(pos)
             .frame(
                 Frame::default()
-                    .fill(PANEL_HI)
-                    .stroke(Stroke::new(1.1_f32, ACCENT))
-                    .corner_radius(10)
+                    .fill(c_panel_hi())
+                    .stroke(Stroke::new(1.1_f32, c_accent()))
+                    .corner_radius(if win98_theme() { 0.0 } else { 10.0 })
                     .inner_margin(Margin::symmetric(12, 10)),
             )
             .show(ctx, |ui| {
@@ -6475,7 +6577,7 @@ impl App {
                     ))
                     .size(12.0)
                     .strong()
-                    .color(TEXT),
+                    .color(c_text()),
                 );
                 ui.add_space(2.0);
                 if wire.free_from.is_none() {
@@ -6488,11 +6590,11 @@ impl App {
                                     from_label
                                 ))
                                 .size(11.8)
-                                .color(TEXT),
+                                .color(c_text()),
                             )
-                            .fill(PANEL)
-                            .stroke(Stroke::new(1.0_f32, BORDER))
-                            .corner_radius(6)
+                            .fill(c_panel())
+                            .stroke(Stroke::new(1.0_f32, c_border()))
+                            .corner_radius(if win98_theme() { 0.0 } else { 6.0 })
                             .min_size(vec2(220.0, 25.0)),
                         )
                         .on_hover_text(tr(
@@ -6515,7 +6617,7 @@ impl App {
                             start_pt.y
                         ))
                         .size(10.5)
-                        .color(MUTED),
+                        .color(c_muted()),
                     );
                     ui.add_space(3.0);
                 }
@@ -6529,11 +6631,11 @@ impl App {
                                     to_label
                                 ))
                                 .size(11.8)
-                                .color(TEXT),
+                                .color(c_text()),
                             )
-                            .fill(PANEL)
-                            .stroke(Stroke::new(1.0_f32, BORDER))
-                            .corner_radius(6)
+                            .fill(c_panel())
+                            .stroke(Stroke::new(1.0_f32, c_border()))
+                            .corner_radius(if win98_theme() { 0.0 } else { 6.0 })
                             .min_size(vec2(220.0, 25.0)),
                         )
                         .on_hover_text(tr(
@@ -6556,7 +6658,7 @@ impl App {
                             end_pt.y
                         ))
                         .size(10.5)
-                        .color(MUTED),
+                        .color(c_muted()),
                     );
                     ui.add_space(3.0);
                 }
@@ -6566,11 +6668,11 @@ impl App {
                             egui::Button::new(
                                 RichText::new(tr(lang, "Detach both ends", "Отсоединить оба конца"))
                                     .size(11.8)
-                                    .color(TEXT),
+                                    .color(c_text()),
                             )
-                            .fill(PANEL)
-                            .stroke(Stroke::new(1.0_f32, BORDER))
-                            .corner_radius(6)
+                            .fill(c_panel())
+                            .stroke(Stroke::new(1.0_f32, c_border()))
+                            .corner_radius(if win98_theme() { 0.0 } else { 6.0 })
                             .min_size(vec2(220.0, 25.0)),
                         )
                         .clicked()
@@ -6587,8 +6689,8 @@ impl App {
                                     .color(Color32::from_rgb(254, 202, 202)),
                             )
                             .fill(Color32::from_rgb(60, 30, 34))
-                            .stroke(Stroke::new(1.0_f32, ERR_RED))
-                            .corner_radius(6),
+                            .stroke(Stroke::new(1.0_f32, c_err_red()))
+                            .corner_radius(if win98_theme() { 0.0 } else { 6.0 }),
                         )
                         .clicked()
                     {
@@ -6596,10 +6698,10 @@ impl App {
                     }
                     if ui
                         .add(
-                            egui::Button::new(RichText::new(tr(lang, "Close", "Закрыть")).size(11.5).color(TEXT))
-                                .fill(PANEL)
-                                .stroke(Stroke::new(1.0_f32, BORDER))
-                                .corner_radius(6),
+                            egui::Button::new(RichText::new(tr(lang, "Close", "Закрыть")).size(11.5).color(c_text()))
+                                .fill(c_panel())
+                                .stroke(Stroke::new(1.0_f32, c_border()))
+                                .corner_radius(if win98_theme() { 0.0 } else { 6.0 }),
                         )
                         .clicked()
                     {
@@ -6613,7 +6715,7 @@ impl App {
                         "Совет: выделите провод и потяните кружок на конце с вывода, или Alt+перетащите любой конец провода.",
                     ))
                     .size(10.0)
-                    .color(MUTED),
+                    .color(c_muted()),
                 );
             });
         if action != 0 {
@@ -6707,12 +6809,12 @@ impl App {
                             ui.label(
                                 RichText::new(tr(lang, "Capacitors are open, inductors are shorts, sinusoidal sources are zero at DC.", "На постоянном токе конденсаторы разомкнуты, катушки — короткое замыкание, синусоидальные источники равны нулю."))
                                 .size(11.5)
-                                .color(MUTED),
+                                .color(c_muted()),
                             );
                         }
                         SimMode::Tran => {
                             ui.horizontal(|ui| {
-                                ui.label(RichText::new("dt (s):").color(MUTED));
+                                ui.label(RichText::new("dt (s):").color(c_muted()));
                                 ui.add(
                                     egui::DragValue::new(dt)
                                         .speed(1e-5)
@@ -6720,7 +6822,7 @@ impl App {
                                         .max_decimals(9),
                                 );
                                 ui.add_space(8.0);
-                                ui.label(RichText::new("tstop (s):").color(MUTED));
+                                ui.label(RichText::new("tstop (s):").color(c_muted()));
                                 ui.add(
                                     egui::DragValue::new(tstop)
                                         .speed(1e-3)
@@ -6735,14 +6837,14 @@ impl App {
                             ui.label(
                                 RichText::new(tr(lang, "Combinational logic: NOT, BUF, AND/NAND, OR/NOR, XOR/XNOR gates, probes and Logic Analyzer.", "Комбинационная логика: NOT, BUF, AND/NAND, OR/NOR, XOR/XNOR, пробники и Logic Analyzer."))
                                 .size(11.5)
-                                .color(MUTED),
+                                .color(c_muted()),
                             );
                         }
                     }
                     if !switches.is_empty() {
                         ui.add_space(4.0);
                         ui.horizontal_wrapped(|ui| {
-                            ui.label(RichText::new(tr(lang, "Switches:", "Ключи:")).size(11.5).color(MUTED));
+                            ui.label(RichText::new(tr(lang, "Switches:", "Ключи:")).size(11.5).color(c_muted()));
                             for sw in switches.iter() {
                                 let label = if sw.ref_id.is_empty() {
                                     format!("#{}", sw.comp_id)
@@ -6767,12 +6869,12 @@ impl App {
                     if *mode == SimMode::Digital && !input_pins.is_empty() {
                         ui.add_space(4.0);
                         ui.horizontal_wrapped(|ui| {
-                            ui.label(RichText::new(tr(lang, "Word Generator inputs:", "Входы Word Generator:")).size(11.5).color(MUTED));
+                            ui.label(RichText::new(tr(lang, "Word Generator inputs:", "Входы Word Generator:")).size(11.5).color(c_muted()));
                             for pin in input_pins.iter() {
                                 let val = digital_inputs
                                     .entry((pin.element, pin.pin))
                                     .or_insert(false);
-                                ui.checkbox(val, RichText::new(&pin.label).size(11.5).color(TEXT));
+                                ui.checkbox(val, RichText::new(&pin.label).size(11.5).color(c_text()));
                             }
                         });
                     }
@@ -6782,11 +6884,11 @@ impl App {
                             .add(
                                 egui::Button::new(
                                     RichText::new(format!("  {}  ", tr(lang, "Run simulation", "Запустить расчёт")))
-                                        .color(Color32::from_rgb(8, 22, 36)),
+                                        .color(on_accent()),
                                 )
-                                .fill(ACCENT)
+                                .fill(c_accent())
                                 .stroke(Stroke::NONE)
-                                .corner_radius(6),
+                                .corner_radius(if win98_theme() { 0.0 } else { 6.0 }),
                             )
                             .clicked()
                         {
@@ -6802,11 +6904,11 @@ impl App {
                         None => {
                             ui.label(
                                 RichText::new(tr(lang, "Configure options and press Run simulation.", "Задайте параметры и нажмите «Запустить расчёт»."))
-                                    .color(MUTED),
+                                    .color(c_muted()),
                             );
                         }
                         Some(SimOutput::Error(e)) => {
-                            ui.label(RichText::new(format!("{}: {e}", tr(lang, "Simulation failed", "Ошибка расчёта"))).color(ERR_RED));
+                            ui.label(RichText::new(format!("{}: {e}", tr(lang, "Simulation failed", "Ошибка расчёта"))).color(c_err_red()));
                         }
                         Some(SimOutput::Dc(dc)) => {
                             if !dc.warnings.is_empty() {
@@ -6821,15 +6923,15 @@ impl App {
                                         if lang == Lang::Ru { "итер." } else if dc.iterations == 1 { "Newton iteration" } else { "Newton iterations" }
                                     ))
                                     .strong()
-                                    .color(TEXT),
+                                    .color(c_text()),
                                 );
                                 egui::Grid::new("dc_nodes")
                                     .num_columns(2)
                                     .striped(true)
                                     .spacing([24.0, 4.0])
                                     .show(ui, |ui| {
-                                        ui.label(RichText::new(tr(lang, "Node", "Узел")).color(MUTED));
-                                        ui.label(RichText::new(tr(lang, "Voltage", "Напряжение")).color(MUTED));
+                                        ui.label(RichText::new(tr(lang, "Node", "Узел")).color(c_muted()));
+                                        ui.label(RichText::new(tr(lang, "Voltage", "Напряжение")).color(c_muted()));
                                         ui.end_row();
                                         for (n, v) in dc.node_voltages.iter().enumerate() {
                                             let name = node_names
@@ -6840,20 +6942,20 @@ impl App {
                                                 RichText::new(name)
                                                     .monospace()
                                                     .size(12.0)
-                                                    .color(TEXT),
+                                                    .color(c_text()),
                                             );
                                             ui.label(
                                                 RichText::new(format!("{v:.6} V"))
                                                     .monospace()
                                                     .size(12.0)
-                                                    .color(if v.abs() < 1e-9 { MUTED } else { ACCENT }),
+                                                    .color(if v.abs() < 1e-9 { c_muted() } else { c_accent() }),
                                             );
                                             ui.end_row();
                                         }
                                     });
                                 if !dc.meters.is_empty() {
                                     ui.add_space(8.0);
-                                    ui.label(RichText::new(tr(lang, "Meters", "Приборы")).strong().color(TEXT));
+                                    ui.label(RichText::new(tr(lang, "Meters", "Приборы")).strong().color(c_text()));
                                     egui::Grid::new("dc_meters")
                                         .num_columns(2)
                                         .striped(true)
@@ -6868,13 +6970,13 @@ impl App {
                                                     RichText::new(format!("{} ({sym})", m.ref_id))
                                                         .monospace()
                                                         .size(12.0)
-                                                        .color(TEXT),
+                                                        .color(c_text()),
                                                 );
                                                 ui.label(
                                                     RichText::new(format!("{:.6} {unit}", m.value))
                                                         .monospace()
                                                         .size(12.0)
-                                                        .color(ACCENT),
+                                                        .color(c_accent()),
                                                 );
                                                 ui.end_row();
                                             }
@@ -6898,14 +7000,14 @@ impl App {
                                         tr(lang, "iteration(s)", "итераций"),
                                         if d.settled { tr(lang, "settled", "сошлось") } else { tr(lang, "not settled", "не сошлось") }
                                     ))
-                                    .color(if d.settled { OK_GREEN } else { AMBER })
+                                    .color(if d.settled { c_ok_green() } else { c_amber() })
                                     .strong(),
                                 );
                                 ui.add_space(4.0);
                                 if d.inputs.is_empty() && d.probes.is_empty() {
                                     ui.label(
                                         RichText::new(tr(lang, "No digital inputs/probes found.", "Цифровые входы/пробники не найдены."))
-                                            .color(MUTED),
+                                            .color(c_muted()),
                                     );
                                 }
                                 egui::Grid::new("digital_state")
@@ -6913,20 +7015,20 @@ impl App {
                                     .striped(true)
                                     .spacing([24.0, 4.0])
                                     .show(ui, |ui| {
-                                        ui.label(RichText::new(tr(lang, "Signal", "Сигнал")).color(MUTED));
-                                        ui.label(RichText::new(tr(lang, "Value", "Значение")).color(MUTED));
+                                        ui.label(RichText::new(tr(lang, "Signal", "Сигнал")).color(c_muted()));
+                                        ui.label(RichText::new(tr(lang, "Value", "Значение")).color(c_muted()));
                                         ui.end_row();
                                         for s in d.inputs.iter().chain(d.probes.iter()) {
                                             ui.label(
                                                 RichText::new(&s.label)
                                                     .monospace()
                                                     .size(12.0)
-                                                    .color(TEXT),
+                                                    .color(c_text()),
                                             );
                                             let (txt, col) = if s.value {
-                                                (tr(lang, "1  HIGH", "1  ВЫСОКИЙ"), OK_GREEN)
+                                                (tr(lang, "1  HIGH", "1  ВЫСОКИЙ"), c_ok_green())
                                             } else {
-                                                (tr(lang, "0  low", "0  низкий"), MUTED)
+                                                (tr(lang, "0  low", "0  низкий"), c_muted())
                                             };
                                             ui.label(
                                                 RichText::new(txt)
@@ -6990,7 +7092,7 @@ impl App {
         .default_pos(pos2(260.0, 330.0))
         .show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("dt (s):").size(11.5).color(MUTED));
+                ui.label(RichText::new("dt (s):").size(11.5).color(c_muted()));
                 ui.add(
                     egui::DragValue::new(&mut osc.dt)
                         .speed(1e-6)
@@ -6998,7 +7100,7 @@ impl App {
                         .max_decimals(9),
                 );
                 ui.add_space(6.0);
-                ui.label(RichText::new("tstop (s):").size(11.5).color(MUTED));
+                ui.label(RichText::new("tstop (s):").size(11.5).color(c_muted()));
                 ui.add(
                     egui::DragValue::new(&mut osc.tstop)
                         .speed(1e-4)
@@ -7009,11 +7111,11 @@ impl App {
                     .add(
                         egui::Button::new(
                             RichText::new(format!("  {}  ", tr(lang, "Run", "Запуск")))
-                                .color(Color32::from_rgb(8, 22, 36)),
+                                .color(on_accent()),
                         )
-                        .fill(ACCENT)
+                        .fill(c_accent())
                         .stroke(Stroke::NONE)
-                        .corner_radius(6),
+                        .corner_radius(if win98_theme() { 0.0 } else { 6.0 }),
                     )
                     .clicked()
                 {
@@ -7021,7 +7123,7 @@ impl App {
                 }
             });
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(tr(lang, "Trigger:", "Синхр.:")).size(11.5).color(MUTED));
+                ui.label(RichText::new(tr(lang, "Trigger:", "Синхр.:")).size(11.5).color(c_muted()));
                 egui::ComboBox::from_id_salt(("scope_trig", osc.element))
                     .selected_text(if osc.trigger_channel <= 0 {
                         tr(lang, "Off", "Выкл").to_string()
@@ -7036,7 +7138,7 @@ impl App {
                         }
                     });
                 ui.add_space(4.0);
-                ui.label(RichText::new(tr(lang, "level (V):", "уровень (В):")).size(11.5).color(MUTED));
+                ui.label(RichText::new(tr(lang, "level (V):", "уровень (В):")).size(11.5).color(c_muted()));
                 ui.add(
                     egui::DragValue::new(&mut osc.trigger_level)
                         .speed(0.05)
@@ -7054,7 +7156,7 @@ impl App {
                 );
             });
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(tr(lang, "Channels:", "Каналы:")).size(11.5).color(MUTED));
+                ui.label(RichText::new(tr(lang, "Channels:", "Каналы:")).size(11.5).color(c_muted()));
                 let connected: [bool; 4] = std::array::from_fn(|ch| {
                     osc.capture
                         .as_ref()
@@ -7082,12 +7184,12 @@ impl App {
                         "CH1..CH4 — четыре вывода осциллографа; наведите курсор на график для отсчёта.",
                     ))
                     .size(10.5)
-                    .color(MUTED),
+                    .color(c_muted()),
                 );
             });
             ui.separator();
             if let Some(err) = &osc.error {
-                ui.label(RichText::new(format!("{}: {err}", tr(lang, "Capture failed", "Ошибка захвата"))).color(ERR_RED));
+                ui.label(RichText::new(format!("{}: {err}", tr(lang, "Capture failed", "Ошибка захвата"))).color(c_err_red()));
             } else if let Some(cap) = &osc.capture {
                 if !cap.warnings.is_empty() {
                     sim_warnings(ui, &cap.warnings);
@@ -7108,7 +7210,7 @@ impl App {
                         "Connect one or more oscilloscope inputs and press Run.",
                         "Подключите один или несколько входов осциллографа и нажмите «Запуск».",
                     ))
-                    .color(MUTED),
+                    .color(c_muted()),
                 );
             }
         });
@@ -7151,7 +7253,7 @@ impl App {
         .min_size(fg_min)
         .default_pos(pos2(560.0, 360.0))
         .show(ctx, |ui| {
-            ui.label(RichText::new(tr(lang, "Waveform", "Форма сигнала")).size(12.0).color(MUTED));
+            ui.label(RichText::new(tr(lang, "Waveform", "Форма сигнала")).size(12.0).color(c_muted()));
             ui.horizontal(|ui| {
                 for (code, en, ru) in [
                     (0i64, "Sine", "Синус"),
@@ -7169,7 +7271,7 @@ impl App {
             });
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                ui.label(RichText::new(tr(lang, "Amplitude (V):", "Амплитуда (В):")).size(12.0).color(MUTED));
+                ui.label(RichText::new(tr(lang, "Amplitude (V):", "Амплитуда (В):")).size(12.0).color(c_muted()));
                 changed |= ui
                     .add(
                         egui::DragValue::new(&mut fg.amp)
@@ -7180,7 +7282,7 @@ impl App {
                     .changed();
             });
             ui.horizontal(|ui| {
-                ui.label(RichText::new(tr(lang, "Frequency (Hz):", "Частота (Гц):")).size(12.0).color(MUTED));
+                ui.label(RichText::new(tr(lang, "Frequency (Hz):", "Частота (Гц):")).size(12.0).color(c_muted()));
                 changed |= ui
                     .add(
                         egui::DragValue::new(&mut fg.freq)
@@ -7191,7 +7293,7 @@ impl App {
                     .changed();
             });
             ui.horizontal(|ui| {
-                ui.label(RichText::new(tr(lang, "DC offset (V):", "Смещение DC (В):")).size(12.0).color(MUTED));
+                ui.label(RichText::new(tr(lang, "DC offset (V):", "Смещение DC (В):")).size(12.0).color(c_muted()));
                 changed |= ui
                     .add(
                         egui::DragValue::new(&mut fg.offset)
@@ -7206,11 +7308,11 @@ impl App {
             let width = ui.available_width().max(220.0);
             let (rect, _) = ui.allocate_exact_size(vec2(width, 52.0), Sense::hover());
             let painter = ui.painter_at(rect);
-            painter.rect_filled(rect, CornerRadius::same(8), Color32::from_rgb(8, 16, 26));
+            painter.rect_filled(rect, radius_px(8.0), Color32::from_rgb(8, 16, 26));
             painter.rect_stroke(
                 rect,
-                CornerRadius::same(8),
-                Stroke::new(1.0_f32, BORDER),
+                radius_px(8.0),
+                Stroke::new(1.0_f32, c_border()),
                 StrokeKind::Inside,
             );
             let plot = rect.shrink2(vec2(14.0, 12.0));
@@ -7239,7 +7341,7 @@ impl App {
                 let y = mid_y - (shape + norm).clamp(-1.9, 1.9) * amp_px / 1.9;
                 pts.push(pos2(plot.left() + t * plot.width(), y));
             }
-            painter.add(Shape::line(pts, Stroke::new(2.2_f32, ACCENT)));
+            painter.add(Shape::line(pts, Stroke::new(2.2_f32, c_accent())));
             ui.add_space(6.0);
             ui.label(
                 RichText::new(tr(
@@ -7248,7 +7350,7 @@ impl App {
                     "COM = центр · + справа · − слева · сохраняется в .ecsch",
                 ))
                 .size(10.0)
-                .color(MUTED),
+                .color(c_muted()),
             );
         });
         if !open {
@@ -7299,7 +7401,7 @@ impl App {
         .default_pos(pos2(600.0, 320.0))
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new(tr(lang, "Mode:", "Режим:")).size(12.0).color(MUTED));
+                ui.label(RichText::new(tr(lang, "Mode:", "Режим:")).size(12.0).color(c_muted()));
                 for (code, en, ru) in [
                     (0i64, "Voltage", "Напряжение"),
                     (1, "Current", "Ток"),
@@ -7324,14 +7426,14 @@ impl App {
                         ac_changed = true;
                     }
                     if mm.ac {
-                        ui.label(RichText::new("dt:").size(11.0).color(MUTED));
+                        ui.label(RichText::new("dt:").size(11.0).color(c_muted()));
                         ui.add(
                             egui::DragValue::new(&mut mm.dt)
                                 .speed(1e-6)
                                 .range(1e-8..=1.0)
                                 .max_decimals(9),
                         );
-                        ui.label(RichText::new("tstop:").size(11.0).color(MUTED));
+                        ui.label(RichText::new("tstop:").size(11.0).color(c_muted()));
                         ui.add(
                             egui::DragValue::new(&mut mm.tstop)
                                 .speed(1e-4)
@@ -7346,11 +7448,11 @@ impl App {
                     .add(
                         egui::Button::new(
                             RichText::new(format!("  {}  ", tr(lang, "Measure", "Измерить")))
-                                .color(Color32::from_rgb(8, 22, 36)),
+                                .color(on_accent()),
                         )
-                        .fill(ACCENT)
+                        .fill(c_accent())
                         .stroke(Stroke::NONE)
-                        .corner_radius(6),
+                        .corner_radius(if win98_theme() { 0.0 } else { 6.0 }),
                     )
                     .clicked()
                 {
@@ -7360,8 +7462,8 @@ impl App {
             ui.add_space(6.0);
             Frame::default()
                 .fill(Color32::from_rgb(5, 15, 24))
-                .stroke(Stroke::new(1.2_f32, BORDER))
-                .corner_radius(10)
+                .stroke(Stroke::new(1.2_f32, c_border()))
+                .corner_radius(if win98_theme() { 0.0 } else { 10.0 })
                 .inner_margin(Margin::symmetric(18, 16))
                 .show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
@@ -7369,7 +7471,7 @@ impl App {
                     if let Some(err) = &mm.error {
                         ui.label(
                             RichText::new(format!("{}: {err}", tr(lang, "Measure failed", "Ошибка измерения")))
-                                .color(ERR_RED),
+                                .color(c_err_red()),
                         );
                     } else if let Some(rd) = &mm.reading {
                         let text = if rd.unit == "V" || rd.unit == "A" {
@@ -7389,7 +7491,7 @@ impl App {
                         ui.label(
                             RichText::new(&rd.detail)
                                 .size(11.5)
-                                .color(MUTED),
+                                .color(c_muted()),
                         );
                     } else {
                         ui.label(
@@ -7398,7 +7500,7 @@ impl App {
                                 "Connect the − and + terminals, then press Measure.",
                                 "Подключите выводы − и +, затем нажмите «Измерить».",
                             ))
-                            .color(MUTED),
+                            .color(c_muted()),
                         );
                     }
                 });
@@ -7413,7 +7515,7 @@ impl App {
                     "В: без нагрузки · А: амперметр последовательно · Ω: тестовый ток 1 А",
                 ))
                 .size(10.0)
-                .color(MUTED),
+                .color(c_muted()),
             );
         });
         if !open {
@@ -7540,9 +7642,9 @@ impl App {
                         ui.horizontal_top(|ui| {
                             // ── left: word buffer card ──
                             Frame::default()
-                                .fill(CARD_BG)
-                                .stroke(Stroke::new(1.0_f32, BORDER))
-                                .corner_radius(10)
+                                .fill(c_card_bg())
+                                .stroke(Stroke::new(1.0_f32, c_border()))
+                                .corner_radius(if win98_theme() { 0.0 } else { 10.0 })
                                 .inner_margin(Margin::same(10))
                                 .show(ui, |ui| {
                                     ui.vertical(|ui| {
@@ -7552,7 +7654,7 @@ impl App {
                                         RichText::new("WORDS")
                                             .size(9.5)
                                             .strong()
-                                            .color(MUTED),
+                                            .color(c_muted()),
                                     );
                                     ui.add_space(2.0);
                                     let list_w = ui.available_width();
@@ -7564,8 +7666,8 @@ impl App {
                                     p.rect(
                                         box_rect,
                                         8.0,
-                                        FIELD_BG,
-                                        Stroke::new(1.0_f32, FIELD_BORDER),
+                                        c_field_bg(),
+                                        Stroke::new(1.0_f32, c_field_border()),
                                         StrokeKind::Inside,
                                     );
                                     let sb_w = 16.0;
@@ -7656,12 +7758,12 @@ impl App {
                                     chevron(
                                         up.center(),
                                         -1.0,
-                                        if up_resp.hovered() { ACCENT } else { MUTED },
+                                        if up_resp.hovered() { c_accent() } else { c_muted() },
                                     );
                                     chevron(
                                         down.center(),
                                         1.0,
-                                        if down_resp.hovered() { ACCENT } else { MUTED },
+                                        if down_resp.hovered() { c_accent() } else { c_muted() },
                                     );
                                     p.rect_filled(track, 4.0, Color32::from_rgb(20, 25, 34));
                                     let thumb_h = (track.height() * (rows as f32 / 65536.0))
@@ -7677,7 +7779,7 @@ impl App {
                                         thumb,
                                         4.0,
                                         if track_resp.hovered() || track_resp.dragged() {
-                                            ACCENT
+                                            c_accent()
                                         } else {
                                             Color32::from_rgb(78, 92, 112)
                                         },
@@ -7700,8 +7802,8 @@ impl App {
                                             p.rect(
                                                 row,
                                                 5.0,
-                                                FIELD_BG,
-                                                Stroke::new(1.2_f32, ACCENT),
+                                                c_field_bg(),
+                                                Stroke::new(1.2_f32, c_accent()),
                                                 StrokeKind::Inside,
                                             );
                                             let er = Rect::from_min_size(
@@ -7718,7 +7820,7 @@ impl App {
                                                             egui::TextEdit::singleline(&mut inline_text)
                                                                 .font(FontId::monospace(13.0))
                                                                 .frame(false)
-                                                                .text_color(TEXT)
+                                                                .text_color(c_text())
                                                                 .desired_width(er.width() - 4.0),
                                                         )
                                                     },
@@ -7767,32 +7869,32 @@ impl App {
                                                 "Address {a:04X} — click to select, double-click to edit the word"
                                             ));
                                         if a == current_addr {
-                                            p.rect_filled(row, 5.0, ACCENT_DIM);
+                                            p.rect_filled(row, 5.0, c_accent_dim());
                                             p.rect_filled(
                                                 Rect::from_min_size(
                                                     pos2(row.left(), row.top() + 3.0),
                                                     vec2(2.5, row.height() - 6.0),
                                                 ),
                                                 1.5,
-                                                ACCENT,
+                                                c_accent(),
                                             );
                                         } else if a == address_edit {
                                             p.rect_stroke(
                                                 row,
                                                 5.0,
-                                                Stroke::new(1.0_f32, ACCENT),
+                                                Stroke::new(1.0_f32, c_accent()),
                                                 StrokeKind::Inside,
                                             );
                                         }
                                         if resp.hovered() && a != current_addr && a != address_edit {
-                                            p.rect_filled(row, 5.0, BTN_HOVER);
+                                            p.rect_filled(row, 5.0, c_btn_hover());
                                         }
                                         p.text(
                                             pos2(row.left() + 10.0, row.center().y),
                                             Align2::LEFT_CENTER,
                                             format!("{:04X}", word_of(a, &data)),
                                             FontId::monospace(13.0),
-                                            if a == current_addr { ACCENT } else { TEXT },
+                                            if a == current_addr { c_accent() } else { c_text() },
                                         );
                                         let now = ui.input(|i| i.time);
                                         let dbl = resp.double_clicked()
@@ -7842,7 +7944,7 @@ impl App {
                                                     ui.add_sized(
                                                         [label_w, 26.0],
                                                         egui::Label::new(
-                                                            RichText::new("Edit").size(11.0).color(MUTED),
+                                                            RichText::new("Edit").size(11.0).color(c_muted()),
                                                         ),
                                                     );
                                                     if ewb_edit_field(ui, &mut edit_text, field_w).changed() {
@@ -7865,7 +7967,7 @@ impl App {
                                                     ui.add_sized(
                                                         [label_w, 26.0],
                                                         egui::Label::new(
-                                                            RichText::new("Initial").size(11.0).color(MUTED),
+                                                            RichText::new("Initial").size(11.0).color(c_muted()),
                                                         ),
                                                     );
                                                     if ewb_edit_field(ui, &mut initial_text, field_w).changed() {
@@ -7885,7 +7987,7 @@ impl App {
                                                     ui.add_sized(
                                                         [label_w, 26.0],
                                                         egui::Label::new(
-                                                            RichText::new("Current").size(11.0).color(MUTED),
+                                                            RichText::new("Current").size(11.0).color(c_muted()),
                                                         ),
                                                     );
                                                     if ewb_static_field(
@@ -7907,7 +8009,7 @@ impl App {
                                                     ui.add_sized(
                                                         [label_w, 26.0],
                                                         egui::Label::new(
-                                                            RichText::new("Final").size(11.0).color(MUTED),
+                                                            RichText::new("Final").size(11.0).color(c_muted()),
                                                         ),
                                                     );
                                                     if ewb_edit_field(ui, &mut final_text, field_w).changed() {
@@ -8054,9 +8156,9 @@ impl App {
                                                         freq_hz = v * 1000.0;
                                                         freq_changed = true;
                                                     }
-                                                    ui.label(RichText::new("kHz").size(10.0).color(MUTED));
+                                                    ui.label(RichText::new("kHz").size(10.0).color(c_muted()));
                                                     ui.add_space(2.0);
-                                                    ui.label(RichText::new("Data ready").size(10.0).color(MUTED));
+                                                    ui.label(RichText::new("Data ready").size(10.0).color(c_muted()));
                                                     if ewb_radio(ui, data_ready).clicked() {
                                                         data_ready = !data_ready;
                                                     }
@@ -8073,7 +8175,7 @@ impl App {
                                                 ui.add_sized(
                                                     [40.0, 26.0],
                                                     egui::Label::new(
-                                                        RichText::new("ASCII").size(10.5).color(MUTED),
+                                                        RichText::new("ASCII").size(10.5).color(c_muted()),
                                                     ),
                                                 );
                                                 let ascii_resp = ewb_edit_field(ui, &mut ascii_text, 26.0);
@@ -8101,14 +8203,14 @@ impl App {
                                                 if !ascii_resp.has_focus() && ascii_text != canonical {
                                                     ascii_text = canonical;
                                                 }
-                                                ui.label(RichText::new("hex low byte").size(10.0).color(MUTED));
+                                                ui.label(RichText::new("hex low byte").size(10.0).color(c_muted()));
                                             });
                                             ui.horizontal(|ui| {
                                                 ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
                                                 ui.add_sized(
                                                     [40.0, 26.0],
                                                     egui::Label::new(
-                                                        RichText::new("Binary").size(10.5).color(MUTED),
+                                                        RichText::new("Binary").size(10.5).color(c_muted()),
                                                     ),
                                                 );
                                                 let bin_w =
@@ -8132,9 +8234,9 @@ impl App {
                         let edit_word = word_of(address_edit, &data);
                         let mut led_click: Option<u16> = None;
                         Frame::default()
-                            .fill(CARD_BG)
-                            .stroke(Stroke::new(1.0_f32, BORDER))
-                            .corner_radius(10)
+                            .fill(c_card_bg())
+                            .stroke(Stroke::new(1.0_f32, c_border()))
+                            .corner_radius(if win98_theme() { 0.0 } else { 10.0 })
                             .inner_margin(Margin::symmetric(8, 4))
                             .show(ui, |ui| {
                                 ui.set_width(avail_w - 20.0);
@@ -8169,7 +8271,7 @@ impl App {
                                 "Click LED / bit to toggle · Step / Burst / Cycle run Initial..Final",
                             )
                             .size(10.0)
-                            .color(MUTED),
+                            .color(c_muted()),
                         );
                     });
                 });
@@ -8226,14 +8328,14 @@ impl App {
                                 "Word buffer — row 0 = address 0000, row 1 = 0001, … · unfilled words are 0000",
                             )
                             .size(10.5)
-                            .color(MUTED),
+                            .color(c_muted()),
                         );
                         ui.add_space(4.0);
                         let list_h = (ui.available_height() - 8.0).max(160.0);
                         Frame::default()
-                            .fill(FIELD_BG)
-                            .stroke(Stroke::new(1.0_f32, FIELD_BORDER))
-                            .corner_radius(8)
+                            .fill(c_field_bg())
+                            .stroke(Stroke::new(1.0_f32, c_field_border()))
+                            .corner_radius(if win98_theme() { 0.0 } else { 8.0 })
                             .inner_margin(Margin::same(4))
                             .show(ui, |ui| {
                                 ui.set_min_size(vec2(ui.available_width(), list_h));
@@ -8253,14 +8355,14 @@ impl App {
                                             ));
                                             let rp = ui.painter_at(row_rect);
                                             if a == current_addr {
-                                                rp.rect_filled(row_rect, 5.0, ACCENT_DIM);
+                                                rp.rect_filled(row_rect, 5.0, c_accent_dim());
                                             } else if row_resp.hovered() {
-                                                rp.rect_filled(row_rect, 5.0, BTN_HOVER);
+                                                rp.rect_filled(row_rect, 5.0, c_btn_hover());
                                             } else if a == address_edit {
                                                 rp.rect_stroke(
                                                     row_rect,
                                                     5.0,
-                                                    Stroke::new(1.0_f32, ACCENT),
+                                                    Stroke::new(1.0_f32, c_accent()),
                                                     StrokeKind::Inside,
                                                 );
                                             }
@@ -8269,7 +8371,7 @@ impl App {
                                                 Align2::LEFT_CENTER,
                                                 format!("{val:04X}"),
                                                 FontId::monospace(12.5),
-                                                if a == current_addr { ACCENT } else { TEXT },
+                                                if a == current_addr { c_accent() } else { c_text() },
                                             );
                                             if row_resp.clicked() {
                                                 address_edit = a;
@@ -8285,7 +8387,7 @@ impl App {
                                 "Presets fill the whole 16-bit buffer · edit a word with LEDs / Binary / ASCII in the main window",
                             )
                             .size(10.0)
-                            .color(MUTED),
+                            .color(c_muted()),
                         );
                     });
                 });
@@ -8486,9 +8588,9 @@ impl App {
                         let grid_card_h = (avail_h - 164.0).max(80.0);
                         // ── waveform card ──
                         Frame::default()
-                            .fill(CARD_BG)
-                            .stroke(Stroke::new(1.0_f32, BORDER))
-                            .corner_radius(10)
+                            .fill(c_card_bg())
+                            .stroke(Stroke::new(1.0_f32, c_border()))
+                            .corner_radius(if win98_theme() { 0.0 } else { 10.0 })
                             .inner_margin(Margin::same(8))
                             .show(ui, |ui| {
                                 ui.vertical(|ui| {
@@ -8499,7 +8601,7 @@ impl App {
                                         RichText::new("WAVEFORM")
                                             .size(9.5)
                                             .strong()
-                                            .color(MUTED),
+                                            .color(c_muted()),
                                     );
                                     ui.with_layout(
                                         Layout::right_to_left(Align::Center),
@@ -8509,13 +8611,13 @@ impl App {
                                                     "Drag T1 / T2 cursors · wheel scrolls · scale = Clocks / division",
                                                 )
                                                 .size(10.0)
-                                                .color(MUTED),
+                                                .color(c_muted()),
                                             );
                                             ui.add_space(10.0);
                                             ui.label(
                                                 RichText::new("Scrollbar")
                                                     .size(10.0)
-                                                    .color(MUTED),
+                                                    .color(c_muted()),
                                             );
                                             if ewb_radio(ui, show_scrollbar)
                                                 .on_hover_text("Show/hide the horizontal scrollbar strip")
@@ -8537,8 +8639,8 @@ impl App {
                                 p.rect(
                                     rect,
                                     8.0,
-                                    PLOT_BG,
-                                    Stroke::new(1.0_f32, FIELD_BORDER),
+                                    c_plot_bg(),
+                                    Stroke::new(1.0_f32, c_field_border()),
                                     StrokeKind::Inside,
                                 );
                                 let label_w = 30.0_f32;
@@ -8572,7 +8674,7 @@ impl App {
                                         Align2::CENTER_CENTER,
                                         "No channels connected",
                                         FontId::proportional(11.0),
-                                        MUTED,
+                                        c_muted(),
                                     );
                                 }
                                 // Row backgrounds + channel labels.
@@ -8592,7 +8694,7 @@ impl App {
                                         Align2::RIGHT_CENTER,
                                         format!("{k:X}"),
                                         FontId::monospace(9.5),
-                                        MUTED,
+                                        c_muted(),
                                     );
                                     // dotted baseline
                                     let mut x = plot.left() + 4.0;
@@ -8611,7 +8713,7 @@ impl App {
                                 for d in 0..=10 {
                                     let x = plot.left() + d as f32 * div_w;
                                     let col = if d == 0 || d == 10 {
-                                        PLOT_GRID
+                                        c_plot_grid()
                                     } else {
                                         Color32::from_rgb(28, 36, 48)
                                     };
@@ -8623,7 +8725,7 @@ impl App {
                                 p.rect_stroke(
                                     plot,
                                     0.0,
-                                    Stroke::new(1.0_f32, PLOT_GRID),
+                                    Stroke::new(1.0_f32, c_plot_grid()),
                                     StrokeKind::Inside,
                                 );
                                 // Horizontal scale.
@@ -8662,12 +8764,12 @@ impl App {
                                                         pos2(xa.max(plot.left() - 1.0), y),
                                                         pos2(xb.min(plot.right() + 1.0), y),
                                                     ],
-                                                    Stroke::new(1.7_f32, TRACE_CYAN),
+                                                    Stroke::new(1.7_f32, c_trace_cyan()),
                                                 );
                                                 if prev != Some(val) {
                                                     clipped.line_segment(
                                                         [pos2(xa, hi), pos2(xa, lo)],
-                                                        Stroke::new(1.7_f32, TRACE_CYAN),
+                                                        Stroke::new(1.7_f32, c_trace_cyan()),
                                                     );
                                                 }
                                             }
@@ -8682,7 +8784,7 @@ impl App {
                                         if xt >= plot.left() && xt <= plot.right() {
                                             p.line_segment(
                                                 [pos2(xt, plot.top()), pos2(xt, plot.bottom())],
-                                                Stroke::new(1.3_f32, OK_GREEN),
+                                                Stroke::new(1.3_f32, c_ok_green()),
                                             );
                                         }
                                     }
@@ -8731,11 +8833,11 @@ impl App {
                                     }
                                     p.line_segment(
                                         [pos2(x1, plot.top()), pos2(x1, plot.bottom())],
-                                        Stroke::new(1.5_f32, CURSOR_RED),
+                                        Stroke::new(1.5_f32, c_cursor_red()),
                                     );
                                     // T2 is marked with a small top handle only;
                                     // no full-height blue stripe across the plot.
-                                    for (x, col) in [(x1, CURSOR_RED), (x2, CURSOR_BLUE)] {
+                                    for (x, col) in [(x1, c_cursor_red()), (x2, c_cursor_blue())] {
                                         p.add(Shape::convex_polygon(
                                             vec![
                                                 pos2(x - 4.5, plot.top() - 9.0),
@@ -8772,7 +8874,7 @@ impl App {
                                         thumb,
                                         2.0,
                                         if vresp.hovered() || vresp.dragged() {
-                                            ACCENT
+                                            c_accent()
                                         } else {
                                             Color32::from_rgb(78, 92, 112)
                                         },
@@ -8828,7 +8930,7 @@ impl App {
                                         thumb,
                                         3.0,
                                         if sb_resp.hovered() || sb_resp.dragged() {
-                                            ACCENT
+                                            c_accent()
                                         } else {
                                             Color32::from_rgb(78, 92, 112)
                                         },
@@ -8925,7 +9027,7 @@ impl App {
                                             .monospace()
                                             .size(10.5)
                                             .strong()
-                                            .color(CURSOR_RED),
+                                            .color(c_cursor_red()),
                                     );
                                     ewb_static_field(ui, &format!("{t1_s:.4} s"), 44.0);
                                     ewb_static_field(ui, &format!("{:04X}", word_at_idx(idx1)), 24.0);
@@ -8935,7 +9037,7 @@ impl App {
                                             .monospace()
                                             .size(10.5)
                                             .strong()
-                                            .color(CURSOR_BLUE),
+                                            .color(c_cursor_blue()),
                                     );
                                     ewb_static_field(ui, &format!("{t2_s:.4} s"), 44.0);
                                     ewb_static_field(ui, &format!("{:04X}", word_at_idx(idx2)), 24.0);
@@ -8945,13 +9047,13 @@ impl App {
                                         RichText::new("ΔT")
                                             .monospace()
                                             .size(10.5)
-                                            .color(MUTED),
+                                            .color(c_muted()),
                                     );
                                     ewb_static_field(ui, &format!("{dt_s:.4} s"), 44.0);
                                     ui.label(
                                         RichText::new("16 ch word")
                                             .size(9.5)
-                                            .color(MUTED),
+                                            .color(c_muted()),
                                     );
                                 });
                             });
@@ -8989,12 +9091,12 @@ impl App {
                                     {
                                         show_clock_set = true;
                                     }
-                                    ui.label(RichText::new("Ext").size(10.0).color(MUTED))
+                                    ui.label(RichText::new("Ext").size(10.0).color(c_muted()))
                                         .on_hover_text("External clock");
                                     if ewb_radio(ui, clock_external).clicked() {
                                         clock_external = !clock_external;
                                     }
-                                    ui.label(RichText::new("Qual").size(10.0).color(MUTED))
+                                    ui.label(RichText::new("Qual").size(10.0).color(c_muted()))
                                         .on_hover_text("Clock qualifier");
                                     if ewb_radio(ui, clock_qualifier).clicked() {
                                         clock_qualifier = !clock_qualifier;
@@ -9011,7 +9113,7 @@ impl App {
                                     {
                                         show_trigger_set = true;
                                     }
-                                    ui.label(RichText::new("Qual").size(10.0).color(MUTED))
+                                    ui.label(RichText::new("Qual").size(10.0).color(c_muted()))
                                         .on_hover_text("Trigger qualifier");
                                     if ewb_radio(ui, trigger_qualifier).clicked() {
                                         trigger_qualifier = !trigger_qualifier;
@@ -9111,14 +9213,14 @@ impl App {
                     ui.label(
                         RichText::new("Sampling clock and capture qualifier")
                             .size(11.0)
-                            .color(MUTED),
+                            .color(c_muted()),
                     );
                     ui.add_space(6.0);
                     egui::Grid::new("la_clock_grid")
                         .num_columns(2)
                         .spacing([14.0, 8.0])
                         .show(ui, |ui| {
-                            ui.label(RichText::new("Clock period (ms)").size(11.5).color(TEXT));
+                            ui.label(RichText::new("Clock period (ms)").size(11.5).color(c_text()));
                             if ewb_edit_field(ui, &mut period_text, 90.0).changed() {
                                 period_text = period_text
                                     .chars()
@@ -9133,7 +9235,7 @@ impl App {
                             }
                             ui.end_row();
                             ui.label(
-                                RichText::new("External clock channel").size(11.5).color(TEXT),
+                                RichText::new("External clock channel").size(11.5).color(c_text()),
                             );
                             if ewb_edit_field(ui, &mut clock_ch_text, 26.0).changed() {
                                 clock_ch_text = clock_ch_text
@@ -9146,7 +9248,7 @@ impl App {
                                 }
                             }
                             ui.end_row();
-                            ui.label(RichText::new("Qualifier channel").size(11.5).color(TEXT));
+                            ui.label(RichText::new("Qualifier channel").size(11.5).color(c_text()));
                             if ewb_edit_field(ui, &mut qual_ch_text, 26.0).changed() {
                                 qual_ch_text = qual_ch_text
                                     .chars()
@@ -9165,7 +9267,7 @@ impl App {
                             "External: capture on a rising edge of the chosen channel.\nQualifier: record samples only while that channel is high.",
                         )
                         .size(10.5)
-                        .color(MUTED),
+                        .color(c_muted()),
                     );
                     ui.add_space(8.0);
                     if ewb_button(ui, "Close", false, 68.0).clicked() {
@@ -9200,7 +9302,7 @@ impl App {
                     ui.label(
                         RichText::new("Pattern (16 channels, MSB left — 0 / 1 / x)")
                             .size(11.0)
-                            .color(MUTED),
+                            .color(c_muted()),
                     );
                     ui.add_space(2.0);
                     if ewb_edit_field(ui, &mut pattern, 220.0).changed() {
@@ -9232,7 +9334,7 @@ impl App {
                     });
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Edge channel (0-15)").size(11.5).color(TEXT));
+                        ui.label(RichText::new("Edge channel (0-15)").size(11.5).color(c_text()));
                         if ewb_edit_field(ui, &mut trig_ch_text, 26.0).changed() {
                             trig_ch_text = trig_ch_text
                                 .chars()
@@ -9247,7 +9349,7 @@ impl App {
                             "Triggers on the selected edge of Edge channel while the pattern matches.\nWith Trigger Qualifier enabled only matching samples are recorded.",
                         )
                         .size(10.5)
-                        .color(MUTED),
+                        .color(c_muted()),
                     );
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
@@ -9301,25 +9403,25 @@ impl App {
                         comp.id
                     ))
                     .size(12.0)
-                    .color(MUTED),
+                    .color(c_muted()),
                 );
                 ui.add_space(4.0);
                 egui::Grid::new("props_basic")
                     .num_columns(2)
                     .spacing([12.0, 6.0])
                     .show(ui, |ui| {
-                        ui.label(RichText::new(tr(lang, "Reference:", "Обозначение:")).color(MUTED));
+                        ui.label(RichText::new(tr(lang, "Reference:", "Обозначение:")).color(c_muted()));
                         ui.add(
                             egui::TextEdit::singleline(&mut props.ref_id).desired_width(150.0),
                         );
                         ui.end_row();
-                        ui.label(RichText::new(tr(lang, "Label:", "Подпись:")).color(MUTED));
+                        ui.label(RichText::new(tr(lang, "Label:", "Подпись:")).color(c_muted()));
                         ui.add(
                             egui::TextEdit::singleline(&mut props.label).desired_width(150.0),
                         );
                         ui.end_row();
                         if !matches!(comp.kind, ElementKind::Instrument(_)) {
-                            ui.label(RichText::new(tr(lang, "Model:", "Модель:")).color(MUTED));
+                            ui.label(RichText::new(tr(lang, "Model:", "Модель:")).color(c_muted()));
                             ui.add(
                                 egui::TextEdit::singleline(&mut props.model_name)
                                     .desired_width(150.0),
@@ -9373,7 +9475,7 @@ impl App {
                             value_drag(ui, "Frequency:", &mut props.values[1]);
                             unit_combo(ui, "freq_unit", &mut props.model_units[1], UNIT_F);
                             ui.horizontal(|ui| {
-                                ui.label(RichText::new("Phase:").color(MUTED));
+                                ui.label(RichText::new("Phase:").color(c_muted()));
                                 ui.add(egui::DragValue::new(&mut props.values[2]).speed(1.0));
                                 ui.label("°");
                             });
@@ -9413,7 +9515,7 @@ impl App {
                     ui.label(
                         RichText::new(tr(lang, "No editable electrical value for this component.", "У этого компонента нет редактируемого электрического номинала."))
                             .size(11.5)
-                            .color(MUTED),
+                            .color(c_muted()),
                     );
                 }
                 ui.add_space(8.0);
@@ -9421,11 +9523,11 @@ impl App {
                     if ui
                         .add(
                             egui::Button::new(
-                                RichText::new(format!("  {}  ", tr(lang, "Apply", "Применить"))).color(Color32::from_rgb(8, 22, 36)),
+                                RichText::new(format!("  {}  ", tr(lang, "Apply", "Применить"))).color(on_accent()),
                             )
-                            .fill(ACCENT)
+                            .fill(c_accent())
                             .stroke(Stroke::NONE)
-                            .corner_radius(6),
+                            .corner_radius(if win98_theme() { 0.0 } else { 6.0 }),
                         )
                         .clicked()
                     {
@@ -9484,6 +9586,7 @@ impl App {
         self.update_ui.error = None;
         self.update_ui.latest = None;
         self.update_ui.downloaded_path = None;
+        self.update_ui.installed_exe = None;
         self.update_ui.status = "Checking GitHub releases…".to_string();
         let (tx, rx) = std::sync::mpsc::channel();
         self.update_ui.rx = Some(rx);
@@ -9494,7 +9597,7 @@ impl App {
         ctx.request_repaint();
     }
 
-    fn start_update_download(&mut self, ctx: &egui::Context) {
+    fn start_update_install(&mut self, ctx: &egui::Context) {
         if self.update_ui.busy {
             return;
         }
@@ -9507,13 +9610,19 @@ impl App {
         };
         self.update_ui.busy = true;
         self.update_ui.error = None;
-        self.update_ui.status = "Downloading update…".to_string();
+        self.update_ui.installed_exe = None;
+        self.update_ui.status = "Downloading and installing update…".to_string();
         let (tx, rx) = std::sync::mpsc::channel();
         self.update_ui.rx = Some(rx);
         let dir = Self::updates_dir();
         std::thread::spawn(move || {
-            let res = download_update_asset(&asset_url, &dir, &asset_name);
-            let _ = tx.send(UpdateMsg::Downloaded(res));
+            let res = (|| -> Result<InstalledUpdate, String> {
+                let (version, archive) = download_update_asset(&asset_url, &dir, &asset_name)?;
+                let extract_dir = dir.join(format!("extract-{version}"));
+                extract_update_archive(&archive, &extract_dir)?;
+                install_update_binaries(&extract_dir, &archive, &version)
+            })();
+            let _ = tx.send(UpdateMsg::Installed(res));
         });
         ctx.request_repaint();
     }
@@ -9541,18 +9650,22 @@ impl App {
                 self.update_ui.error = Some(e);
                 self.update_ui.status = "Update check failed".to_string();
             }
-            Ok(UpdateMsg::Downloaded(Ok((ver, path)))) => {
+            Ok(UpdateMsg::Installed(Ok(info))) => {
                 self.update_ui.busy = false;
                 self.update_ui.rx = None;
-                self.update_ui.latest = Some(ver);
-                self.update_ui.downloaded_path = Some(path);
-                self.update_ui.status = "Update downloaded".to_string();
+                self.update_ui.latest = Some(info.version.clone());
+                self.update_ui.downloaded_path = Some(info.archive);
+                self.update_ui.installed_exe = Some(info.exe);
+                self.update_ui.status = format!(
+                    "Update {} installed — restart to apply",
+                    info.version
+                );
             }
-            Ok(UpdateMsg::Downloaded(Err(e))) => {
+            Ok(UpdateMsg::Installed(Err(e))) => {
                 self.update_ui.busy = false;
                 self.update_ui.rx = None;
                 self.update_ui.error = Some(e);
-                self.update_ui.status = "Update download failed".to_string();
+                self.update_ui.status = "Update failed".to_string();
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => {}
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
@@ -9567,6 +9680,26 @@ impl App {
         }
     }
 
+    fn restart_into_installed_update(&mut self) {
+        let Some(exe) = self.update_ui.installed_exe.clone() else { return };
+        if self.has_unsaved_changes() {
+            self.update_ui.error = Some(
+                "Save or discard changes before restarting".to_string(),
+            );
+            return;
+        }
+        self.save_settings();
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        match std::process::Command::new(&exe).args(&args).spawn() {
+            Ok(_) => {
+                std::process::exit(0);
+            }
+            Err(e) => {
+                self.update_ui.error = Some(format!("restart failed: {e}"));
+            }
+        }
+    }
+
     fn show_update_dialog(&mut self, ctx: &egui::Context) {
         if !self.update_ui.open {
             return;
@@ -9574,7 +9707,8 @@ impl App {
         let lang = self.lang;
         let mut open = self.update_ui.open;
         let mut check = false;
-        let mut download = false;
+        let mut install_now = false;
+        let mut restart_now = false;
         let mut open_page = false;
         let mut open_folder = false;
         let (win_size, _) = fit_window_for_ctx(ctx, [440.0, 250.0], [360.0, 220.0]);
@@ -9593,7 +9727,7 @@ impl App {
                         self.update_ui.current
                     ))
                     .strong()
-                    .color(TEXT),
+                    .color(c_text()),
                 );
                 ui.add_space(4.0);
                 if let Some(v) = &self.update_ui.latest {
@@ -9603,38 +9737,40 @@ impl App {
                             tr(lang, "Available version", "Доступная версия"),
                             v
                         ))
-                        .color(ACCENT),
+                        .color(c_accent()),
                     );
                 }
                 if !self.update_ui.status.is_empty() {
-                    ui.label(RichText::new(&self.update_ui.status).size(11.5).color(MUTED));
+                    ui.label(RichText::new(&self.update_ui.status).size(11.5).color(c_muted()));
                 }
                 if let Some(err) = &self.update_ui.error {
                     ui.label(
                         RichText::new(format!("{}: {err}", tr(lang, "Error", "Ошибка")))
                             .size(11.5)
-                            .color(ERR_RED),
+                            .color(c_err_red()),
                     );
                 }
-                if let Some(path) = &self.update_ui.downloaded_path {
+                if let Some(path) = &self.update_ui.installed_exe {
                     ui.label(
                         RichText::new(format!(
                             "{}: {}",
-                            tr(lang, "Downloaded to", "Скачано в"),
+                            tr(lang, "Installed executable", "Установленный файл"),
                             path.display()
                         ))
                         .size(11.0)
-                        .color(MUTED),
+                        .color(c_muted()),
                     );
-                    ui.label(
-                        RichText::new(tr(
-                            lang,
-                            "Extract/replace the binaries and restart the app (automatic install is the next step).",
-                            "Распакуй/замени бинарники и перезапусти приложение (автоустановка — следующий шаг).",
-                        ))
-                        .size(10.5)
-                        .color(MUTED),
-                    );
+                    if self.has_unsaved_changes() {
+                        ui.label(
+                            RichText::new(tr(
+                                lang,
+                                "Save or discard your changes before restarting.",
+                                "Сохраните или закройте несохранённые изменения перед перезапуском.",
+                            ))
+                            .size(10.5)
+                            .color(c_amber()),
+                        );
+                    }
                 }
                 ui.add_space(8.0);
                 ui.horizontal_wrapped(|ui| {
@@ -9643,11 +9779,11 @@ impl App {
                             !self.update_ui.busy,
                             egui::Button::new(
                                 RichText::new(tr(lang, "Check for updates", "Проверить обновления"))
-                                    .color(TEXT),
+                                    .color(c_text()),
                             )
-                            .fill(PANEL_HI)
-                            .stroke(Stroke::new(1.0_f32, BORDER))
-                            .corner_radius(6),
+                            .fill(c_panel_hi())
+                            .stroke(Stroke::new(1.0_f32, c_border()))
+                            .corner_radius(if win98_theme() { 0.0 } else { 6.0 }),
                         )
                         .clicked()
                     {
@@ -9656,21 +9792,38 @@ impl App {
                     if self.update_ui.latest.is_some()
                         && self.update_ui.asset_url.is_some()
                         && !self.update_ui.busy
-                        && self.update_ui.downloaded_path.is_none()
+                        && self.update_ui.installed_exe.is_none()
                     {
                         if ui
                             .add(
                                 egui::Button::new(
-                                    RichText::new(tr(lang, "Download update", "Скачать обновление"))
-                                        .color(Color32::from_rgb(8, 22, 36)),
+                                    RichText::new(tr(lang, "Update now", "Обновить сейчас"))
+                                        .color(on_accent()),
                                 )
-                                .fill(ACCENT)
+                                .fill(c_accent())
                                 .stroke(Stroke::NONE)
-                                .corner_radius(6),
+                                .corner_radius(if win98_theme() { 0.0 } else { 6.0 }),
                             )
                             .clicked()
                         {
-                            download = true;
+                            install_now = true;
+                        }
+                    }
+                    if self.update_ui.installed_exe.is_some() {
+                        if ui
+                            .add_enabled(
+                                !self.has_unsaved_changes(),
+                                egui::Button::new(
+                                    RichText::new(tr(lang, "Restart now", "Перезапустить"))
+                                        .color(on_accent()),
+                                )
+                                .fill(c_accent())
+                                .stroke(Stroke::NONE)
+                                .corner_radius(if win98_theme() { 0.0 } else { 6.0 }),
+                            )
+                            .clicked()
+                        {
+                            restart_now = true;
                         }
                     }
                     if !self.update_ui.release_url.is_empty() && ui.button(tr(lang, "Release page", "Страница релиза")).clicked() {
@@ -9689,8 +9842,11 @@ impl App {
         if check {
             self.start_update_check(ctx);
         }
-        if download {
-            self.start_update_download(ctx);
+        if install_now {
+            self.start_update_install(ctx);
+        }
+        if restart_now {
+            self.restart_into_installed_update();
         }
         if open_page {
             open_in_browser(&self.update_ui.release_url);
@@ -9725,7 +9881,7 @@ impl App {
                         RichText::new(tr(lang, "GENERAL", "ОБЩИЕ"))
                             .size(10.0)
                             .strong()
-                            .color(MUTED),
+                            .color(c_muted()),
                     );
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
@@ -9734,7 +9890,7 @@ impl App {
                             egui::Label::new(
                                 RichText::new(tr(lang, "Interface language", "Язык интерфейса"))
                                     .size(12.5)
-                                    .color(TEXT),
+                                    .color(c_text()),
                             ),
                         );
                         for l in [Lang::En, Lang::Ru] {
@@ -9742,11 +9898,11 @@ impl App {
                             if ui
                                 .add(
                                     egui::Button::new(
-                                        RichText::new(l.label()).size(12.0).color(if selected { ACCENT } else { TEXT }),
+                                        RichText::new(l.label()).size(12.0).color(if selected { c_accent() } else { c_text() }),
                                     )
-                                    .fill(if selected { ACCENT_DIM } else { PANEL_HI })
-                                    .stroke(Stroke::new(1.0_f32, if selected { ACCENT } else { BORDER }))
-                                    .corner_radius(6)
+                                    .fill(if selected { c_accent_dim() } else { c_panel_hi() })
+                                    .stroke(Stroke::new(1.0_f32, if selected { c_accent() } else { c_border() }))
+                                    .corner_radius(if win98_theme() { 0.0 } else { 6.0 })
                                     .min_size(vec2(86.0, 24.0)),
                                 )
                                 .clicked()
@@ -9763,12 +9919,41 @@ impl App {
                         "Interface language is applied immediately and saved to the configuration file.",
                         "Язык интерфейса применяется сразу и сохраняется в файл настроек.",
                     );
-                    ui.label(RichText::new(hint).size(10.5).color(MUTED));
+                    ui.label(RichText::new(hint).size(10.5).color(c_muted()));
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.add_sized(
+                            [170.0, 24.0],
+                            egui::Label::new(RichText::new(tr(lang, "Theme", "Тема")).size(12.0).color(c_text())),
+                        );
+                        for theme in [AppTheme::Dark, AppTheme::Win98] {
+                            let selected = self.theme == theme;
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new(theme.label(lang))
+                                            .size(12.0)
+                                            .color(if selected { c_accent() } else { c_text() }),
+                                    )
+                                    .fill(if selected { c_accent_dim() } else { c_panel_hi() })
+                                    .stroke(Stroke::new(1.0_f32, if selected { c_accent() } else { c_border() }))
+                                    .corner_radius(if win98_theme() { 0.0 } else { 6.0 })
+                                    .min_size(vec2(86.0, 24.0)),
+                                )
+                                .clicked()
+                                && !selected
+                            {
+                                self.theme = theme;
+                                self.applied_theme = None;
+                                changed = true;
+                            }
+                        }
+                    });
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         ui.add_sized(
                             [170.0, 22.0],
-                            egui::Label::new(RichText::new(tr(lang, "Show drafting grid", "Показывать сетку листа")).size(12.0).color(TEXT)),
+                            egui::Label::new(RichText::new(tr(lang, "Show drafting grid", "Показывать сетку листа")).size(12.0).color(c_text())),
                         );
                         if ui.checkbox(&mut self.show_grid, "").changed() {
                             changed = true;
@@ -9777,7 +9962,7 @@ impl App {
                     ui.horizontal(|ui| {
                         ui.add_sized(
                             [170.0, 22.0],
-                            egui::Label::new(RichText::new(tr(lang, "Snap to editing grid", "Привязка к сетке редактирования")).size(12.0).color(TEXT)),
+                            egui::Label::new(RichText::new(tr(lang, "Snap to editing grid", "Привязка к сетке редактирования")).size(12.0).color(c_text())),
                         );
                         if ui.checkbox(&mut self.grid_snap, "").changed() {
                             changed = true;
@@ -9786,7 +9971,7 @@ impl App {
                     ui.horizontal(|ui| {
                         ui.add_sized(
                             [170.0, 24.0],
-                            egui::Label::new(RichText::new(tr(lang, "Grid step", "Шаг сетки")).size(12.0).color(TEXT)),
+                            egui::Label::new(RichText::new(tr(lang, "Grid step", "Шаг сетки")).size(12.0).color(c_text())),
                         );
                         for step in GRID_STEP_CHOICES {
                             let selected = self.grid_step == step;
@@ -9795,11 +9980,11 @@ impl App {
                                     egui::Button::new(
                                         RichText::new(step.to_string())
                                             .size(12.0)
-                                            .color(if selected { ACCENT } else { TEXT }),
+                                            .color(if selected { c_accent() } else { c_text() }),
                                     )
-                                    .fill(if selected { ACCENT_DIM } else { PANEL_HI })
-                                    .stroke(Stroke::new(1.0_f32, if selected { ACCENT } else { BORDER }))
-                                    .corner_radius(6)
+                                    .fill(if selected { c_accent_dim() } else { c_panel_hi() })
+                                    .stroke(Stroke::new(1.0_f32, if selected { c_accent() } else { c_border() }))
+                                    .corner_radius(if win98_theme() { 0.0 } else { 6.0 })
                                     .min_size(vec2(44.0, 24.0)),
                                 )
                                 .clicked()
@@ -9814,7 +9999,7 @@ impl App {
                     ui.horizontal(|ui| {
                         ui.add_sized(
                             [170.0, 22.0],
-                            egui::Label::new(RichText::new(tr(lang, "Mouse wheel zoom", "Масштаб колесом мыши")).size(12.0).color(TEXT)),
+                            egui::Label::new(RichText::new(tr(lang, "Mouse wheel zoom", "Масштаб колесом мыши")).size(12.0).color(c_text())),
                         );
                         if ui.checkbox(&mut self.scroll_zoom, "").changed() {
                             changed = true;
@@ -9823,7 +10008,7 @@ impl App {
                     ui.horizontal(|ui| {
                         ui.add_sized(
                             [170.0, 22.0],
-                            egui::Label::new(RichText::new(tr(lang, "Fit view on open", "Вписывать схему при открытии")).size(12.0).color(TEXT)),
+                            egui::Label::new(RichText::new(tr(lang, "Fit view on open", "Вписывать схему при открытии")).size(12.0).color(c_text())),
                         );
                         if ui.checkbox(&mut self.fit_on_open, "").changed() {
                             changed = true;
@@ -9832,7 +10017,7 @@ impl App {
                     ui.horizontal(|ui| {
                         ui.add_sized(
                             [170.0, 22.0],
-                            egui::Label::new(RichText::new(tr(lang, "Auto-open instrument windows", "Автооткрытие окон приборов")).size(12.0).color(TEXT)),
+                            egui::Label::new(RichText::new(tr(lang, "Auto-open instrument windows", "Автооткрытие окон приборов")).size(12.0).color(c_text())),
                         );
                         if ui.checkbox(&mut self.auto_open_instruments, "").changed() {
                             changed = true;
@@ -9841,7 +10026,7 @@ impl App {
                     ui.horizontal(|ui| {
                         ui.add_sized(
                             [170.0, 22.0],
-                            egui::Label::new(RichText::new(tr(lang, "Show status bar", "Показывать строку состояния")).size(12.0).color(TEXT)),
+                            egui::Label::new(RichText::new(tr(lang, "Show status bar", "Показывать строку состояния")).size(12.0).color(c_text())),
                         );
                         if ui.checkbox(&mut self.show_status_bar, "").changed() {
                             changed = true;
@@ -9850,7 +10035,7 @@ impl App {
                     ui.horizontal(|ui| {
                         ui.add_sized(
                             [170.0, 22.0],
-                            egui::Label::new(RichText::new(tr(lang, "Show browser panel", "Показывать панель браузера")).size(12.0).color(TEXT)),
+                            egui::Label::new(RichText::new(tr(lang, "Show browser panel", "Показывать панель браузера")).size(12.0).color(c_text())),
                         );
                         if ui.checkbox(&mut self.left_open, "").changed() {
                             changed = true;
@@ -9865,7 +10050,7 @@ impl App {
                         RichText::new(tr(lang, "SCHEMATIC CONTROL", "УПРАВЛЕНИЕ СХЕМОЙ"))
                             .size(10.0)
                             .strong()
-                            .color(MUTED),
+                            .color(c_muted()),
                     );
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
@@ -9875,11 +10060,11 @@ impl App {
                                 egui::Button::new(
                                     RichText::new(tr(lang, "Separate", "Раздельный"))
                                         .size(12.5)
-                                        .color(if sep_selected { ACCENT } else { TEXT }),
+                                        .color(if sep_selected { c_accent() } else { c_text() }),
                                 )
-                                .fill(if sep_selected { ACCENT_DIM } else { PANEL_HI })
-                                .stroke(Stroke::new(1.0_f32, if sep_selected { ACCENT } else { BORDER }))
-                                .corner_radius(7)
+                                .fill(if sep_selected { c_accent_dim() } else { c_panel_hi() })
+                                .stroke(Stroke::new(1.0_f32, if sep_selected { c_accent() } else { c_border() }))
+                                .corner_radius(if win98_theme() { 0.0 } else { 7.0 })
                                 .min_size(vec2(150.0, 28.0)),
                             )
                             .clicked()
@@ -9897,11 +10082,11 @@ impl App {
                                 egui::Button::new(
                                     RichText::new(tr(lang, "Combined", "Комбинированный"))
                                         .size(12.5)
-                                        .color(if comb_selected { ACCENT } else { TEXT }),
+                                        .color(if comb_selected { c_accent() } else { c_text() }),
                                 )
-                                .fill(if comb_selected { ACCENT_DIM } else { PANEL_HI })
-                                .stroke(Stroke::new(1.0_f32, if comb_selected { ACCENT } else { BORDER }))
-                                .corner_radius(7)
+                                .fill(if comb_selected { c_accent_dim() } else { c_panel_hi() })
+                                .stroke(Stroke::new(1.0_f32, if comb_selected { c_accent() } else { c_border() }))
+                                .corner_radius(if win98_theme() { 0.0 } else { 7.0 })
                                 .min_size(vec2(170.0, 28.0)),
                             )
                             .clicked()
@@ -9924,7 +10109,7 @@ impl App {
                             "Раздельный (как раньше): Выбор двигает компоненты и разводит провода, Провод соединяет выводы — инструмент переключается вручную.",
                         ))
                         .size(11.0)
-                        .color(MUTED),
+                        .color(c_muted()),
                     );
                     ui.add_space(4.0);
                     ui.label(
@@ -9934,7 +10119,7 @@ impl App {
                             "Комбинированный: в режиме Выбор перетаскивайте корпус компонента, кликайте по одному выводу, затем по другому для прокладки провода и тяните сегменты проводов — без переключения инструментов.",
                         ))
                         .size(11.0)
-                        .color(MUTED),
+                        .color(c_muted()),
                     );
                     ui.add_space(6.0);
                     ui.label(
@@ -9944,7 +10129,7 @@ impl App {
                             "Режим управления применяется сразу и сохраняется для новых запусков.",
                         ))
                         .size(10.5)
-                        .color(MUTED),
+                        .color(c_muted()),
                     );
                     ui.add_space(10.0);
                     ui.separator();
@@ -9955,7 +10140,7 @@ impl App {
                         RichText::new(tr(lang, "SCHEMATIC SYMBOLS", "СИМВОЛЫ СХЕМЫ"))
                             .size(10.0)
                             .strong()
-                            .color(MUTED),
+                            .color(c_muted()),
                     );
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
@@ -9965,11 +10150,11 @@ impl App {
                                 egui::Button::new(
                                     RichText::new(tr(lang, "EWB / non-GOST", "EWB / non-GOST"))
                                         .size(12.5)
-                                        .color(if ewb_selected { ACCENT } else { TEXT }),
+                                        .color(if ewb_selected { c_accent() } else { c_text() }),
                                 )
-                                .fill(if ewb_selected { ACCENT_DIM } else { PANEL_HI })
-                                .stroke(Stroke::new(1.0_f32, if ewb_selected { ACCENT } else { BORDER }))
-                                .corner_radius(7)
+                                .fill(if ewb_selected { c_accent_dim() } else { c_panel_hi() })
+                                .stroke(Stroke::new(1.0_f32, if ewb_selected { c_accent() } else { c_border() }))
+                                .corner_radius(if win98_theme() { 0.0 } else { 7.0 })
                                 .min_size(vec2(150.0, 28.0)),
                             )
                             .clicked()
@@ -9984,11 +10169,11 @@ impl App {
                                 egui::Button::new(
                                     RichText::new("GOST (ГОСТ)")
                                         .size(12.5)
-                                        .color(if gost_selected { ACCENT } else { TEXT }),
+                                        .color(if gost_selected { c_accent() } else { c_text() }),
                                 )
-                                .fill(if gost_selected { ACCENT_DIM } else { PANEL_HI })
-                                .stroke(Stroke::new(1.0_f32, if gost_selected { ACCENT } else { BORDER }))
-                                .corner_radius(7)
+                                .fill(if gost_selected { c_accent_dim() } else { c_panel_hi() })
+                                .stroke(Stroke::new(1.0_f32, if gost_selected { c_accent() } else { c_border() }))
+                                .corner_radius(if win98_theme() { 0.0 } else { 7.0 })
                                 .min_size(vec2(150.0, 28.0)),
                             )
                             .clicked()
@@ -10006,7 +10191,7 @@ impl App {
                             "EWB / non-GOST — классические символы Electronics Workbench 5.12: D-образные вентили, зигзаг-резисторы, приборные иконки, EWB-триггеры и сумматоры.",
                         ))
                         .size(11.0)
-                        .color(MUTED),
+                        .color(c_muted()),
                     );
                     ui.add_space(4.0);
                     ui.label(
@@ -10016,7 +10201,7 @@ impl App {
                             "GOST (ГОСТ) — элементы единого размера: прямоугольные вентили (&, 1, >=1, =1), резисторы прямоугольником, катушки, ключи и источники в ГОСТ-начертании.",
                         ))
                         .size(11.0)
-                        .color(MUTED),
+                        .color(c_muted()),
                     );
                     ui.add_space(6.0);
                     ui.label(
@@ -10026,7 +10211,7 @@ impl App {
                             "Стиль применяется мгновенно ко всем открытым схемам и сохраняется для новых запусков.",
                         ))
                         .size(10.5)
-                        .color(MUTED),
+                        .color(c_muted()),
                     );
                     ui.add_space(10.0);
                     ui.separator();
@@ -10037,7 +10222,7 @@ impl App {
                         RichText::new(tr(lang, "SAFETY", "БЕЗОПАСНОСТЬ"))
                             .size(10.0)
                             .strong()
-                            .color(MUTED),
+                            .color(c_muted()),
                     );
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
@@ -10046,7 +10231,7 @@ impl App {
                             egui::Label::new(
                                 RichText::new(tr(lang, "Confirm deletion", "Подтверждать удаление"))
                                     .size(12.0)
-                                    .color(TEXT),
+                                    .color(c_text()),
                             ),
                         );
                         if ui.checkbox(&mut self.confirm_delete, "").changed() {
@@ -10060,7 +10245,7 @@ impl App {
                             "Если включено, удаление компонентов и проводов (Del, Shift+Del, «Удалить провод») сначала запрашивает подтверждение.",
                         ))
                         .size(10.5)
-                        .color(MUTED),
+                        .color(c_muted()),
                     );
                     ui.add_space(10.0);
                     ui.separator();
@@ -10073,7 +10258,7 @@ impl App {
                                 path.display()
                             ))
                             .size(10.0)
-                            .color(MUTED),
+                            .color(c_muted()),
                         );
                     }
                     if let Some(err) = &self.settings_error {
@@ -10083,7 +10268,7 @@ impl App {
                                 tr(lang, "Could not save settings", "Не удалось сохранить настройки")
                             ))
                             .size(10.5)
-                            .color(ERR_RED),
+                            .color(c_err_red()),
                         );
                     }
                     ui.add_space(6.0);
@@ -10093,11 +10278,11 @@ impl App {
                                 egui::Button::new(
                                     RichText::new(tr(lang, "Restore defaults", "Сбросить настройки"))
                                         .size(11.5)
-                                        .color(TEXT),
+                                        .color(c_text()),
                                 )
-                                .fill(PANEL_HI)
-                                .stroke(Stroke::new(1.0_f32, BORDER))
-                                .corner_radius(6),
+                                .fill(c_panel_hi())
+                                .stroke(Stroke::new(1.0_f32, c_border()))
+                                .corner_radius(if win98_theme() { 0.0 } else { 6.0 }),
                             )
                             .clicked()
                         {
@@ -10112,11 +10297,11 @@ impl App {
                                     egui::Button::new(
                                         RichText::new(tr(lang, "Close", "Закрыть"))
                                             .size(11.5)
-                                            .color(TEXT),
+                                            .color(c_text()),
                                     )
-                                    .fill(PANEL_HI)
-                                    .stroke(Stroke::new(1.0_f32, BORDER))
-                                    .corner_radius(6),
+                                    .fill(c_panel_hi())
+                                    .stroke(Stroke::new(1.0_f32, c_border()))
+                                    .corner_radius(if win98_theme() { 0.0 } else { 6.0 }),
                                 )
                                 .clicked()
                             {
@@ -10152,7 +10337,7 @@ impl App {
             .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
                 ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                    ui.label(RichText::new(tr(lang, "Editor", "Редактор")).size(15.0).strong().color(TEXT));
+                    ui.label(RichText::new(tr(lang, "Editor", "Редактор")).size(15.0).strong().color(c_text()));
                     let editor_lines: &[&str] = if lang == Lang::Ru {
                         &[
                             "• Палитра сверху: выбери группу, затем компонент → клик по листу ставит его (R — поворот призрака, Esc/ПКМ — выход).",
@@ -10196,9 +10381,9 @@ impl App {
                             "• Ctrl+C / Ctrl+V / Ctrl+D — copy, paste with offset and duplicate the selected component (copying a wire also copies its two endpoint components); New/Open/Close ask before discarding unsaved changes.",
                         ]
                     };
-                    for line in editor_lines { ui.label(RichText::new(*line).size(12.5).color(MUTED)); }
+                    for line in editor_lines { ui.label(RichText::new(*line).size(12.5).color(c_muted())); }
                     ui.add_space(8.0);
-                    ui.label(RichText::new(tr(lang, "Simulator", "Симулятор")).size(15.0).strong().color(TEXT));
+                    ui.label(RichText::new(tr(lang, "Simulator", "Симулятор")).size(15.0).strong().color(c_text()));
                     let sim_lines: &[&str] = if lang == Lang::Ru {
                         &[
                             "• Кнопка Simulate: режимы DC operating point, Transient, Digital logic.",
@@ -10216,9 +10401,9 @@ impl App {
                             "• Not simulated yet: ANALOG:* macro blocks (555, op-amp macromodels), MOSFET/JFET, controlled sources, sequential DIGITAL cells (JK/DN flip-flops, counters) — these emit warnings; combinational HA/FA adders are simulated. Function Generator, MultiMeter, Oscilloscope and Word Generator/Logic Analyzer windows work; Bode Plotter is still a symbol only.",
                         ]
                     };
-                    for line in sim_lines { ui.label(RichText::new(*line).size(12.5).color(MUTED)); }
+                    for line in sim_lines { ui.label(RichText::new(*line).size(12.5).color(c_muted())); }
                     ui.add_space(8.0);
-                    ui.label(RichText::new(tr(lang, "Things to try", "Что попробовать")).size(15.0).strong().color(TEXT));
+                    ui.label(RichText::new(tr(lang, "Things to try", "Что попробовать")).size(15.0).strong().color(c_text()));
                     let try_lines: &[&str] = if lang == Lang::Ru {
                         &[
                             "1) New → поставь Battery, два Resistor и Ground, соедини Wire'ом, двойным кликом задай 10 В и 1 кОм → Simulate → DC: средний узел 5 В.",
@@ -10234,7 +10419,7 @@ impl App {
                             "4) Open EWB512/CIRCUITS/555-1.ewb — inspect import and wire colors (the 555 is a macro block and warns in analog mode).",
                         ]
                     };
-                    for line in try_lines { ui.label(RichText::new(*line).size(12.5).color(MUTED)); }
+                    for line in try_lines { ui.label(RichText::new(*line).size(12.5).color(c_muted())); }
                     ui.add_space(8.0);
                     ui.label(
                         RichText::new(tr(
@@ -10243,7 +10428,7 @@ impl App {
                             "Масштаб — колесо мыши к курсору; панорама — удерживайте правую кнопку мыши и тяните (также средняя кнопка или Space+протяжка); Fit/F — вписать, Grid/G — сетка, Browser/B — панель компонентов.",
                         ))
                         .size(11.5)
-                        .color(MUTED),
+                        .color(c_muted()),
                     );
                 });
             });
@@ -10292,18 +10477,18 @@ impl App {
             .resizable(false)
             .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
-                ui.label(RichText::new(&detail).size(12.5).color(TEXT));
+                ui.label(RichText::new(&detail).size(12.5).color(c_text()));
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     if ui
                         .add(
                             egui::Button::new(
                                 RichText::new(format!("  {}  ", tr(lang, "Delete", "Удалить")))
-                                    .color(Color32::from_rgb(40, 8, 12)),
+                                    .color(on_error()),
                             )
-                            .fill(ERR_RED)
+                            .fill(c_err_red())
                             .stroke(Stroke::NONE)
-                            .corner_radius(6),
+                            .corner_radius(if win98_theme() { 0.0 } else { 6.0 }),
                         )
                         .clicked()
                     {
@@ -10343,7 +10528,7 @@ impl App {
             .show(ctx, |ui| {
                 // ── sticky, always-visible save controls at the top ──
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(tr(lang, "Format:", "Формат:")).color(MUTED));
+                    ui.label(RichText::new(tr(lang, "Format:", "Формат:")).color(c_muted()));
                     let old_format = sd.format;
                     ui.radio_value(&mut sd.format, SaveFormat::Ecsch, "ElectricCraft (.ecsch)");
                     ui.radio_value(&mut sd.format, SaveFormat::Ewb, "Electronics Workbench 5 (.ewb)");
@@ -10368,20 +10553,20 @@ impl App {
                     }
                 });
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(tr(lang, "Folder:", "Папка:")).color(MUTED));
+                    ui.label(RichText::new(tr(lang, "Folder:", "Папка:")).color(c_muted()));
                     ui.add(
                         egui::Label::new(
                             RichText::new(sd.browser.cwd.display().to_string())
                                 .monospace()
                                 .size(11.5)
-                                .color(TEXT),
+                                .color(c_text()),
                         )
                         .truncate(),
                     )
                     .on_hover_text(sd.browser.cwd.display().to_string());
                 });
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(tr(lang, "File:", "Файл:")).color(MUTED));
+                    ui.label(RichText::new(tr(lang, "File:", "Файл:")).color(c_muted()));
                     let fresp = ui.add(
                         egui::TextEdit::singleline(&mut sd.filename)
                             .desired_width(340.0)
@@ -10397,14 +10582,14 @@ impl App {
                         ui.label(
                             RichText::new(tr(lang, "Target:", "Куда:"))
                                 .size(11.5)
-                                .color(MUTED),
+                                .color(c_muted()),
                         );
                         ui.add(
                             egui::Label::new(
                                 RichText::new(target.display().to_string())
                                     .monospace()
                                     .size(11.5)
-                                    .color(MUTED),
+                                    .color(c_muted()),
                             )
                             .truncate(),
                         )
@@ -10418,12 +10603,12 @@ impl App {
                             "A file with this name already exists — press Overwrite to replace it, or change the name.",
                             "Файл с таким именем уже существует — нажмите «Перезаписать» или измените имя.",
                         ))
-                        .color(AMBER)
+                        .color(c_amber())
                         .size(12.0),
                     );
                 }
                 if let Some(err) = &sd.error {
-                    ui.label(RichText::new(err).color(ERR_RED).size(12.0));
+                    ui.label(RichText::new(err).color(c_err_red()).size(12.0));
                 }
                 ui.horizontal_wrapped(|ui| {
                     let label = if sd.overwrite_prompt {
@@ -10440,11 +10625,11 @@ impl App {
                             enabled,
                             egui::Button::new(
                                 RichText::new(format!("  {label}  "))
-                                    .color(Color32::from_rgb(8, 22, 36)),
+                                    .color(on_accent()),
                             )
-                            .fill(if sd.overwrite_prompt { AMBER } else { ACCENT })
+                            .fill(if sd.overwrite_prompt { c_amber() } else { c_accent() })
                             .stroke(Stroke::NONE)
-                            .corner_radius(6)
+                            .corner_radius(if win98_theme() { 0.0 } else { 6.0 })
                             .min_size(vec2(132.0, 28.0)),
                         )
                         .clicked()
@@ -10471,7 +10656,7 @@ impl App {
                             "Enter — сохранить · клик по файлу подставляет имя · двойной клик по папке открывает её.",
                         ))
                         .size(10.5)
-                        .color(MUTED),
+                        .color(c_muted()),
                     );
                 });
                 ui.separator();
@@ -10865,18 +11050,18 @@ fn sim_warnings(ui: &mut Ui, warnings: &[String]) {
     Frame::default()
         .fill(Color32::from_rgba_unmultiplied(251, 191, 36, 18))
         .stroke(Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(251, 191, 36, 90)))
-        .corner_radius(6)
+        .corner_radius(if win98_theme() { 0.0 } else { 6.0 })
         .inner_margin(Margin::symmetric(8, 6))
         .show(ui, |ui| {
-            ui.label(RichText::new("Warnings").size(11.5).color(AMBER).strong());
+            ui.label(RichText::new("Warnings").size(11.5).color(c_amber()).strong());
             for w in warnings.iter().take(8) {
-                ui.label(RichText::new(format!("• {w}")).size(11.0).color(MUTED));
+                ui.label(RichText::new(format!("• {w}")).size(11.0).color(c_muted()));
             }
             if warnings.len() > 8 {
                 ui.label(
                     RichText::new(format!("… and {} more", warnings.len() - 8))
                         .size(11.0)
-                        .color(MUTED),
+                        .color(c_muted()),
                 );
             }
         });
@@ -10915,7 +11100,7 @@ fn draw_scope_plot(
     ];
     let n = cap.time.len().min(cap.channels.iter().filter_map(|c| c.as_ref().map(|v| v.len())).min().unwrap_or(cap.time.len()));
     if n < 2 {
-        ui.label(RichText::new(tr(lang, "No samples captured.", "Нет отсчётов.")).color(MUTED));
+        ui.label(RichText::new(tr(lang, "No samples captured.", "Нет отсчётов.")).color(c_muted()));
         return;
     }
     // Trigger search: first crossing in the selected edge direction.
@@ -10943,11 +11128,11 @@ fn draw_scope_plot(
     let height = 300.0;
     let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, CornerRadius::same(10), Color32::from_rgb(8, 14, 24));
+    painter.rect_filled(rect, radius_px(10.0), Color32::from_rgb(8, 14, 24));
     painter.rect_stroke(
         rect,
-        CornerRadius::same(10),
-        Stroke::new(1.0_f32, BORDER),
+        radius_px(10.0),
+        Stroke::new(1.0_f32, c_border()),
         StrokeKind::Inside,
     );
     let plot = Rect::from_min_max(
@@ -11027,7 +11212,7 @@ fn draw_scope_plot(
             Align2::RIGHT_CENTER,
             format!("{v:.2}"),
             FontId::monospace(10.0),
-            MUTED,
+            c_muted(),
         );
     }
     for i in 0..=4 {
@@ -11039,7 +11224,7 @@ fn draw_scope_plot(
             Align2::CENTER_TOP,
             format!("{:.4}", t),
             FontId::monospace(10.0),
-            MUTED,
+            c_muted(),
         );
     }
     painter.text(
@@ -11047,14 +11232,14 @@ fn draw_scope_plot(
         Align2::LEFT_CENTER,
         "V",
         FontId::monospace(10.0),
-        MUTED,
+        c_muted(),
     );
     painter.text(
         pos2(rect.right() - 8.0, rect.bottom() - 5.0),
         Align2::RIGHT_BOTTOM,
         "t, s",
         FontId::monospace(10.0),
-        MUTED,
+        c_muted(),
     );
     // Trigger level line / marker.
     if trigger_channel > 0 {
@@ -11068,14 +11253,14 @@ fn draw_scope_plot(
         if triggered {
             painter.line_segment(
                 [pos2(plot.left(), plot.top()), pos2(plot.left(), plot.bottom())],
-                Stroke::new(1.2_f32, AMBER),
+                Stroke::new(1.2_f32, c_amber()),
             );
             painter.text(
                 pos2(plot.left() + 4.0, plot.top() + 4.0),
                 Align2::LEFT_TOP,
                 "T",
                 FontId::monospace(10.0),
-                AMBER,
+                c_amber(),
             );
         }
     }
@@ -11105,7 +11290,7 @@ fn draw_scope_plot(
             Align2::CENTER_CENTER,
             tr(lang, "Select a connected channel above", "Выберите подключённый канал выше"),
             FontId::proportional(13.0),
-            MUTED,
+            c_muted(),
         );
         return;
     }
@@ -11141,7 +11326,7 @@ fn draw_scope_plot(
                 Align2::LEFT_BOTTOM,
                 text,
                 FontId::monospace(10.0),
-                TEXT,
+                c_text(),
             );
         }
     }
@@ -11161,27 +11346,27 @@ fn draw_tran_panel(
     }
     if res.node_voltages.len() > 1 {
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Traces:").size(11.5).color(MUTED));
+            ui.label(RichText::new("Traces:").size(11.5).color(c_muted()));
             for n in 1..res.node_voltages.len() {
                 let label = names.get(n).cloned().unwrap_or_else(|| format!("N{n}"));
                 let col = trace_color(n);
-                let color = if show[n] { col } else { MUTED };
+                let color = if show[n] { col } else { c_muted() };
                 ui.checkbox(&mut show[n], RichText::new(label).size(11.5).color(color));
             }
         });
     } else {
-        ui.label(RichText::new("No non-ground nodes.").color(MUTED));
+        ui.label(RichText::new("No non-ground nodes.").color(c_muted()));
     }
     ui.add_space(4.0);
     let height = 250.0f32;
     let width = ui.available_width().max(240.0);
     let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, CornerRadius::same(8), Color32::from_rgb(15, 20, 28));
+    painter.rect_filled(rect, radius_px(8.0), Color32::from_rgb(15, 20, 28));
     painter.rect_stroke(
         rect,
-        CornerRadius::same(8),
-        Stroke::new(1.0_f32, BORDER),
+        radius_px(8.0),
+        Stroke::new(1.0_f32, c_border()),
         StrokeKind::Inside,
     );
     let plot = Rect::from_min_max(
@@ -11230,7 +11415,7 @@ fn draw_tran_panel(
             Align2::RIGHT_CENTER,
             format!("{v:.3}"),
             FontId::monospace(10.0),
-            MUTED,
+            c_muted(),
         );
         let t = t_end * frac;
         let x = plot.left() + frac as f32 * plot.width();
@@ -11243,7 +11428,7 @@ fn draw_tran_panel(
             Align2::CENTER_TOP,
             format!("{t:.4}"),
             FontId::monospace(10.0),
-            MUTED,
+            c_muted(),
         );
     }
     // Zero line.
@@ -11271,14 +11456,14 @@ fn draw_tran_panel(
         Align2::RIGHT_BOTTOM,
         "t, s",
         FontId::monospace(10.0),
-        MUTED,
+        c_muted(),
     );
     painter.text(
         pos2(rect.left() + 8.0, rect.top() + 4.0),
         Align2::LEFT_TOP,
         "V",
         FontId::monospace(10.0),
-        MUTED,
+        c_muted(),
     );
     if selected.is_empty() {
         painter.text(
@@ -11286,7 +11471,7 @@ fn draw_tran_panel(
             Align2::CENTER_CENTER,
             "Select a trace above",
             FontId::proportional(13.0),
-            MUTED,
+            c_muted(),
         );
     }
     ui.add_space(6.0);
@@ -11300,7 +11485,7 @@ fn draw_tran_panel(
                     res.steps, res.iterations
                 ))
                 .size(11.5)
-                .color(MUTED),
+                .color(c_muted()),
             );
             if !res.meters.is_empty() {
                 for m in &res.meters {
@@ -11317,7 +11502,7 @@ fn draw_tran_panel(
                         ))
                         .monospace()
                         .size(11.0)
-                        .color(MUTED),
+                        .color(c_muted()),
                     );
                 }
             }
@@ -11333,7 +11518,7 @@ const UNIT_F: &[(&str, i64)] = &[("Hz", 0), ("kHz", 1), ("MHz", 2), ("GHz", 3)];
 
 fn value_drag(ui: &mut Ui, label: &str, value: &mut f64) {
     ui.horizontal(|ui| {
-        ui.label(RichText::new(label).color(MUTED));
+        ui.label(RichText::new(label).color(c_muted()));
         ui.add(egui::DragValue::new(value).speed(0.01).max_decimals(6));
     });
 }
@@ -11345,7 +11530,7 @@ fn unit_combo(ui: &mut Ui, id: &str, code: &mut i64, options: &[(&str, i64)]) {
         .map(|(n, _)| *n)
         .unwrap_or("?");
     ui.horizontal(|ui| {
-        ui.label(RichText::new("Unit:").color(MUTED));
+        ui.label(RichText::new("Unit:").color(c_muted()));
         egui::ComboBox::from_id_salt(id)
             .selected_text(current)
             .width(72.0)
@@ -11361,18 +11546,6 @@ fn unit_combo(ui: &mut Ui, id: &str, code: &mut i64, options: &[(&str, i64)]) {
 // Shared chrome for the custom Word Generator / Logic Analyzer frames and the
 // compact helper widgets (cards, LEDs, bit fields, buttons) used by instruments.
 
-const CARD_BG: Color32 = Color32::from_rgb(28, 33, 43);
-const FIELD_BG: Color32 = Color32::from_rgb(15, 19, 26);
-const FIELD_BORDER: Color32 = Color32::from_rgb(52, 64, 82);
-const BTN_BG: Color32 = Color32::from_rgb(36, 44, 58);
-const BTN_HOVER: Color32 = Color32::from_rgb(48, 61, 79);
-const WIN_BG: Color32 = Color32::from_rgb(22, 26, 34);
-const WIN_HEADER: Color32 = Color32::from_rgb(30, 36, 47);
-const PLOT_BG: Color32 = Color32::from_rgb(12, 16, 22);
-const PLOT_GRID: Color32 = Color32::from_rgb(38, 46, 60);
-const TRACE_CYAN: Color32 = Color32::from_rgb(56, 189, 248);
-const CURSOR_RED: Color32 = Color32::from_rgb(251, 113, 133);
-const CURSOR_BLUE: Color32 = Color32::from_rgb(96, 165, 250);
 const WG_DEFAULT_SIZE: [f32; 2] = [380.0, 400.0];
 const WG_MIN_SIZE: [f32; 2] = [340.0, 330.0];
 const LA_DEFAULT_SIZE: [f32; 2] = [440.0, 340.0];
@@ -11412,26 +11585,26 @@ fn clamp_window_pos_to_screen(screen: Rect, pos: Pos2, size: Vec2) -> Pos2 {
 fn modern_scope<R>(ui: &mut Ui, f: impl FnOnce(&mut Ui) -> R) -> R {
     ui.scope(|ui| {
         let v = ui.visuals_mut();
-        v.override_text_color = Some(TEXT);
-        v.extreme_bg_color = FIELD_BG;
-        v.panel_fill = WIN_BG;
-        v.window_fill = WIN_BG;
-        v.faint_bg_color = PANEL_HI;
-        v.widgets.inactive.bg_fill = BTN_BG;
-        v.widgets.inactive.weak_bg_fill = BTN_BG;
-        v.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT);
-        v.widgets.hovered.bg_fill = BTN_HOVER;
-        v.widgets.hovered.weak_bg_fill = BTN_HOVER;
-        v.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, TEXT);
-        v.widgets.active.bg_fill = ACCENT_DIM;
-        v.widgets.active.weak_bg_fill = ACCENT_DIM;
-        v.widgets.active.fg_stroke = Stroke::new(1.0_f32, TEXT);
-        v.widgets.open.bg_fill = ACCENT_DIM;
-        v.widgets.open.weak_bg_fill = ACCENT_DIM;
-        v.selection.bg_fill = ACCENT_DIM;
-        v.selection.stroke = Stroke::new(1.0_f32, ACCENT);
-        v.window_stroke = Stroke::new(1.0_f32, BORDER);
-        v.window_corner_radius = CornerRadius::same(10);
+        v.override_text_color = Some(c_text());
+        v.extreme_bg_color = c_field_bg();
+        v.panel_fill = c_win_bg();
+        v.window_fill = c_win_bg();
+        v.faint_bg_color = c_panel_hi();
+        v.widgets.inactive.bg_fill = c_btn_bg();
+        v.widgets.inactive.weak_bg_fill = c_btn_bg();
+        v.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, c_text());
+        v.widgets.hovered.bg_fill = c_btn_hover();
+        v.widgets.hovered.weak_bg_fill = c_btn_hover();
+        v.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, c_text());
+        v.widgets.active.bg_fill = c_accent_dim();
+        v.widgets.active.weak_bg_fill = c_accent_dim();
+        v.widgets.active.fg_stroke = Stroke::new(1.0_f32, c_text());
+        v.widgets.open.bg_fill = c_accent_dim();
+        v.widgets.open.weak_bg_fill = c_accent_dim();
+        v.selection.bg_fill = c_accent_dim();
+        v.selection.stroke = Stroke::new(1.0_f32, c_accent());
+        v.window_stroke = Stroke::new(1.0_f32, c_border());
+        v.window_corner_radius = radius_px(10.0);
         ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
         ui.spacing_mut().button_padding = vec2(8.0, 3.0);
         ui.spacing_mut().interact_size.y = 22.0;
@@ -11441,17 +11614,24 @@ fn modern_scope<R>(ui: &mut Ui, f: impl FnOnce(&mut Ui) -> R) -> R {
 }
 
 fn modern_window_frame() -> Frame {
-    Frame::default()
-        .fill(WIN_BG)
-        .stroke(Stroke::new(1.0_f32, BORDER))
-        .corner_radius(12)
-        .inner_margin(Margin::same(0))
-        .shadow(egui::epaint::Shadow {
+    let frame = Frame::default()
+        .fill(c_win_bg())
+        .stroke(Stroke::new(
+            1.0_f32,
+            if win98_theme() { Color32::from_rgb(0, 0, 0) } else { c_border() },
+        ))
+        .corner_radius(if win98_theme() { 0.0 } else { 12.0 })
+        .inner_margin(Margin::same(0));
+    if win98_theme() {
+        frame
+    } else {
+        frame.shadow(egui::epaint::Shadow {
             offset: [0, 10],
             blur: 30,
             spread: 0,
             color: Color32::from_black_alpha(140),
         })
+    }
 }
 
 /// Modern floating-window title bar: drag to move, accent icon, tag pill, close button.
@@ -11484,33 +11664,34 @@ fn modern_titlebar(
         pos.y += d.y;
     }
     let p = ui.painter_at(rect);
-    p.rect_filled(
-        rect,
+    let header_radius = if win98_theme() {
+        CornerRadius::ZERO
+    } else {
         CornerRadius {
             nw: 11,
             ne: 11,
             sw: 0,
             se: 0,
-        },
-        WIN_HEADER,
-    );
+        }
+    };
+    p.rect_filled(rect, header_radius, c_win_header());
     p.line_segment(
         [
             pos2(rect.left() + 1.0, rect.bottom() - 0.5),
             pos2(rect.right() - 1.0, rect.bottom() - 0.5),
         ],
-        Stroke::new(1.0_f32, BORDER),
+        Stroke::new(1.0_f32, c_border()),
     );
     // Accent instrument icon.
     let icon = Rect::from_min_size(
         pos2(rect.left() + 12.0, rect.center().y - 9.0),
         vec2(18.0, 18.0),
     );
-    p.rect_filled(icon, 6.0, ACCENT_DIM);
+    p.rect_filled(icon, radius_px(6.0), c_accent_dim());
     p.rect_stroke(
         icon,
-        6.0,
-        Stroke::new(1.0_f32, ACCENT),
+        radius_px(6.0),
+        Stroke::new(1.0_f32, c_accent()),
         StrokeKind::Inside,
     );
     let wave = vec![
@@ -11521,13 +11702,13 @@ fn modern_titlebar(
         pos2(icon.left() + 12.5, icon.center().y + 4.0),
         pos2(icon.left() + 17.0, icon.center().y + 4.0),
     ];
-    p.add(Shape::line(wave, Stroke::new(1.5_f32, ACCENT)));
+    p.add(Shape::line(wave, Stroke::new(1.5_f32, c_accent())));
     // Title text.
     let title_pos = pos2(icon.right() + 10.0, rect.center().y - 1.0);
-    let galley = p.layout_no_wrap(title.to_string(), FontId::proportional(13.5), TEXT);
+    let galley = p.layout_no_wrap(title.to_string(), FontId::proportional(13.5), titlebar_text());
     let tw = galley.size().x;
     let th = galley.size().y;
-    p.galley(pos2(title_pos.x, rect.center().y - th / 2.0 - 1.0), galley, TEXT);
+    p.galley(pos2(title_pos.x, rect.center().y - th / 2.0 - 1.0), galley, titlebar_text());
     // Small uppercase pill after the title.
     if !tag.is_empty() {
         let tag_x = title_pos.x + tw + 10.0;
@@ -11537,11 +11718,15 @@ fn modern_titlebar(
                 pos2(tag_x, rect.center().y - 8.0),
                 vec2(tag_w, 16.0),
             );
-            p.rect_filled(tr, 8.0, Color32::from_rgb(24, 32, 44));
+            p.rect_filled(
+                tr,
+                radius_px(8.0),
+                if win98_theme() { c_panel_hi() } else { Color32::from_rgb(24, 32, 44) },
+            );
             p.rect_stroke(
                 tr,
-                8.0,
-                Stroke::new(0.8_f32, BORDER),
+                radius_px(8.0),
+                Stroke::new(0.8_f32, c_border()),
                 StrokeKind::Inside,
             );
             p.text(
@@ -11549,7 +11734,7 @@ fn modern_titlebar(
                 Align2::CENTER_CENTER,
                 tag,
                 FontId::proportional(9.0),
-                MUTED,
+                if win98_theme() { c_text() } else { c_muted() },
             );
         }
     }
@@ -11560,12 +11745,16 @@ fn modern_titlebar(
         Sense::click(),
     );
     if xresp.hovered() {
-        p.rect_filled(xr, 7.0, Color32::from_rgb(78, 42, 48));
+        p.rect_filled(
+            xr,
+            radius_px(7.0),
+            if win98_theme() { Color32::from_rgb(128, 0, 0) } else { Color32::from_rgb(78, 42, 48) },
+        );
     }
     let xcol = if xresp.hovered() {
-        Color32::from_rgb(255, 214, 214)
+        if win98_theme() { Color32::WHITE } else { Color32::from_rgb(255, 214, 214) }
     } else {
-        MUTED
+        titlebar_text()
     };
     let c = xr.center();
     p.line_segment(
@@ -11692,9 +11881,9 @@ fn modern_window_body<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
 
 fn modern_card<R>(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
     Frame::default()
-        .fill(CARD_BG)
-        .stroke(Stroke::new(1.0_f32, BORDER))
-        .corner_radius(10)
+        .fill(c_card_bg())
+        .stroke(Stroke::new(1.0_f32, c_border()))
+        .corner_radius(if win98_theme() { 0.0 } else { 10.0 })
         .inner_margin(Margin::same(6))
         .show(ui, |ui| {
             ui.vertical(|ui| {
@@ -11703,7 +11892,7 @@ fn modern_card<R>(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui) -> R) -> R
                         RichText::new(title.to_uppercase())
                             .size(9.5)
                             .strong()
-                            .color(MUTED),
+                            .color(c_muted()),
                     );
                     ui.add_space(1.0);
                 }
@@ -11730,17 +11919,17 @@ fn modern_button_raw(
         } else if hovered {
             Color32::from_rgb(103, 215, 255)
         } else {
-            ACCENT
+            c_accent()
         };
         (f, Stroke::new(1.0_f32, f), Color32::from_rgb(8, 20, 30))
     } else if active {
-        (ACCENT_DIM, Stroke::new(1.0_f32, ACCENT), ACCENT)
+        (c_accent_dim(), Stroke::new(1.0_f32, c_accent()), c_accent())
     } else if pressed {
-        (ACCENT_DIM, Stroke::new(1.0_f32, ACCENT), TEXT)
+        (c_accent_dim(), Stroke::new(1.0_f32, c_accent()), c_text())
     } else if hovered {
-        (BTN_HOVER, Stroke::new(1.0_f32, Color32::from_rgb(78, 96, 120)), TEXT)
+        (c_btn_hover(), Stroke::new(1.0_f32, Color32::from_rgb(78, 96, 120)), c_text())
     } else {
-        (BTN_BG, Stroke::new(1.0_f32, BORDER), TEXT)
+        (c_btn_bg(), Stroke::new(1.0_f32, c_border()), c_text())
     };
     let p = ui.painter_at(rect);
     p.rect(rect, 7.0, fill, stroke, StrokeKind::Inside);
@@ -11772,10 +11961,10 @@ fn ewb_static_field(ui: &mut Ui, text: &str, width: f32) -> egui::Response {
     p.rect(
         rect,
         6.0,
-        FIELD_BG,
+        c_field_bg(),
         Stroke::new(
             1.0_f32,
-            if resp.hovered() { Color32::from_rgb(78, 96, 120) } else { FIELD_BORDER },
+            if resp.hovered() { Color32::from_rgb(78, 96, 120) } else { c_field_border() },
         ),
         StrokeKind::Inside,
     );
@@ -11784,16 +11973,16 @@ fn ewb_static_field(ui: &mut Ui, text: &str, width: f32) -> egui::Response {
         Align2::LEFT_CENTER,
         text,
         FontId::monospace(12.5),
-        TEXT,
+        c_text(),
     );
     resp
 }
 
 fn ewb_edit_field(ui: &mut Ui, text: &mut String, width: f32) -> egui::Response {
     let out = Frame::default()
-        .fill(FIELD_BG)
-        .stroke(Stroke::new(1.0_f32, FIELD_BORDER))
-        .corner_radius(6)
+        .fill(c_field_bg())
+        .stroke(Stroke::new(1.0_f32, c_field_border()))
+        .corner_radius(if win98_theme() { 0.0 } else { 6.0 })
         .inner_margin(Margin::symmetric(8, 3))
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing = vec2(4.0, 2.0);
@@ -11802,14 +11991,14 @@ fn ewb_edit_field(ui: &mut Ui, text: &mut String, width: f32) -> egui::Response 
                     .desired_width((width - 33.0).max(20.0))
                     .font(FontId::monospace(13.0))
                     .frame(false)
-                    .text_color(TEXT),
+                    .text_color(c_text()),
             )
         });
     if out.inner.has_focus() {
         ui.painter().rect_stroke(
             out.response.rect,
             6.0,
-            Stroke::new(1.2_f32, ACCENT),
+            Stroke::new(1.2_f32, c_accent()),
             StrokeKind::Inside,
         );
     }
@@ -11820,11 +12009,11 @@ fn ewb_wave_button(ui: &mut Ui, sine: bool, active: bool) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(32.0, 26.0), Sense::click());
     let hovered = resp.hovered();
     let (fill, border, ink) = if active {
-        (ACCENT_DIM, ACCENT, ACCENT)
+        (c_accent_dim(), c_accent(), c_accent())
     } else if hovered {
-        (BTN_HOVER, Color32::from_rgb(78, 96, 120), TEXT)
+        (c_btn_hover(), Color32::from_rgb(78, 96, 120), c_text())
     } else {
-        (BTN_BG, BORDER, MUTED)
+        (c_btn_bg(), c_border(), c_muted())
     };
     let p = ui.painter_at(rect);
     p.rect(rect, 7.0, fill, Stroke::new(1.0_f32, border), StrokeKind::Inside);
@@ -11856,8 +12045,8 @@ fn ewb_binary_field(ui: &mut Ui, word: u16, width: f32) -> Option<u16> {
     p.rect(
         rect,
         6.0,
-        FIELD_BG,
-        Stroke::new(1.0_f32, FIELD_BORDER),
+        c_field_bg(),
+        Stroke::new(1.0_f32, c_field_border()),
         StrokeKind::Inside,
     );
     let cell_w = ((width - 14.0) / 16.0).clamp(7.0, 12.0);
@@ -11873,14 +12062,14 @@ fn ewb_binary_field(ui: &mut Ui, word: u16, width: f32) -> Option<u16> {
             .interact(dr, ui.id().with(("binbit", i)), Sense::click())
             .on_hover_text(format!("Bit {bit} — click to toggle"));
         if resp.hovered() {
-            p.rect_filled(dr, 3.0, BTN_HOVER);
+            p.rect_filled(dr, 3.0, c_btn_hover());
         }
         p.text(
             dr.center(),
             Align2::CENTER_CENTER,
             if on { "1" } else { "0" },
             FontId::monospace(11.5),
-            if on { ACCENT } else { MUTED },
+            if on { c_accent() } else { c_muted() },
         );
         if resp.clicked() {
             changed = Some(word ^ (1 << bit));
@@ -11896,24 +12085,24 @@ fn ewb_spin(ui: &mut Ui) -> Option<i32> {
     p.rect(
         rect,
         6.0,
-        FIELD_BG,
-        Stroke::new(1.0_f32, FIELD_BORDER),
+        c_field_bg(),
+        Stroke::new(1.0_f32, c_field_border()),
         StrokeKind::Inside,
     );
     let mid = rect.center().y;
     p.line_segment(
         [pos2(rect.left() + 4.0, mid), pos2(rect.right() - 4.0, mid)],
-        Stroke::new(1.0_f32, BORDER),
+        Stroke::new(1.0_f32, c_border()),
     );
     let up = Rect::from_min_size(rect.min, vec2(rect.width(), rect.height() * 0.5));
     let dn = Rect::from_min_size(pos2(rect.left(), mid), vec2(rect.width(), rect.height() * 0.5));
     let ru = ui.interact(up, ui.id().with("ewb_spin_up"), Sense::click());
     let rd = ui.interact(dn, ui.id().with("ewb_spin_down"), Sense::click());
     if ru.hovered() {
-        p.rect_filled(up.shrink(1.0), 5.0, BTN_HOVER);
+        p.rect_filled(up.shrink(1.0), 5.0, c_btn_hover());
     }
     if rd.hovered() {
-        p.rect_filled(dn.shrink(1.0), 5.0, BTN_HOVER);
+        p.rect_filled(dn.shrink(1.0), 5.0, c_btn_hover());
     }
     let c = ru.rect.center();
     p.add(Shape::convex_polygon(
@@ -11922,7 +12111,7 @@ fn ewb_spin(ui: &mut Ui) -> Option<i32> {
             pos2(c.x + 3.5, c.y + 2.5),
             pos2(c.x, c.y - 2.5),
         ],
-        if ru.hovered() { ACCENT } else { TEXT },
+        if ru.hovered() { c_accent() } else { c_text() },
         Stroke::NONE,
     ));
     let c = rd.rect.center();
@@ -11932,7 +12121,7 @@ fn ewb_spin(ui: &mut Ui) -> Option<i32> {
             pos2(c.x + 3.5, c.y - 2.5),
             pos2(c.x, c.y + 2.5),
         ],
-        if rd.hovered() { ACCENT } else { TEXT },
+        if rd.hovered() { c_accent() } else { c_text() },
         Stroke::NONE,
     ));
     if ru.clicked() {
@@ -11954,7 +12143,7 @@ fn ewb_led(ui: &mut Ui, on: bool) -> egui::Response {
         p.circle(c, 5.5, Color32::TRANSPARENT, Stroke::new(1.0_f32, Color32::from_rgb(255, 160, 160)));
         p.circle(c - vec2(1.7, 1.7), 1.3, Color32::from_rgba_unmultiplied(255, 255, 255, 190), Stroke::NONE);
     } else {
-        p.circle(c, 5.5, FIELD_BG, Stroke::NONE);
+        p.circle(c, 5.5, c_field_bg(), Stroke::NONE);
         p.circle(
             c,
             5.5,
@@ -11976,18 +12165,18 @@ fn ewb_radio(ui: &mut Ui, on: bool) -> egui::Response {
     let p = ui.painter_at(rect);
     let track = Rect::from_center_size(rect.center(), vec2(28.0, 16.0));
     let (bg, border) = if on {
-        (Color32::from_rgb(18, 70, 92), ACCENT)
+        (Color32::from_rgb(18, 70, 92), c_accent())
     } else if resp.hovered() {
-        (BTN_HOVER, Color32::from_rgb(78, 96, 120))
+        (c_btn_hover(), Color32::from_rgb(78, 96, 120))
     } else {
-        (FIELD_BG, FIELD_BORDER)
+        (c_field_bg(), c_field_border())
     };
     p.rect(track, 8.0, bg, Stroke::new(1.0_f32, border), StrokeKind::Inside);
     let knob_x = if on { track.right() - 8.0 } else { track.left() + 8.0 };
     p.circle(
         pos2(knob_x, track.center().y),
         5.2,
-        if on { Color32::WHITE } else { MUTED },
+        if on { Color32::WHITE } else { c_muted() },
         Stroke::NONE,
     );
     if resp.hovered() {
@@ -12022,10 +12211,10 @@ fn draw_empty_state(
         + if samples_visible.is_empty() { 0.0 } else { 22.0 })
     .min((rect.height() - 24.0).max(260.0));
     let card = Rect::from_center_size(center, Vec2::new(card_w, card_h));
-    painter.rect_filled(card, CornerRadius::same(16), Color32::WHITE);
+    painter.rect_filled(card, radius_px(16.0), Color32::WHITE);
     painter.rect_stroke(
         card,
-        CornerRadius::same(16),
+        radius_px(16.0),
         Stroke::new(1.0_f32, Color32::from_rgb(219, 226, 236)),
         StrokeKind::Inside,
     );
@@ -12054,10 +12243,10 @@ fn draw_empty_state(
     );
     child.add_space(12.0);
     let btn = child.add(
-        egui::Button::new(RichText::new(tr(lang, "  Open file…  ", "  Открыть файл…  ")).size(15.0).color(Color32::from_rgb(8, 22, 36)))
-            .fill(ACCENT)
+        egui::Button::new(RichText::new(tr(lang, "  Open file…  ", "  Открыть файл…  ")).size(15.0).color(on_accent()))
+            .fill(c_accent())
             .stroke(Stroke::NONE)
-            .corner_radius(8),
+            .corner_radius(if win98_theme() { 0.0 } else { 8.0 }),
     );
     if btn.clicked() {
         *open_request = true;
@@ -12087,7 +12276,7 @@ fn draw_empty_state(
                 )
                 .fill(Color32::from_rgb(238, 245, 253))
                 .stroke(Stroke::new(1.0_f32, Color32::from_rgb(206, 224, 244)))
-                .corner_radius(6),
+                .corner_radius(if win98_theme() { 0.0 } else { 6.0 }),
             );
             if resp.clicked() {
                 chosen = Some(path.clone());
@@ -12116,7 +12305,7 @@ fn draw_empty_state(
                 )
                 .fill(Color32::from_rgb(238, 245, 253))
                 .stroke(Stroke::new(1.0_f32, Color32::from_rgb(206, 224, 244)))
-                .corner_radius(6),
+                .corner_radius(if win98_theme() { 0.0 } else { 6.0 }),
             );
             if resp.clicked() {
                 chosen = Some(path.clone());
@@ -12136,10 +12325,10 @@ fn draw_grid(painter: &egui::Painter, rect: Rect, xf: &Xf, step: f32) {
     let minor = step.max(1.0);
     let major = minor * 5.0;
     if minor * xf.zoom >= 6.5 {
-        draw_grid_lines(painter, rect, xf, x0, x1, y0, y1, minor, GRID_MINOR, 1.0);
+        draw_grid_lines(painter, rect, xf, x0, x1, y0, y1, minor, c_grid_minor(), 1.0);
     }
     if major * xf.zoom >= 6.0 {
-        draw_grid_lines(painter, rect, xf, x0, x1, y0, y1, major, GRID_MAJOR, 1.0);
+        draw_grid_lines(painter, rect, xf, x0, x1, y0, y1, major, c_grid_major(), 1.0);
     }
 }
 
@@ -12221,14 +12410,14 @@ fn screen_bbox_hits(pts: &[Pos2], clip: Rect) -> bool {
 
 fn color_swatch(ui: &mut Ui, color: Color32, selected: bool, tooltip: &str) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::click());
-    let radius = CornerRadius::same(6);
+    let radius = radius_px(6.0);
     ui.painter().rect_filled(rect, radius, color);
     let border = if selected {
-        ACCENT
+        c_accent()
     } else if resp.hovered() {
         Color32::WHITE
     } else {
-        BORDER
+        c_border()
     };
     ui.painter().rect_stroke(
         rect,
@@ -12251,7 +12440,7 @@ fn badge(ui: &mut Ui, text: &str, color: Color32) {
             Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 110),
         ))
         .inner_margin(Margin::symmetric(6, 2))
-        .corner_radius(10)
+        .corner_radius(if win98_theme() { 0.0 } else { 10.0 })
         .show(ui, |ui| {
             ui.label(RichText::new(text).size(10.5).color(color).strong());
         });
@@ -12265,7 +12454,7 @@ fn palette_tooltip_ui(
     gost: bool,
 ) {
     ui.set_max_width(260.0);
-    ui.label(RichText::new(label).size(13.0).strong().color(TEXT));
+    ui.label(RichText::new(label).size(13.0).strong().color(c_text()));
     ui.add_space(4.0);
     let (rect, _) = ui.allocate_exact_size(vec2(184.0, 88.0), Sense::hover());
     let p = ui.painter_at(rect);
@@ -12273,7 +12462,7 @@ fn palette_tooltip_ui(
     p.rect_stroke(
         rect,
         6.0,
-        Stroke::new(1.0_f32, BORDER),
+        Stroke::new(1.0_f32, c_border()),
         StrokeKind::Inside,
     );
     let mut tmp = Schematic::default();
@@ -12311,7 +12500,7 @@ fn palette_tooltip_ui(
         symbols::draw_component(&pctx, &tmp, c, false, false);
     }
     ui.add_space(4.0);
-    ui.label(RichText::new(hint).size(11.0).color(MUTED));
+    ui.label(RichText::new(hint).size(11.0).color(c_muted()));
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -12326,7 +12515,7 @@ fn palette_chip(
 ) -> egui::Response {
     let text_w = ui
         .fonts(|f| {
-            f.layout_no_wrap(label.to_string(), FontId::proportional(12.0), TEXT)
+            f.layout_no_wrap(label.to_string(), FontId::proportional(12.0), c_text())
                 .size()
                 .x
         });
@@ -12337,13 +12526,13 @@ fn palette_chip(
     let hovered = resp.hovered();
     let pressed = resp.is_pointer_button_down_on() || resp.dragged();
     let (fill, stroke) = if active {
-        (ACCENT_DIM, Stroke::new(1.0_f32, ACCENT))
+        (c_accent_dim(), Stroke::new(1.0_f32, c_accent()))
     } else if pressed {
-        (ACCENT_DIM, Stroke::new(1.0_f32, ACCENT))
+        (c_accent_dim(), Stroke::new(1.0_f32, c_accent()))
     } else if hovered {
-        (PANEL_HOVER, Stroke::new(1.0_f32, Color32::from_rgb(72, 84, 104)))
+        (c_panel_hover(), Stroke::new(1.0_f32, Color32::from_rgb(72, 84, 104)))
     } else {
-        (PANEL, Stroke::new(1.0_f32, BORDER))
+        (c_panel(), Stroke::new(1.0_f32, c_border()))
     };
     let p = ui.painter();
     p.rect(rect, 6.0, fill, stroke, StrokeKind::Inside);
@@ -12353,7 +12542,7 @@ fn palette_chip(
         Align2::LEFT_CENTER,
         label,
         FontId::proportional(12.0),
-        TEXT,
+        c_text(),
     );
     if hovered {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
@@ -12498,6 +12687,217 @@ fn download_update_asset(
         .to_string();
     Ok((version, dest))
 }
+fn find_update_binary(dir: &Path, names: &[&str]) -> Option<PathBuf> {
+    let mut stack = vec![(dir.to_path_buf(), 0usize)];
+    while let Some((d, depth)) = stack.pop() {
+        if depth > 5 {
+            continue;
+        }
+        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        let mut entries: Vec<_> = rd.flatten().collect();
+        entries.sort_by_key(|e| e.file_name());
+        for e in entries {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push((p, depth + 1));
+            } else if p
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(|n| names.iter().any(|name| n.eq_ignore_ascii_case(name)))
+                .unwrap_or(false)
+            {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(not(windows))]
+fn extract_update_archive(archive: &Path, dest: &Path) -> Result<(), String> {
+    let _ = std::fs::remove_dir_all(dest);
+    std::fs::create_dir_all(dest).map_err(|e| e.to_string())?;
+    let out = std::process::Command::new("tar")
+        .arg("-xzf")
+        .arg(archive)
+        .arg("-C")
+        .arg(dest)
+        .output()
+        .map_err(|e| format!("tar is unavailable: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "cannot extract update: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn extract_update_archive(archive: &Path, dest: &Path) -> Result<(), String> {
+    let _ = std::fs::remove_dir_all(dest);
+    std::fs::create_dir_all(dest).map_err(|e| e.to_string())?;
+    let quoter = |p: &Path| p.to_string_lossy().replace('\'', "''");
+    let script = format!(
+        "Expand-Archive -LiteralPath '{}' -DestinationPath '{}' -Force",
+        quoter(archive),
+        quoter(dest)
+    );
+    let out = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .output()
+        .map_err(|e| format!("PowerShell is unavailable: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "cannot extract update: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    Ok(())
+}
+
+fn dir_is_writable(dir: &Path) -> bool {
+    if !dir.is_dir() {
+        return false;
+    }
+    let probe = dir.join(format!(".ec-write-test-{}", std::process::id()));
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+    {
+        Ok(_) => {
+            let _ = std::fs::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+fn update_target_dir(current_exe: &Path) -> Result<PathBuf, String> {
+    let exe_dir = current_exe
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| PathBuf::from("."));
+    let in_mac_bundle = cfg!(target_os = "macos")
+        && current_exe
+            .components()
+            .any(|c| c.as_os_str().to_string_lossy().ends_with(".app"));
+    if !in_mac_bundle && dir_is_writable(&exe_dir) {
+        return Ok(exe_dir);
+    }
+    let fallback = if cfg!(windows) {
+        std::env::var_os("LOCALAPPDATA")
+            .or_else(|| std::env::var_os("APPDATA"))
+            .map(PathBuf::from)
+            .map(|p| p.join("Programs").join("ElectricCraft"))
+            .or_else(|| {
+                std::env::var_os("USERPROFILE").map(|h| {
+                    PathBuf::from(h)
+                        .join("AppData")
+                        .join("Local")
+                        .join("Programs")
+                        .join("ElectricCraft")
+                })
+            })
+    } else if cfg!(target_os = "macos") {
+        std::env::var_os("HOME").map(|h| {
+            PathBuf::from(h)
+                .join("Library")
+                .join("Application Support")
+                .join("electriccraft")
+                .join("bin")
+        })
+    } else {
+        std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local").join("bin"))
+    }
+    .ok_or_else(|| "cannot determine a user-writable install directory".to_string())?;
+    std::fs::create_dir_all(&fallback)
+        .map_err(|e| format!("cannot create {}: {e}", fallback.display()))?;
+    if !dir_is_writable(&fallback) {
+        return Err(format!(
+            "install directory is not writable: {}",
+            fallback.display()
+        ));
+    }
+    Ok(fallback)
+}
+
+fn install_update_binary(src: &Path, dest: &Path) -> Result<(), String> {
+    let parent = dest
+        .parent()
+        .ok_or_else(|| format!("invalid destination: {}", dest.display()))?;
+    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    let name = dest
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "binary".to_string());
+    let tmp = parent.join(format!(".{name}.new-{}", std::process::id()));
+    std::fs::copy(src, &tmp)
+        .map_err(|e| format!("cannot stage {}: {e}", dest.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755));
+    }
+    let old = parent.join(format!(".{name}.old-{}", std::process::id()));
+    let _ = std::fs::remove_file(&old);
+    if dest.exists() {
+        std::fs::rename(dest, &old)
+            .map_err(|e| format!("cannot replace {}: {e}", dest.display()))?;
+        if let Err(e) = std::fs::rename(&tmp, dest) {
+            let _ = std::fs::rename(&old, dest);
+            let _ = std::fs::remove_file(&tmp);
+            return Err(format!("cannot install {}: {e}", dest.display()));
+        }
+        let _ = std::fs::remove_file(&old);
+    } else if let Err(e) = std::fs::rename(&tmp, dest) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("cannot install {}: {e}", dest.display()));
+    }
+    Ok(())
+}
+
+fn install_update_binaries(
+    extract_dir: &Path,
+    archive: &Path,
+    version: &str,
+) -> Result<InstalledUpdate, String> {
+    let (gui_names, cli_names): (&[&str], &[&str]) = if cfg!(windows) {
+        (&["electriccraft.exe"], &["ec.exe"])
+    } else {
+        (&["electriccraft"], &["ec"])
+    };
+    let new_gui = find_update_binary(extract_dir, gui_names)
+        .ok_or_else(|| "update archive does not contain electriccraft".to_string())?;
+    let new_cli = find_update_binary(extract_dir, cli_names);
+    let current_exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let target_dir = update_target_dir(&current_exe)?;
+    let target_gui = target_dir.join(gui_names[0]);
+    install_update_binary(&new_gui, &target_gui)?;
+    if let Some(cli) = new_cli {
+        let _ = install_update_binary(&cli, &target_dir.join(cli_names[0]));
+    }
+    let _ = std::fs::remove_dir_all(extract_dir);
+    Ok(InstalledUpdate {
+        version: version.to_string(),
+        exe: target_gui,
+        archive: archive.to_path_buf(),
+    })
+}
+
+fn cleanup_update_leftovers() {
+    let Ok(exe) = std::env::current_exe() else { return };
+    let Some(dir) = exe.parent() else { return };
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        if name.contains(".old-") || name.contains(".new-") {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
 fn open_in_browser(target: &str) {
     let target = target.to_string();
     #[cfg(target_os = "windows")]
@@ -12526,6 +12926,7 @@ fn load_window_icon() -> Option<std::sync::Arc<egui::IconData>> {
 }
 
 fn main() -> eframe::Result {
+    cleanup_update_leftovers();
     let args: Vec<String> = std::env::args().collect();
     let start_blank = args
         .iter()
@@ -14033,6 +14434,7 @@ mod tests {
         let mut app = App::fresh(None);
         let s = AppSettings {
             language: Lang::Ru,
+            theme: AppTheme::Win98,
             symbol_style: SymbolStyle::Gost,
             control_mode: ControlMode::Combined,
             show_grid: true,
@@ -14048,6 +14450,7 @@ mod tests {
         };
         app.apply_settings(&s);
         assert_eq!(app.lang, Lang::Ru);
+        assert_eq!(app.theme, AppTheme::Win98);
         assert!(app.gost_style);
         assert!(app.show_grid);
         assert!(!app.grid_snap);
@@ -14061,6 +14464,7 @@ mod tests {
         assert!(app.status.contains("Открыть"), "status is localised: {}", app.status);
         let cur = app.current_settings();
         assert_eq!(cur.language, Lang::Ru);
+        assert_eq!(cur.theme, AppTheme::Win98);
         assert_eq!(cur.symbol_style, SymbolStyle::Gost);
         assert_eq!(cur.control_mode, ControlMode::Combined);
         assert!(cur.show_grid);

@@ -4,7 +4,7 @@ Russian version: [`SUBMISSION_ru.md`](SUBMISSION_ru.md).
 
 The machine-readable metadata is in [`listing.json`](listing.json); the proposed
 Launcher catalog record is in [`launcher-entry.toml`](launcher-entry.toml).
-Both target release `v0.0.6`, which publishes Linux `.deb`/`.rpm`/`.tar.gz`,
+Both target release `v0.0.7`, which publishes Linux `.deb`/`.rpm`/`.tar.gz`,
 Windows `.msi`/`.zip`, macOS universal open-only `.dmg`/`.tar.gz` and
 `SHA256SUMS.txt`.
 
@@ -67,11 +67,11 @@ an experimental stdio MCP server.
 - Bundle id: io.github.turbososka304.electriccraft
 - Category: developer-tools
 
-Release assets (v0.0.6):
-- Linux x86_64: ElectricCraft-0.0.6-linux-x86_64.deb / .rpm / .tar.gz
-- Windows x86_64: ElectricCraft-0.0.6-windows-x86_64.msi (publisher
+Release assets (v0.0.7):
+- Linux x86_64: ElectricCraft-0.0.7-linux-x86_64.deb / .rpm / .tar.gz
+- Windows x86_64: ElectricCraft-0.0.7-windows-x86_64.msi (publisher
   TurboSosiska304, unsigned) / .zip
-- macOS universal: ElectricCraft-0.0.6-macos-universal.dmg / .tar.gz
+- macOS universal: ElectricCraft-0.0.7-macos-universal.dmg / .tar.gz
 
 macOS is intentionally OPEN-ONLY: the .app is ad-hoc signed only, without an
 Apple Developer ID or notarization. Proposed CraftApp values use

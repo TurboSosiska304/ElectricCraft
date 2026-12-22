@@ -11,7 +11,7 @@ Russian version: [`AGENTS_ru.md`](AGENTS_ru.md).
 
 ## Status
 
-Early pre-release `0.0.6`. This is not a stable release: `.ecsch`, UI behavior,
+Early pre-release `0.0.7`. This is not a stable release: `.ecsch`, UI behavior,
 CLI and the experimental MCP server may change without backward compatibility.
 Do not promise users stability or complete EWB 5.12 support.
 
@@ -62,7 +62,7 @@ dist/       built release binaries
   `values[0]` is power (W) and `values[1]` is rated voltage (V); switch `status`
   1/2 selects pin 1/pin 2.
 - User-facing UI strings need an English/Russian pair through
-  `settings::tr(lang, en, ru)`. Language, control mode, symbol style, grid,
+  `settings::tr(lang, en, ru)`. Language, theme (Dark / Win98), control mode, symbol style, grid,
   grid step, wheel zoom, fit-on-open, auto-open instruments, status bar and
   delete confirmation are saved atomically in the platform config path:
   Linux `$XDG_CONFIG_HOME/electriccraft/settings.json` / `~/.config/...`,
