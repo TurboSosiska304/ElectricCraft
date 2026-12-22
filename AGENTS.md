@@ -63,15 +63,17 @@ dist/       built release binaries
   1/2 selects pin 1/pin 2.
 - User-facing UI strings need an English/Russian pair through
   `settings::tr(lang, en, ru)`. Language, control mode, symbol style, grid,
-  snap and recent files are saved atomically in the platform config path:
+  grid step, wheel zoom, fit-on-open, auto-open instruments, status bar and
+  delete confirmation are saved atomically in the platform config path:
   Linux `$XDG_CONFIG_HOME/electriccraft/settings.json` / `~/.config/...`,
   macOS `~/Library/Application Support/electriccraft/settings.json`, Windows
   `%APPDATA%\electriccraft\settings.json` (legacy `~/.config` migration
   fallback; override with `EC_CONFIG`).
 - Project files and exports are written with `ec_core::project::write_atomic`
-  (temp file + fsync + rename); `.ecsch` ignores a leading UTF-8 BOM. Save
-  filenames reject Windows/macOS/Linux-invalid characters, trailing space/dot
-  and reserved Windows device names (`CON`, `NUL`, `COM1`, ...).
+  (temp file + fsync + atomic replace, with Windows overwrite fallback); `.ecsch`
+  ignores a leading UTF-8 BOM. Save filenames reject Windows/macOS/Linux-invalid
+  characters, trailing space/dot and reserved Windows device names (`CON`,
+  `NUL`, `COM1`, ...).
 - MCP tools run in-process through `ec-cli/src/ops.rs` (do not spawn `ec` per
   tool call); `ops` is shared with the CLI so `.ewb`/`.ecsch` behavior stays
   identical.
@@ -92,7 +94,9 @@ dist/       built release binaries
 - Wires support press-and-hold pin-to-pin drag and non-destructive detaching
   (`free_from`/`free_to` on `Wire`), preserved in `.ecsch`, ignored by
   simulation/nets and omitted from `.ewb` export. `Shift+Delete` deletes a
-  component while keeping its wires detached.
+  component while keeping its wires detached. The canvas pans with right-button
+  drag (also middle/Space+drag); `.ewb` export is a copy and never changes the
+  active `.ecsch` project path or clears its modified flag.
 - The MCP server (`ec mcp`) is an experimental preview for agent integrations.
   Documentation must explicitly state its instability; do not promise stability
   or an SLA.
@@ -120,10 +124,12 @@ dist/       built release binaries
 
 ## Release and packaging
 
-- CI: `.github/workflows/ci.yml` (tests on Linux/Windows/macOS and cross-target
-  compile checks). CD: `.github/workflows/release.yml` on `v*` tags builds Linux
+- CI: `.github/workflows/ci.yml` (tests, release build and CLI smoke tests on
+  Linux/Windows/macOS, plus cross-target `--all-targets` compile checks). CD:
+  `.github/workflows/release.yml` on `v*` tags builds Linux
   `tar.gz`/`.deb`/`.rpm`, Windows `zip`/`.msi`, macOS universal `tar.gz`/`.dmg`
-  (open-only, unsigned), `SHA256SUMS.txt`, and publishes a GitHub Release.
+  (open-only, unsigned), checksums and archive contents via
+  `scripts/verify-release.py`, and publishes a GitHub Release.
 - Before tagging, bump `[workspace.package].version` in `Cargo.toml`, run tests,
   rebuild `dist/` binaries, update `artcraft/listing.json` asset names.
 - macOS stays open-only (`mac_team = None` in `artcraft/launcher-entry.toml`)

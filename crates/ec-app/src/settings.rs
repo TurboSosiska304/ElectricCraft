@@ -65,6 +65,20 @@ pub struct AppSettings {
     pub control_mode: ControlMode,
     pub show_grid: bool,
     pub grid_snap: bool,
+    /// Editing/snapping grid step in schematic units.
+    pub grid_step: u32,
+    /// Zoom with the mouse wheel; pinch zoom still works when disabled.
+    pub scroll_zoom: bool,
+    /// Fit the schematic to the canvas when a file is opened.
+    pub fit_on_open: bool,
+    /// Automatically open Word Generator / Logic Analyzer windows found in a file.
+    pub auto_open_instruments: bool,
+    /// Show the bottom status bar with hints, zoom and cursor coordinates.
+    pub show_status_bar: bool,
+    /// Keep the left schematic browser panel expanded.
+    pub left_panel_open: bool,
+    /// Ask for confirmation before deleting components or wires.
+    pub confirm_delete: bool,
     /// Recently opened/saved schematic files, newest first.
     #[serde(default)]
     pub recent_files: Vec<PathBuf>,
@@ -78,9 +92,27 @@ impl Default for AppSettings {
             control_mode: ControlMode::default(),
             show_grid: false,
             grid_snap: true,
+            grid_step: 10,
+            scroll_zoom: true,
+            fit_on_open: true,
+            auto_open_instruments: true,
+            show_status_bar: true,
+            left_panel_open: true,
+            confirm_delete: false,
             recent_files: Vec::new(),
         }
     }
+}
+
+/// Grid step choices exposed in the Settings dialog.
+pub const GRID_STEP_CHOICES: [u32; 5] = [5, 10, 20, 25, 50];
+
+pub fn normalize_grid_step(step: u32) -> u32 {
+    GRID_STEP_CHOICES
+        .iter()
+        .copied()
+        .min_by_key(|choice| choice.abs_diff(step.clamp(1, 100)))
+        .unwrap_or(10)
 }
 
 /// Localise a string pair: `tr(lang, "English", "Русский")`.
@@ -206,30 +238,15 @@ impl AppSettings {
     }
 
     pub fn save_to(&self, path: &std::path::Path) -> Result<(), String> {
-        use std::io::Write;
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
                 std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
             }
         }
         let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
-        let file_name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .ok_or_else(|| format!("invalid settings path: {}", path.display()))?;
-        let tmp = path.with_file_name(format!(".{file_name}.tmp-{}", std::process::id()));
-        let write_result = (|| -> std::io::Result<()> {
-            let mut file = std::fs::File::create(&tmp)?;
-            file.write_all(json.as_bytes())?;
-            file.sync_all()?;
-            drop(file);
-            std::fs::rename(&tmp, path)
-        })();
-        if let Err(e) = write_result {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(format!("cannot write {}: {e}", path.display()));
-        }
-        Ok(())
+        // Reuse the same cross-platform atomic replace (with Windows overwrite
+        // fallback) as project files.
+        ec_core::project::write_atomic(path, json.as_bytes())
     }
 }
 
@@ -248,6 +265,13 @@ mod tests {
             control_mode: ControlMode::Combined,
             show_grid: true,
             grid_snap: false,
+            grid_step: 20,
+            scroll_zoom: false,
+            fit_on_open: false,
+            auto_open_instruments: false,
+            show_status_bar: false,
+            left_panel_open: false,
+            confirm_delete: true,
             recent_files: vec![PathBuf::from("/tmp/a.ewb"), PathBuf::from("/tmp/b.ecsch")],
         };
         s.save_to(&path).unwrap();
@@ -257,10 +281,20 @@ mod tests {
         assert_eq!(loaded.control_mode, ControlMode::Combined);
         assert!(loaded.show_grid);
         assert!(!loaded.grid_snap);
+        assert_eq!(loaded.grid_step, 20);
+        assert!(!loaded.scroll_zoom);
+        assert!(!loaded.fit_on_open);
+        assert!(!loaded.auto_open_instruments);
+        assert!(!loaded.show_status_bar);
+        assert!(!loaded.left_panel_open);
+        assert!(loaded.confirm_delete);
         assert_eq!(
             loaded.recent_files,
             vec![PathBuf::from("/tmp/a.ewb"), PathBuf::from("/tmp/b.ecsch")]
         );
+        assert_eq!(normalize_grid_step(18), 20);
+        assert_eq!(normalize_grid_step(1), 5);
+        assert_eq!(normalize_grid_step(80), 50);
         assert_eq!(tr(Lang::En, "Settings", "Настройки"), "Settings");
         assert_eq!(tr(Lang::Ru, "Settings", "Настройки"), "Настройки");
         // Atomic overwrite leaves valid JSON and no temp files behind.

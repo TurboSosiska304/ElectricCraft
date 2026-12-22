@@ -236,12 +236,19 @@ cargo build --release --locked
 - **Settings/language**: open Settings (`Ctrl+,`), switch to Русский — toolbar,
   browser, status/hints, Settings, Help, file/props/simulation dialogs change
   immediately; switch back to English. Restart app: language, symbol style,
-  control mode, grid and snap restore from the platform config path (Linux
-  `$XDG_CONFIG_HOME/electriccraft/settings.json` or `~/.config/...`, macOS
-  `~/Library/Application Support/electriccraft/settings.json`, Windows
-  `%APPDATA%\electriccraft\settings.json`). Restore defaults resets preferences
-  but keeps recent files. Test `EC_LANG=ru EC_GOST=1` without touching config.
-  Disable snap to place components off-grid.
+  control mode, grid, snap, grid step (5/10/20/25/50), wheel zoom, fit on open,
+  auto-open instruments, status bar and delete confirmation restore from the
+  platform config path (Linux `$XDG_CONFIG_HOME/electriccraft/settings.json` or
+  `~/.config/...`, macOS `~/Library/Application Support/electriccraft/settings.json`,
+  Windows `%APPDATA%\electriccraft\settings.json`). Restore defaults resets
+  preferences but keeps recent files. Test `EC_LANG=ru EC_GOST=1` without
+  touching config. Disable snap to place components off-grid; enable **Confirm
+  deletion** and check that Del, Shift+Del and Delete wire ask for confirmation.
+  Hold the right mouse button and drag to pan the canvas.
+- **Saving**: Save / Save As writes `.ecsch` atomically (with overwrite support on
+  Windows); Enter in the filename field confirms; Overwrite appears for an
+  existing target; Export `.ewb` writes a copy without changing the active
+  `.ecsch` path or its modified state.
 - **CLI**: `dist/ec --help`, `info EWB512/CIRCUITS/555-1.ewb`,
   `info samples/divider.ecsch`, `nets EWB512/CIRCUITS/555-1.ewb`,
   `sim samples/divider.ecsch --mode dc` (5 V),

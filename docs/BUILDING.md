@@ -29,7 +29,7 @@ Russian version: [`BUILDING_ru.md`](BUILDING_ru.md).
 ## Local build
 
 ```bash
-# all workspace tests (84 tests; corpus tests are skipped when ../EWB512 is missing)
+# all workspace tests (94 tests; corpus tests are skipped when ../EWB512 is missing)
 cargo test --locked --workspace
 
 # debug build
@@ -131,11 +131,12 @@ right-click → Open / removing quarantine if Gatekeeper warns.
 Runs on pushes/PRs to `main` and `dev`, and manually (`workflow_dispatch`):
 
 - `test` — matrix `ubuntu-latest`, `windows-latest`, `macos-latest`:
-  `cargo test --locked --workspace` and
-  `cargo check --locked --workspace --all-targets`; Linux installs X11/Wayland/GL
-  build dependencies.
-- `cross-check` — `ubuntu-latest` compiles for `x86_64-pc-windows-msvc`,
-  `aarch64-apple-darwin` and `x86_64-apple-darwin`.
+  `cargo test --locked --workspace`, `cargo check --locked --workspace
+  --all-targets`, a release build and CLI smoke tests (`ec --version` and DC
+  simulation of `samples/divider.ecsch`); Linux installs X11/Wayland/GL build
+  dependencies.
+- `cross-check` — `ubuntu-latest` compiles `--all-targets` for
+  `x86_64-pc-windows-msvc`, `aarch64-apple-darwin` and `x86_64-apple-darwin`.
 
 ## CD: `.github/workflows/release.yml`
 
@@ -152,12 +153,14 @@ Builds run on native runners:
 
 Linux additionally downloads nFPM 2.49.2 and runs `scripts/package-linux.sh`.
 Windows runs `scripts/package-windows.ps1` with the preinstalled WiX v3.
-macOS runs `scripts/package-macos.sh`.
+macOS runs `scripts/package-macos.sh`. Every native job smoke-tests the release
+CLI before packaging and verifies the produced files are non-empty.
 
 When a `v*` tag is pushed, the `release` job downloads all archives/installers,
 verifies the tag matches `[workspace.package].version` in `Cargo.toml`, writes
-`SHA256SUMS.txt`, and publishes GitHub Release `ElectricCraft v<version>`
-(re-running updates an existing release).
+`SHA256SUMS.txt`, validates every asset/checksum/archive and the matching version
+in `artcraft/listing.json` with `scripts/verify-release.py`, and publishes GitHub
+Release `ElectricCraft v<version>` (re-running updates an existing release).
 
 ### How to publish a version
 

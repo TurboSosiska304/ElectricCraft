@@ -18,10 +18,20 @@ jobs:
   test:
     name: Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        include:
+          - os: ubuntu-latest
+            platform: linux-x86_64
+            exe_ext: ""
+          - os: windows-latest
+            platform: windows-x86_64
+            exe_ext: ".exe"
+          - os: macos-latest
+            platform: macos-universal
+            exe_ext: ""
     steps:
       - uses: actions/checkout@v4
 
@@ -46,9 +56,28 @@ jobs:
       - name: Check all targets
         run: cargo check --locked --workspace --all-targets
 
+      - name: Build release binaries
+        run: cargo build --release --locked --workspace
+
+      - name: Smoke-test release binaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
+          BIN="target/release/ec${{ matrix.exe_ext }}"
+          GUI="target/release/electriccraft${{ matrix.exe_ext }}"
+          test -f "$BIN"
+          test -f "$GUI"
+          "$BIN" --version | tee version.txt
+          grep -qx "ec ${VERSION}" version.txt
+          "$BIN" sim samples/divider.ecsch --mode dc > smoke.txt
+          cat smoke.txt
+          grep -q "5.000000 V" smoke.txt
+
   cross-check:
     name: Cross-target compile checks (Linux host)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
@@ -68,10 +97,10 @@ jobs:
             libxcursor-dev libxi-dev libxrandr-dev libxinerama-dev \
             libgl1-mesa-dev
 
-      - name: Check Windows target
-        run: cargo check --locked --workspace --target x86_64-pc-windows-msvc
+      - name: Check Windows target (all targets)
+        run: cargo check --locked --workspace --all-targets --target x86_64-pc-windows-msvc
 
-      - name: Check macOS targets
+      - name: Check macOS targets (all targets)
         run: |
-          cargo check --locked --workspace --target aarch64-apple-darwin
-          cargo check --locked --workspace --target x86_64-apple-darwin
+          cargo check --locked --workspace --all-targets --target aarch64-apple-darwin
+          cargo check --locked --workspace --all-targets --target x86_64-apple-darwin

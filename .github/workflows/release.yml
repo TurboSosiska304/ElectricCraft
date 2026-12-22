@@ -97,6 +97,50 @@ jobs:
             target/x86_64-apple-darwin/release/ec
           file dist/macos-universal-bin/electriccraft dist/macos-universal-bin/ec
 
+      - name: Smoke-test Linux binaries
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
+          BIN="target/x86_64-unknown-linux-gnu/release/ec"
+          test -f "$BIN"
+          "$BIN" --version | tee version.txt
+          grep -qx "ec ${VERSION}" version.txt
+          "$BIN" sim samples/divider.ecsch --mode dc > smoke.txt
+          cat smoke.txt
+          grep -q "5.000000 V" smoke.txt
+
+      - name: Smoke-test Windows binary
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
+          BIN="target/x86_64-pc-windows-msvc/release/ec.exe"
+          test -f "$BIN"
+          "$BIN" --version | tee version.txt
+          grep -qx "ec ${VERSION}" version.txt
+          "$BIN" sim samples/divider.ecsch --mode dc > smoke.txt
+          cat smoke.txt
+          grep -q "5.000000 V" smoke.txt
+
+      - name: Smoke-test macOS universal binaries
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
+          for bin in dist/macos-universal-bin/electriccraft dist/macos-universal-bin/ec; do
+            test -f "$bin"
+            lipo -verify_arch arm64 x86_64 "$bin"
+          done
+          dist/macos-universal-bin/ec --version | tee version.txt
+          grep -qx "ec ${VERSION}" version.txt
+          dist/macos-universal-bin/ec sim samples/divider.ecsch --mode dc > smoke.txt
+          cat smoke.txt
+          grep -q "5.000000 V" smoke.txt
+
       - name: Package archive
         shell: bash
         run: |
@@ -128,6 +172,15 @@ jobs:
         shell: bash
         run: |
           bash scripts/package-macos.sh dist/macos-universal-bin dist/release
+
+      - name: Check packaged artifacts are present and non-empty
+        shell: bash
+        run: |
+          set -euo pipefail
+          find dist/release -maxdepth 1 -type f -name 'ElectricCraft-*' -size +0c | sort
+          COUNT=$(find dist/release -maxdepth 1 -type f -name 'ElectricCraft-*' -size +0c | wc -l)
+          test "$COUNT" -ge 2
+          python3 scripts/verify-release.py --help >/dev/null
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
@@ -172,6 +225,13 @@ jobs:
           sha256sum ElectricCraft-* > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
+      - name: Verify release assets and archive contents
+        shell: bash
+        run: |
+          python3 scripts/verify-release.py \
+            --version "${GITHUB_REF_NAME#v}" \
+            --dir release-assets
+
       - name: Generate package-manager manifests (AUR / Homebrew / winget / Scoop)
         shell: bash
         run: |
@@ -203,3 +263,13 @@ jobs:
               --title "ElectricCraft $TAG" \
               --generate-notes
           fi
+
+      - name: Verify published release asset count
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          COUNT=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets | length')
+          echo "Published assets: $COUNT"
+          test "$COUNT" -eq 8

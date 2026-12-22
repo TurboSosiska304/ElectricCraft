@@ -29,7 +29,7 @@ ElectricCraft собирается как обычный Cargo workspace. Linux,
 ## Локальная сборка
 
 ```bash
-# тесты всего workspace (84 теста; корпусные тесты пропускаются без ../EWB512)
+# тесты всего workspace (94 теста; корпусные тесты пропускаются без ../EWB512)
 cargo test --locked --workspace
 
 # отладочная сборка
@@ -132,10 +132,10 @@ Launcher оно намеренно в режиме **open-only** (`mac_team = No
 (`workflow_dispatch`):
 
 - `test` — матрица `ubuntu-latest`, `windows-latest`, `macos-latest`:
-  `cargo test --locked --workspace` и
-  `cargo check --locked --workspace --all-targets`; на Linux ставятся
-  зависимости X11/Wayland/GL.
-- `cross-check` — на `ubuntu-latest` проверяет компиляцию под
+  `cargo test --locked --workspace`, `cargo check --locked --workspace
+  --all-targets`, release-сборка и CLI smoke-тесты (`ec --version` и DC-расчёт
+  `samples/divider.ecsch`); на Linux ставятся зависимости X11/Wayland/GL.
+- `cross-check` — на `ubuntu-latest` проверяет компиляцию `--all-targets` под
   `x86_64-pc-windows-msvc`, `aarch64-apple-darwin` и `x86_64-apple-darwin`.
 
 ## CD: `.github/workflows/release.yml`
@@ -153,12 +153,16 @@ Launcher оно намеренно в режиме **open-only** (`mac_team = No
 
 Linux дополнительно скачивает nFPM 2.49.2 и запускает
 `scripts/package-linux.sh`. Windows запускает `scripts/package-windows.ps1` с
-предустановленным WiX v3. macOS запускает `scripts/package-macos.sh`.
+предустановленным WiX v3. macOS запускает `scripts/package-macos.sh`. Каждый
+нативный job прогоняет smoke-тест release-CLI перед упаковкой и проверяет, что
+созданные файлы непустые.
 
 При пуше тега `v*` job `release` скачивает все архивы/установщики, проверяет
 совпадение версии тега с `[workspace.package].version` в `Cargo.toml`, создаёт
-`SHA256SUMS.txt` и публикует GitHub Release `ElectricCraft v<version>`
-(повторный запуск обновляет существующий релиз).
+`SHA256SUMS.txt`, проверяет все ассеты/контрольные суммы/архивы и версию в
+`artcraft/listing.json` через `scripts/verify-release.py` и публикует GitHub
+Release `ElectricCraft v<version>` (повторный запуск обновляет существующий
+релиз).
 
 ### Как выпустить версию
 

@@ -64,17 +64,19 @@ dist/       собранные релизные бинарники
   EWB — `rgb(127,127,255)`; у лампы `values[0]` — мощность (W), `values[1]` —
   напряжение (V); у ключа `status` 1/2 выбирает pin 1/pin 2.
 - Новые UI-строки, которые видит пользователь, добавляйте с парой
-  English/Русский через `settings::tr(lang, en, ru)`. Язык и стиль символов
-  сохраняются атомарно в платформенном пути: Linux
-  `$XDG_CONFIG_HOME/electriccraft/settings.json` / `~/.config/...`, macOS
+  English/Русский через `settings::tr(lang, en, ru)`. Язык, стиль символов,
+  сетка и шаг сетки, зум колесом, вписывание при открытии, автооткрытие
+  приборов, строка состояния и подтверждение удаления сохраняются атомарно в
+  платформенном пути: Linux `$XDG_CONFIG_HOME/electriccraft/settings.json` /
+  `~/.config/...`, macOS
   `~/Library/Application Support/electriccraft/settings.json`, Windows
   `%APPDATA%\electriccraft\settings.json` (старый `~/.config` читается как
   fallback; путь можно переопределить `EC_CONFIG`).
 - Файлы проектов и экспорт пишутся через `ec_core::project::write_atomic`
-  (временный файл + fsync + rename); `.ecsch` игнорирует ведущий UTF-8 BOM.
-  Имена файлов при сохранении отклоняют недопустимые для Windows/macOS/Linux
-  символы, пробел/точку в конце и зарезервированные имена (`CON`, `NUL`,
-  `COM1`, ...).
+  (временный файл + fsync + атомарная замена с fallback для Windows); `.ecsch`
+  игнорирует ведущий UTF-8 BOM. Имена файлов при сохранении отклоняют
+  недопустимые для Windows/macOS/Linux символы, пробел/точку в конце и
+  зарезервированные имена (`CON`, `NUL`, `COM1`, ...).
 - Инструменты MCP работают в процессе через `ec-cli/src/ops.rs` (без запуска
   дочернего `ec` на каждый вызов); `ops` общий с CLI, чтобы поведение
   `.ewb`/`.ecsch` было одинаковым.
@@ -108,11 +110,13 @@ dist/       собранные релизные бинарники
 
 ## Релиз и упаковка
 
-- CI: `.github/workflows/ci.yml` (тесты Linux/Windows/macOS и кросс-проверка
-  компиляции). CD: `.github/workflows/release.yml` по тегам `v*` собирает
-  Linux `tar.gz`/`.deb`/`.rpm`, Windows `zip`/`.msi`, macOS universal
-  `tar.gz`/`.dmg` (open-only, без Developer ID), `SHA256SUMS.txt` и публикует
-  GitHub Release.
+- CI: `.github/workflows/ci.yml` (тесты, release-сборка и CLI smoke-тесты на
+  Linux/Windows/macOS, плюс кросс-проверка `--all-targets`). CD:
+  `.github/workflows/release.yml` по тегам `v*` собирает Linux
+  `tar.gz`/`.deb`/`.rpm`, Windows `zip`/`.msi`, macOS universal
+  `tar.gz`/`.dmg` (open-only, без Developer ID), проверяет контрольные суммы и
+  содержимое архивов через `scripts/verify-release.py` и публикует GitHub
+  Release.
 - Перед тегом поднимите `[workspace.package].version` в `Cargo.toml`, прогоните
   тесты, пересоберите бинарники в `dist/`, обновите имена файлов в
   `artcraft/listing.json`.

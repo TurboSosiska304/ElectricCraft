@@ -137,14 +137,21 @@ See [`TESTING.md`](TESTING.md) for the manual testing checklist.
   to `Digital` automatically); `OFF` stops simulation and clears results and lit
   probes/Logic Analyzer outputs.
 - **Settings** (`Settings` / `Ctrl+,`): language `English` / `Русский`, control
-  mode, symbol style `EWB / non-GOST` or `GOST (ГОСТ)`, drafting grid and snap
-  to the 10-unit grid. Applied instantly and saved to JSON config
+  mode, symbol style `EWB / non-GOST` or `GOST (ГОСТ)`, drafting grid, snap,
+  grid step (5/10/20/25/50), mouse-wheel zoom, fit on open, auto-open
+  instrument windows, status bar and optional delete confirmation. Applied
+  instantly and saved to JSON config
   (`$XDG_CONFIG_HOME/electriccraft/settings.json` or
   `~/.config/electriccraft/settings.json`; override with `EC_CONFIG`, plus
   `EC_LANG=ru|en` and `EC_GOST=1` for testing).
 - Wire colors: double-click a wire to pick from 10 basic colors or an arbitrary
   RGB custom color (stored in `.ecsch`; `.ewb` keeps the palette index).
-- **Interactive instrument windows**: modern dark, draggable and resizable Word
+- **Canvas navigation**: hold the right mouse button and drag to pan the sheet
+  (middle mouse and Space+drag also work); mouse wheel zooms toward the cursor.
+- **DPI-aware layout**: native and floating windows fit the monitor's logical
+  size, resize grips scale for 100–300% displays, and Save/settings paths work
+  natively on Linux, macOS and Windows (atomic overwrite with Windows fallback).
+- **Interactive instrument windows**: compact dark, draggable and resizable Word
   Generator, Logic Analyzer, Function Generator, MultiMeter and Oscilloscope
   (edge/corner and painted bottom-right grip; double-click the symbol to open).
   - Word Generator: full 16-bit word buffer, inline double-click word editing
@@ -275,8 +282,9 @@ packaging and release details.
 
 The Settings button (`Ctrl+,`) opens the preferences window. Language
 (`English` / `Русский`), control mode (`Separate` / `Combined`), symbol style
-(`EWB / non-GOST` / `GOST (ГОСТ)`), grid and grid snap are applied immediately
-without restarting. Language covers the workbench chrome, browser, start screen,
+(`EWB / non-GOST` / `GOST (ГОСТ)`), grid, grid snap, grid step, wheel zoom,
+fit-on-open, auto-open instruments, status bar and delete confirmation are
+applied immediately without restarting. Language covers the workbench chrome, browser, start screen,
 tooltips/status, Settings, Help, file/save/properties/simulation dialogs; the
 technical instrument windows keep EWB labels. Settings persist atomically in
 the platform config directory: Linux `$XDG_CONFIG_HOME/electriccraft/settings.json`
@@ -347,14 +355,16 @@ Builds cover **Linux x86_64**, **Windows x86_64** and **macOS universal**
 (Apple Silicon + Intel). Details and dependencies are in
 [`docs/BUILDING.md`](docs/BUILDING.md).
 
-- `.github/workflows/ci.yml` — tests on Ubuntu/Windows/macOS plus cross-target
-  compile checks for Windows and both macOS targets from Linux.
+- `.github/workflows/ci.yml` — tests, release builds and CLI smoke tests on
+  Ubuntu/Windows/macOS plus all-target cross-checks for Windows and both macOS
+  targets from Linux.
 - `.github/workflows/release.yml` — on `v*` tags (or manually) builds:
   - Linux x86_64: `.tar.gz`, `.deb`, `.rpm`;
   - Windows x86_64: `.zip`, `.msi`;
   - macOS universal: `.tar.gz`, `.dmg` (open-only: ad-hoc signed, not
     Developer ID signed/notarized);
-  - generates `SHA256SUMS.txt` and publishes a GitHub Release.
+  - generates `SHA256SUMS.txt`, verifies assets/archives with
+    `scripts/verify-release.py` and publishes a GitHub Release.
 - Local packaging:
   - `python3 scripts/package.py --platform linux-x86_64 --bin-dir target/release`
   - `scripts/package-linux.sh target/release` (requires `nfpm`)

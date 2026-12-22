@@ -1,9 +1,17 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+//! ElectricCraft desktop application (eframe/egui).
+//!
+//! This file owns the interactive shell: top toolbar and status bar, the
+//! schematic canvas (rendering, hit-testing, editing, zoom/pan, undo/redo),
+//! modal file/settings/help dialogs and the floating instrument windows.
+//! Schematic/EWB/simulation logic lives in the workspace crates; `App` is the
+//! glue that keeps UI state, the current document and persisted preferences in
+//! sync.
+
 mod settings;
 mod symbols;
 
-use ec_core::edit::{snap_delta, snap_point, GRID};
 use ec_core::{catalog, project, ElementKind, Endpoint, Point, Schematic};
 use ec_ewb::{export_schematic_ewb, import_file, Header, ImportedEwb};
 use ec_sim::{
@@ -18,10 +26,11 @@ use eframe::egui::{
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use settings::{tr, AppSettings, ControlMode, Lang, SymbolStyle};
+use settings::{normalize_grid_step, tr, AppSettings, ControlMode, Lang, SymbolStyle, GRID_STEP_CHOICES};
 use symbols::{PainterCtx, Xf};
 
 // ───────────────────────────── theme ─────────────────────────────
+// One small palette shared by the workbench chrome and custom-painted widgets.
 
 const BG: Color32 = Color32::from_rgb(15, 18, 23);
 const PANEL: Color32 = Color32::from_rgb(23, 27, 34);
@@ -39,8 +48,26 @@ const GRID_MAJOR: Color32 = Color32::from_rgb(229, 229, 229);
 const OK_GREEN: Color32 = Color32::from_rgb(52, 211, 153);
 const ERR_RED: Color32 = Color32::from_rgb(248, 113, 113);
 
+/// Round one world coordinate to the nearest multiple of the configured grid
+/// step. The step comes from Settings, so placement, dragging and keyboard
+/// nudging all obey the same user-selected granularity.
+fn snap_axis_step(v: i32, step: i32) -> i32 {
+    let step = step.max(1);
+    ((v as f32 / step as f32).round() as i32) * step
+}
+
+fn snap_point_step(p: Point, step: i32) -> Point {
+    Point::new(snap_axis_step(p.x, step), snap_axis_step(p.y, step))
+}
+
+fn snap_delta_step(dx: i32, dy: i32, step: i32) -> (i32, i32) {
+    (snap_axis_step(dx, step), snap_axis_step(dy, step))
+}
+
 // ───────────────────────────── data ─────────────────────────────
 
+/// Currently open schematic plus cached import metadata shown in the browser
+/// badges and used when exporting back to `.ewb`.
 struct LoadedDoc {
     path: PathBuf,
     schematic: Schematic,
@@ -54,16 +81,21 @@ struct LoadedDoc {
     checksum: Option<(u32, u32, bool)>,
     nets: Vec<ec_core::Net>,
     load_ms: f64,
+    /// True when edits have not been written to the active project file yet.
     modified: bool,
+    /// A fresh untitled document that has never been saved to disk.
     is_new: bool,
 }
 
+/// One selectable item on the sheet; `App` stores a primary selection plus an
+/// additional list for Shift/marquee multi-selection.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Selection {
     Component(usize),
     Wire(usize),
 }
 
+/// Item that can be placed from the component palette.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum PaletteItem {
     Builtin(u32),
@@ -71,6 +103,7 @@ enum PaletteItem {
     Library(&'static str),
 }
 
+/// Active canvas tool: selection/editing, placing a new part, or wiring.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Tool {
     Select,
@@ -78,6 +111,8 @@ enum Tool {
     Wire,
 }
 
+/// State for dragging one or more selected components. `pushed` makes undo
+/// snapshotting lazy: the snapshot is only taken on the first real movement.
 struct DragState {
     id: usize,
     ids: Vec<usize>,
@@ -93,6 +128,7 @@ struct MarqueeState {
     additive: bool,
 }
 
+/// Native project JSON (`.ecsch`) or an Electronics Workbench 5 copy (`.ewb`).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SaveFormat {
     Ecsch,
@@ -106,6 +142,9 @@ struct WireColorPopup {
     custom_rgb: [u8; 3],
 }
 
+/// State of the custom Save / Export dialog. The browser remembers its folder
+/// and selection while `overwrite_prompt` implements the two-step overwrite
+/// confirmation for an existing target file.
 struct SaveDialog {
     browser: FileBrowser,
     filename: String,
@@ -114,6 +153,8 @@ struct SaveDialog {
     overwrite_prompt: bool,
 }
 
+/// Camera of the schematic canvas. `fit_pending` asks the next canvas pass to
+/// frame the whole sheet; `auto_fit` keeps re-fitting until the user interacts.
 #[derive(Clone, Copy)]
 struct ViewState {
     center: Vec2,
@@ -182,6 +223,10 @@ fn validate_save_filename(name: &str) -> Result<(), String> {
     Ok(())
 }
 
+
+/// Resolve the file name typed in the Save dialog into an absolute target path.
+/// The format extension is appended when missing; names invalid on Windows,
+/// macOS or Linux are rejected so a file cannot escape the browser folder.
 fn save_target_path(sd: &SaveDialog) -> Result<PathBuf, String> {
     let mut fname = sd.filename.trim().to_string();
     validate_save_filename(&fname)?;
@@ -208,6 +253,8 @@ fn save_dialog_button_pressed(sd: &mut SaveDialog) -> bool {
     }
 }
 
+/// Create `new_folder`, `new_folder_2`, … without clobbering an existing
+/// directory, and return the newly created path.
 fn create_unique_folder(dir: &Path) -> Result<PathBuf, String> {
     if !dir.is_dir() {
         return Err(format!("Directory not found: {}", dir.display()));
@@ -352,6 +399,8 @@ fn file_kind_label(e: &PickerEntry, lang: Lang) -> String {
 }
 
 #[derive(Clone)]
+/// Lightweight in-app file manager used by both Open and Save dialogs.
+/// It keeps its own navigation history, filter, sorting and hidden-file flags.
 struct FileBrowser {
     cwd: PathBuf,
     path_edit: String,
@@ -1118,6 +1167,8 @@ enum SimOutput {
     Error(String),
 }
 
+/// UI state of the Simulation panel (mode, transient parameters and the last
+/// result). Digital inputs are edited here only while Word Generator is closed.
 struct SimPanel {
     open: bool,
     mode: SimMode,
@@ -1187,6 +1238,8 @@ impl ComponentProps {
     }
 }
 
+/// Persistent runtime state of the Word Generator window. `data` is sparse:
+/// missing addresses read as 0000, which keeps the 64K-word pattern small.
 #[derive(Clone)]
 struct WordGenUi {
     open: bool,
@@ -1367,6 +1420,8 @@ fn apply_wordgen_preset(data: &mut HashMap<u16, u16>, preset: u8) {
     }
 }
 
+/// Persistent runtime state of the Logic Analyzer window: captured sample
+/// history, horizontal/vertical scroll, trigger setup and draggable cursors.
 #[derive(Clone)]
 struct LogicAnalyzerUi {
     open: bool,
@@ -1517,6 +1572,8 @@ struct ScopeCapture {
     warnings: Vec<String>,
 }
 
+/// Persistent state of the Oscilloscope window (timebase, trigger and last
+/// transient capture across up to four channels).
 #[derive(Clone)]
 struct OscilloscopeUi {
     open: bool,
@@ -1548,6 +1605,8 @@ impl Default for OscilloscopeUi {
     }
 }
 
+/// Persistent state of the Function Generator window; values mirror the
+/// `Component.values = [wave, amp, freq, offset]` convention of Instrument(2).
 #[derive(Clone)]
 struct FunctionGenUi {
     open: bool,
@@ -1578,6 +1637,8 @@ struct MeterDisplay {
     detail: String,
 }
 
+/// Persistent state of the MultiMeter window (mode, AC/DC options and last
+/// reading).
 #[derive(Clone)]
 struct MultimeterUi {
     open: bool,
@@ -1607,6 +1668,8 @@ impl Default for MultimeterUi {
     }
 }
 
+/// Drag state for moving one orthogonal wire segment; `start_points` keeps the
+/// original polyline so every frame can recompute from the drag origin.
 #[derive(Clone)]
 struct WireDrag {
     wire: usize,
@@ -1632,6 +1695,8 @@ struct WireContextMenu {
 
 /// Clipboard holds a fragment copied from the schematic plus how many times it
 /// has been pasted (used to offset successive pastes).
+/// Internal copy/paste buffer; `paste_count` offsets repeated pastes so they
+/// do not land on top of each other.
 #[derive(Clone)]
 struct ClipboardState {
     fragment: ec_core::SchematicFragment,
@@ -1639,6 +1704,7 @@ struct ClipboardState {
 }
 
 /// Destructive action waiting for the user's answer in the unsaved-changes dialog.
+/// File-level action waiting for the unsaved-changes confirmation dialog.
 #[derive(Clone, PartialEq, Eq, Debug)]
 enum PendingAction {
     New,
@@ -1647,6 +1713,16 @@ enum PendingAction {
     Quit,
 }
 
+/// Deletion waiting for the optional confirmation dialog (Settings → Safety).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum DeleteRequest {
+    Selection { keep_wires: bool },
+    Wire(usize),
+}
+
+/// Root application state. The fields mirror the major UI areas:
+/// document/camera/selection, editing tools and undo history, dialogs,
+/// persistent preferences, simulation and floating instrument windows.
 struct App {
     doc: Option<LoadedDoc>,
     error: Option<String>,
@@ -1684,9 +1760,18 @@ struct App {
     component_props: Option<ComponentProps>,
     help_open: bool,
     settings_open: bool,
+    // Persistent preferences (loaded from / saved to settings.json).
     gost_style: bool,
     lang: Lang,
     grid_snap: bool,
+    grid_step: u32,
+    scroll_zoom: bool,
+    fit_on_open: bool,
+    auto_open_instruments: bool,
+    show_status_bar: bool,
+    confirm_delete: bool,
+    /// Set when a delete action is waiting for the confirmation dialog.
+    pending_delete: Option<DeleteRequest>,
     control_mode: ControlMode,
     circuit_power_on: bool,
     settings_error: Option<String>,
@@ -1700,6 +1785,7 @@ struct App {
     recent_files: Vec<PathBuf>,
     pending_action: Option<PendingAction>,
     after_save_action: Option<PendingAction>,
+    initial_window_fitted: bool,
 }
 
 fn default_start_dir() -> PathBuf {
@@ -1757,6 +1843,8 @@ fn find_samples() -> Vec<(String, PathBuf)> {
     out
 }
 
+/// Install the dark workbench visuals and the slightly larger font/spacing
+/// scale shared by all panels and dialogs.
 fn install_style(ctx: &egui::Context) {
         let mut visuals = egui::Visuals::dark();
         visuals.panel_fill = PANEL;
@@ -1796,6 +1884,9 @@ fn install_style(ctx: &egui::Context) {
 }
 
 impl App {
+    /// Application entry point: install styles, load persisted settings, open
+    /// an optional file/blank document and apply test env overrides (`EC_LANG`,
+    /// `EC_GOST`, `EC_SETTINGS_OPEN`, `EC_HELP_OPEN`, `EC_POWER_ON`).
     fn new(cc: &eframe::CreationContext<'_>, initial: Option<PathBuf>, start_blank: bool) -> Self {
         install_style(&cc.egui_ctx);
         let initial_path = initial.clone();
@@ -1838,6 +1929,9 @@ impl App {
         app
     }
 
+    /// Apply every persisted preference immediately, without requiring a
+    /// restart. Switching to Combined mode while Wire is active returns to
+    /// Select so the combined pin-to-pin flow is ready at once.
     fn apply_settings(&mut self, s: &AppSettings) {
         self.lang = s.language;
         self.gost_style = s.symbol_style == SymbolStyle::Gost;
@@ -1848,6 +1942,16 @@ impl App {
         }
         self.show_grid = s.show_grid;
         self.grid_snap = s.grid_snap;
+        self.grid_step = normalize_grid_step(s.grid_step);
+        self.scroll_zoom = s.scroll_zoom;
+        self.fit_on_open = s.fit_on_open;
+        self.auto_open_instruments = s.auto_open_instruments;
+        self.show_status_bar = s.show_status_bar;
+        self.left_open = s.left_panel_open;
+        self.confirm_delete = s.confirm_delete;
+        if !self.confirm_delete {
+            self.pending_delete = None;
+        }
         self.recent_files = s.recent_files.clone();
         if self.doc.is_none() {
             self.status = tr(
@@ -1859,6 +1963,7 @@ impl App {
         }
     }
 
+    /// Snapshot the current UI preferences for serialization to settings.json.
     fn current_settings(&self) -> AppSettings {
         AppSettings {
             language: self.lang,
@@ -1866,14 +1971,24 @@ impl App {
             control_mode: self.control_mode,
             show_grid: self.show_grid,
             grid_snap: self.grid_snap,
+            grid_step: self.grid_step,
+            scroll_zoom: self.scroll_zoom,
+            fit_on_open: self.fit_on_open,
+            auto_open_instruments: self.auto_open_instruments,
+            show_status_bar: self.show_status_bar,
+            left_panel_open: self.left_open,
+            confirm_delete: self.confirm_delete,
             recent_files: self.recent_files.clone(),
         }
     }
 
+    /// Persist preferences and remember the last error for the Settings dialog.
     fn save_settings(&mut self) {
         self.settings_error = self.current_settings().save().err();
     }
 
+    /// Construct an empty application state before settings/file loading.
+    /// Tests also use this directly to avoid touching the user's config file.
     fn fresh(initial: Option<PathBuf>) -> Self {
         let mut app = Self {
             doc: None,
@@ -1912,6 +2027,13 @@ impl App {
             gost_style: false,
             lang: Lang::default(),
             grid_snap: true,
+            grid_step: 10,
+            scroll_zoom: true,
+            fit_on_open: true,
+            auto_open_instruments: true,
+            show_status_bar: true,
+            confirm_delete: false,
+            pending_delete: None,
             control_mode: ControlMode::Separate,
             circuit_power_on: false,
             settings_error: None,
@@ -1925,6 +2047,7 @@ impl App {
             recent_files: Vec::new(),
             pending_action: None,
             after_save_action: None,
+            initial_window_fitted: false,
         };
         if let Some(path) = initial {
             app.load_path(&path);
@@ -1932,6 +2055,9 @@ impl App {
         app
     }
 
+    /// Open `.ecsch` or `.ewb` from disk, rebuild derived UI/simulation state,
+    /// restore instrument settings embedded in the file and optionally auto-open
+    /// Word Generator / Logic Analyzer windows according to Settings.
     fn load_path(&mut self, path: &Path) {
         let t0 = Instant::now();
         let is_ecsch = path
@@ -1988,9 +2114,16 @@ impl App {
                     doc.nets.len()
                 );
                 self.doc = Some(doc);
-                self.view.fit_pending = true;
-                self.auto_fit = true;
-                self.last_canvas = None;
+                self.view = ViewState::default();
+                if self.fit_on_open {
+                    self.view.fit_pending = true;
+                    self.auto_fit = true;
+                    self.last_canvas = None;
+                } else {
+                    self.view.fit_pending = false;
+                    self.auto_fit = false;
+                    self.last_canvas = None;
+                }
                 self.selection = None;
                 self.additional_selection.clear();
                 self.marquee = None;
@@ -2003,6 +2136,7 @@ impl App {
                 self.wire_context_menu = None;
                 self.wire_color_popup = None;
                 self.component_props = None;
+                self.pending_delete = None;
                 self.undo_stack.clear();
                 self.redo_stack.clear();
                 self.circuit_power_on = false;
@@ -2039,15 +2173,20 @@ impl App {
                         .find(|c| matches!(c.kind, ElementKind::Instrument(7)))
                         .map(|c| c.id)
                 });
-                if let Some(id) = la {
-                    self.logic_analyzer.open = true;
-                    self.logic_analyzer.element = Some(id);
-                    self.sync_la_connected();
+                if self.auto_open_instruments {
+                    if let Some(id) = la {
+                        self.logic_analyzer.open = true;
+                        self.logic_analyzer.element = Some(id);
+                        self.sync_la_connected();
+                    }
+                    if let Some(id) = wg {
+                        self.open_wordgen(id);
+                    }
                 }
-                if let Some(id) = wg {
-                    self.open_wordgen(id);
-                }
-                if std::env::var_os("EC_DEMO_BURST").is_some() && self.wordgen.element.is_some() {
+                if std::env::var_os("EC_DEMO_BURST").is_some()
+                    && self.wordgen.element.is_some()
+                    && self.wordgen.open
+                {
                     self.logic_analyzer.clear_capture();
                     self.wordgen_burst();
                 }
@@ -2480,8 +2619,8 @@ impl App {
         };
         self.doc = Some(doc);
         self.view = ViewState::default();
-        self.view.fit_pending = true;
-        self.auto_fit = true;
+        self.view.fit_pending = self.fit_on_open;
+        self.auto_fit = self.fit_on_open;
         self.last_canvas = None;
         self.selection = None;
         self.additional_selection.clear();
@@ -2495,6 +2634,7 @@ impl App {
         self.wire_context_menu = None;
         self.wire_color_popup = None;
         self.component_props = None;
+        self.pending_delete = None;
         self.undo_stack.clear();
         self.redo_stack.clear();
         self.sim.open = false;
@@ -2929,6 +3069,62 @@ impl App {
         self.status = "Redo".to_string();
     }
 
+    /// Gate for user-initiated deletion of the selection. When the
+    /// `confirm_delete` preference is enabled the action is queued for the
+    /// confirmation dialog; programmatic/test calls can still use `edit_delete`
+    /// directly.
+    fn request_delete_selection(&mut self, keep_wires: bool) {
+        let has_selection = !self.selected_components().is_empty()
+            || !self.selected_wires().is_empty();
+        if !has_selection || self.doc.is_none() {
+            return;
+        }
+        if self.confirm_delete {
+            self.pending_delete = Some(DeleteRequest::Selection { keep_wires });
+        } else if keep_wires {
+            self.edit_delete_preserve_wires();
+        } else {
+            self.edit_delete();
+        }
+    }
+
+    /// Remove one wire with an undo snapshot (used after confirming deletion).
+    fn delete_wire_with_undo(&mut self, wire_index: usize) {
+        let Some(doc) = self.doc.as_mut() else { return };
+        if wire_index >= doc.schematic.wires.len() {
+            return;
+        }
+        self.push_undo();
+        if let Some(doc) = &mut self.doc {
+            if wire_index < doc.schematic.wires.len() {
+                doc.schematic.remove_wire(wire_index);
+            }
+            doc.modified = true;
+            doc.nets = doc.schematic.nets();
+        }
+        self.selection = None;
+        self.additional_selection.clear();
+        self.wire_context_menu = None;
+        self.wire_color_popup = None;
+        self.component_props = None;
+        self.status = tr(self.lang, "Deleted wire", "Провод удалён").to_string();
+    }
+
+    /// Apply the queued deletion after the user pressed Delete in the dialog.
+    fn confirm_pending_delete(&mut self) {
+        match self.pending_delete.take() {
+            Some(DeleteRequest::Selection { keep_wires }) => {
+                if keep_wires {
+                    self.edit_delete_preserve_wires();
+                } else {
+                    self.edit_delete();
+                }
+            }
+            Some(DeleteRequest::Wire(wi)) => self.delete_wire_with_undo(wi),
+            None => {}
+        }
+    }
+
     fn edit_delete(&mut self) {
         let comps = self.selected_components();
         let wires = self.selected_wires();
@@ -3086,6 +3282,8 @@ impl App {
         });
     }
 
+    /// Ctrl+S in-place save for an already named `.ecsch` project. New or
+    /// `.ewb`-backed documents open the Save dialog instead.
     fn save_quick(&mut self) {
         let Some(doc) = &self.doc else { return };
         let is_ecsch = !doc.is_new
@@ -3099,19 +3297,46 @@ impl App {
             return;
         }
         let path = doc.path.clone();
-        match project::save_project(&path, &doc.schematic, &doc.description) {
+        let schematic = doc.schematic.clone();
+        let description = doc.description.clone();
+        match project::save_project(&path, &schematic, &description) {
             Ok(()) => {
-                if let Some(doc) = &mut self.doc {
-                    doc.modified = false;
-                    doc.raw_size = std::fs::metadata(&path).map(|m| m.len() as usize).unwrap_or(0);
-                }
+                self.update_doc_after_project_save(&path);
+                self.record_recent(&path);
+                self.params_after_file_write();
                 self.status = format!("Saved {}", path.display());
                 self.error = None;
             }
             Err(e) => {
-                self.error = Some(format!("Save failed: {e}"));
+                let msg = format!("Save failed: {e}");
+                self.error = Some(msg.clone());
+                self.status = msg;
             }
         }
+    }
+
+    /// Refresh the `LoadedDoc` metadata after a native `.ecsch` save so the
+    /// title/browser no longer show unsaved changes and badges stay accurate.
+    fn update_doc_after_project_save(&mut self, path: &Path) {
+        let raw_size = std::fs::metadata(path).map(|m| m.len() as usize).unwrap_or(0);
+        if let Some(doc) = &mut self.doc {
+            doc.path = path.to_path_buf();
+            doc.is_new = false;
+            doc.modified = false;
+            doc.raw_size = raw_size;
+            doc.doc_size = 0;
+            doc.checksum = None;
+            doc.doc_roundtrip = true;
+            doc.encryption_type = None;
+            doc.header = Header::canonical(&doc.description, 2);
+        }
+    }
+
+    /// Shared post-write bookkeeping for save/export: keep the recent-files
+    /// list bounded and persist the updated settings file.
+    fn params_after_file_write(&mut self) {
+        self.recent_files.truncate(6);
+        self.save_settings();
     }
 
     fn export_quick_dialog(&mut self) {
@@ -3120,57 +3345,48 @@ impl App {
         }
     }
 
+    /// Execute Save (`.ecsch`) or Export (`.ewb`) from the custom dialog.
+    ///
+    /// Saving a project updates the active document path and marks it clean.
+    /// Exporting `.ewb` writes a copy through the atomic writer but keeps the
+    /// current project path/format and its modified flag untouched.
     fn perform_save(&mut self, sd: &SaveDialog) -> Result<PathBuf, String> {
-        let doc = self.doc.as_ref().ok_or_else(|| "No schematic loaded".to_string())?;
         let path = save_target_path(sd)?;
+        let (schematic, description, header) = {
+            let doc = self.doc.as_ref().ok_or_else(|| "No schematic loaded".to_string())?;
+            let header = if doc.encryption_type.is_some() {
+                doc.header.with_encryption_type(2)
+            } else {
+                Header::canonical(&doc.description, 2)
+            };
+            (doc.schematic.clone(), doc.description.clone(), header)
+        };
         match sd.format {
             SaveFormat::Ecsch => {
-                project::save_project(&path, &doc.schematic, &doc.description)?;
+                project::save_project(&path, &schematic, &description)?;
+                self.update_doc_after_project_save(&path);
             }
             SaveFormat::Ewb => {
-                let header = if doc.encryption_type.is_some() {
-                    doc.header.with_encryption_type(2)
-                } else {
-                    Header::canonical(&doc.description, 2)
-                };
-                let bytes = export_schematic_ewb(&doc.schematic, &header)
+                let bytes = export_schematic_ewb(&schematic, &header)
                     .map_err(|e| format!("export failed: {e}"))?;
+                // Export is a copy: preserve the current .ecsch/.ewb document
+                // path and its modified flag so the original project keeps
+                // saving to its own file.
                 project::write_atomic(&path, &bytes)?;
             }
         }
-        let raw_size = std::fs::metadata(&path).map(|m| m.len() as usize).unwrap_or(0);
-        if let Some(doc) = &mut self.doc {
-            doc.path = path.clone();
-            doc.is_new = false;
-            doc.modified = false;
-            doc.raw_size = raw_size;
-            doc.doc_size = 0;
-            doc.checksum = None;
-            doc.doc_roundtrip = true;
-            match sd.format {
-                SaveFormat::Ecsch => {
-                    doc.encryption_type = None;
-                    doc.header = Header::canonical(&doc.description, 2);
-                }
-                SaveFormat::Ewb => {
-                    doc.encryption_type = Some(2);
-                    if !doc
-                        .header
-                        .description
-                        .eq(&doc.description)
-                    {
-                        doc.header = Header::canonical(&doc.description, 2);
-                    }
-                }
-            }
-        }
         self.record_recent(&path);
-        self.save_settings();
+        self.params_after_file_write();
         Ok(path)
     }
 
+    /// Global keyboard shortcuts (file, edit, view and tool keys). Text-entry
+    /// focus and open modal dialogs suppress the single-letter shortcuts.
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
-        let typing = ctx.wants_keyboard_input() || self.pending_action.is_some();
+        let typing = ctx.wants_keyboard_input()
+            || self.pending_action.is_some()
+            || self.pending_delete.is_some();
+        let grid_step = self.grid_step.max(1) as i32;
         let mut open = false;
         let mut fit = false;
         let mut grid = false;
@@ -3191,6 +3407,7 @@ impl App {
         let mut select_all = false;
         let mut help = false;
         let mut settings_toggle = false;
+        let mut quit = false;
         let mut nudge = (0i32, 0i32);
         ctx.input(|i| {
             if i.key_pressed(egui::Key::Escape) {
@@ -3202,8 +3419,14 @@ impl App {
             if (i.modifiers.ctrl || i.modifiers.command) && i.key_pressed(egui::Key::Comma) {
                 settings_toggle = true;
             }
+            if (i.modifiers.command || i.modifiers.ctrl)
+                && !i.modifiers.alt
+                && i.key_pressed(egui::Key::Q)
+            {
+                quit = true;
+            }
             if !typing {
-                if i.key_pressed(egui::Key::O) && !i.modifiers.ctrl {
+                if i.key_pressed(egui::Key::O) && !i.modifiers.ctrl && !i.modifiers.command {
                     open = true;
                 }
                 if i.key_pressed(egui::Key::F) {
@@ -3226,16 +3449,16 @@ impl App {
                     delete_keep_wires = i.modifiers.shift;
                 }
                 if i.key_pressed(egui::Key::ArrowLeft) {
-                    nudge.0 -= GRID;
+                    nudge.0 -= grid_step;
                 }
                 if i.key_pressed(egui::Key::ArrowRight) {
-                    nudge.0 += GRID;
+                    nudge.0 += grid_step;
                 }
                 if i.key_pressed(egui::Key::ArrowUp) {
-                    nudge.1 -= GRID;
+                    nudge.1 -= grid_step;
                 }
                 if i.key_pressed(egui::Key::ArrowDown) {
-                    nudge.1 += GRID;
+                    nudge.1 += grid_step;
                 }
                 if i.modifiers.ctrl || i.modifiers.command {
                     if i.key_pressed(egui::Key::Z) {
@@ -3321,12 +3544,17 @@ impl App {
         if settings_toggle {
             self.settings_open = !self.settings_open;
         }
+        if quit {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
         if esc {
             self.palette_drag = None;
             self.marquee = None;
             if self.pending_action.is_some() {
                 self.pending_action = None;
                 self.after_save_action = None;
+            } else if self.pending_delete.is_some() {
+                self.pending_delete = None;
             } else if self.picker.open {
                 self.picker.open = false;
             } else if self.wire_color_popup.is_some() {
@@ -3377,9 +3605,11 @@ impl App {
         }
         if grid {
             self.show_grid = !self.show_grid;
+            self.save_settings();
         }
         if left {
             self.left_open = !self.left_open;
+            self.save_settings();
         }
         if w_key {
             self.tool = if self.tool == Tool::Wire {
@@ -3397,11 +3627,7 @@ impl App {
             }
         }
         if delete {
-            if delete_keep_wires {
-                self.edit_delete_preserve_wires();
-            } else {
-                self.edit_delete();
-            }
+            self.request_delete_selection(delete_keep_wires);
         }
         if nudge != (0, 0) {
             self.edit_nudge(nudge.0, nudge.1);
@@ -3762,8 +3988,8 @@ fn fmt_bytes(n: usize) -> String {
     }
 }
 
-fn tool_hint(lang: Lang, mode: ControlMode, tool: Tool) -> String {
-    match tool {
+fn tool_hint(lang: Lang, mode: ControlMode, tool: Tool, grid_step: u32) -> String {
+    let raw = match tool {
         Tool::Select if mode == ControlMode::Combined => tr(
             lang,
             "Combined: drag a body to move it; connect pins by click→click or press-hold-drag; select a wire and drag its end circle (or Alt+drag any end) to detach/reattach; right-click a wire for Detach; drag segments to reroute; Shift+Del deletes a part but keeps wires detached; R rotate, Ctrl+Z undo",
@@ -3785,7 +4011,8 @@ fn tool_hint(lang: Lang, mode: ControlMode, tool: Tool) -> String {
             "Wire: click pin→pin OR press and hold on a pin, drag to the second pin and release; Esc / right-click cancel",
             "Провод: клик по выводу → второму выводу ИЛИ нажмите на вывод, удерживайте, протяните ко второму выводу и отпустите; Esc / ПКМ — отмена",
         ).to_string(),
-    }
+    };
+    raw.replace("{GRID}", &grid_step.max(1).to_string())
 }
 
 // ───────────────────────────── hit testing ─────────────────────────────
@@ -3999,6 +4226,10 @@ fn make_ghost(sch: &Schematic, item: PaletteItem, pos: Point, quarter: u32) -> e
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if !self.initial_window_fitted {
+            self.initial_window_fitted = true;
+            self.fit_initial_window_to_monitor(ctx);
+        }
         if ctx.input(|i| i.viewport().close_requested()) && self.has_unsaved_changes() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.pending_action = Some(PendingAction::Quit);
@@ -4008,6 +4239,32 @@ impl eframe::App for App {
 }
 
 impl App {
+    /// Adapt the native window to the current monitor's logical size (which is
+    /// already DPI-scaled by the OS). On 150%/200% Windows/macOS displays a
+    /// fixed 1280x760 inner size can exceed the logical screen; clamp it and
+    /// scale the minimum size so the window always fits unobtrusively.
+    fn fit_initial_window_to_monitor(&mut self, ctx: &egui::Context) {
+        let (monitor, inner) = ctx.input(|i| {
+            let vp = i.viewport();
+            (vp.monitor_size, vp.inner_rect.map(|r| r.size()))
+        });
+        if let Some(monitor) = monitor {
+            if monitor.x >= 320.0 && monitor.y >= 240.0 {
+                let max_w = (monitor.x - 64.0).max(320.0);
+                let max_h = (monitor.y - 100.0).max(220.0);
+                let target = vec2(1280.0f32.min(max_w).max(320.0), 760.0f32.min(max_h).max(220.0));
+                let min_size = vec2(780.0f32.min(target.x), 500.0f32.min(target.y));
+                ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(min_size));
+                let too_big = inner.map_or(false, |s| s.x > monitor.x - 16.0 || s.y > monitor.y - 16.0);
+                if too_big || inner.map_or(true, |s| s.x > target.x + 1.0 || s.y > target.y + 1.0) {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(target));
+                }
+            }
+        }
+    }
+
+    /// Main per-frame UI pass: toolbar, side browser, central schematic canvas,
+    /// status bar and every floating dialog/instrument window in z-order.
     fn draw_app(&mut self, ctx: &egui::Context) {
         let lang = self.lang;
         self.handle_shortcuts(ctx);
@@ -4097,7 +4354,7 @@ impl App {
                     if tb_button(ui, tr(lang, "Help", "Справка"), self.help_open, tr(lang, "Quick guide and testing checklist (F1)", "Краткая справка и чек-лист (F1)")).clicked() {
                         self.help_open = !self.help_open;
                     }
-                    if tb_button(ui, tr(lang, "Settings", "Настройки"), self.settings_open, tr(lang, "Settings: language, control mode, symbol style, grid (Ctrl+,)", "Настройки: язык, режим управления, стиль символов, сетка (Ctrl+,)")).clicked() {
+                    if tb_button(ui, tr(lang, "Settings", "Настройки"), self.settings_open, tr(lang, "Settings: language, control mode, symbols, grid, panes and deletion safety (Ctrl+,)", "Настройки: язык, режим управления, символы, сетка, окна и подтверждение удаления (Ctrl+,)")).clicked() {
                         self.settings_open = !self.settings_open;
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -4182,11 +4439,7 @@ impl App {
                         }
                     }
                     if tb_button(ui, tr(lang, "Delete", "Удалить"), false, tr(lang, "Delete selected component or wire (Del); Shift+Del keeps attached wires as detached", "Удалить выбранный компонент или провод (Del); Shift+Del оставляет подключённые провода отсоединёнными")).clicked() {
-                        if ui.input(|i| i.modifiers.shift) {
-                            self.edit_delete_preserve_wires();
-                        } else {
-                            self.edit_delete();
-                        }
+                        self.request_delete_selection(ui.input(|i| i.modifiers.shift));
                     }
                     ui.separator();
                     if tb_button(ui, tr(lang, "Undo", "Отмена"), false, tr(lang, "Undo (Ctrl+Z)", "Отменить (Ctrl+Z)")).clicked() {
@@ -4347,41 +4600,45 @@ impl App {
             });
         self.palette_group = palette_group;
 
-        // ── status bar ──
+        // ── status bar (optional; can be hidden in Settings) ──
         let sel_info = self.selection_context();
-        egui::TopBottomPanel::bottom("statusbar")
-            .frame(
-                Frame::default()
-                    .fill(PANEL)
-                    .inner_margin(Margin::symmetric(12, 5)),
-            )
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(&self.status).size(11.5).color(MUTED));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let zoom = self.view.zoom;
-                        ui.label(
-                            RichText::new(format!("{:.0}%", zoom * 100.0))
-                                .monospace()
-                                .size(11.5)
-                                .color(MUTED),
-                        );
-                        if let Some(w) = self.cursor_world {
+        if self.show_status_bar {
+            egui::TopBottomPanel::bottom("statusbar")
+                .frame(
+                    Frame::default()
+                        .fill(PANEL)
+                        .inner_margin(Margin::symmetric(12, 5)),
+                )
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(&self.status).size(11.5).color(MUTED));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let zoom = self.view.zoom;
                             ui.label(
-                                RichText::new(format!("x {:.0}  y {:.0}", w.x, w.y))
+                                RichText::new(format!("{:.0}%", zoom * 100.0))
                                     .monospace()
                                     .size(11.5)
                                     .color(MUTED),
                             );
-                        }
-                        if let Some(txt) = sel_info {
-                            ui.label(RichText::new(txt).size(11.5).color(ACCENT));
-                        }
+                            if let Some(w) = self.cursor_world {
+                                ui.label(
+                                    RichText::new(format!("x {:.0}  y {:.0}", w.x, w.y))
+                                        .monospace()
+                                        .size(11.5)
+                                        .color(MUTED),
+                                );
+                            }
+                            if let Some(txt) = sel_info {
+                                ui.label(RichText::new(txt).size(11.5).color(ACCENT));
+                            }
+                        });
                     });
                 });
-            });
+        }
 
         // ── left browser panel (collapsible, resizable) ──
+        // Lists components and wires of the open schematic; when collapsed it
+        // leaves a narrow rail with a button to reopen it.
         let mut collapse_left = false;
         if self.left_open {
             let mut left_selection = self.selection;
@@ -4588,10 +4845,12 @@ impl App {
                 });
             if reopen_left {
                 self.left_open = true;
+                self.save_settings();
             }
         }
         if collapse_left {
             self.left_open = false;
+            self.save_settings();
         }
 
         // ── central canvas (editing) ──
@@ -4627,6 +4886,8 @@ impl App {
                 canvas_rect,
                 show_grid,
                 grid_snap: grid_snap_opt,
+                grid_step: grid_step_opt,
+                scroll_zoom: scroll_zoom_opt,
                 status,
                 wire_color_popup,
                 component_props,
@@ -4652,9 +4913,15 @@ impl App {
                     let rect = response.rect;
                     *canvas_rect = Some(rect);
                     painter.rect_filled(rect, CornerRadius::ZERO, PAPER);
+                    // Snapping helpers capture the current Settings values so
+                    // placement, dragging and wire routing share one grid step.
                     let grid_snap = *grid_snap_opt;
-                    let snap_pt = |p: Point| if grid_snap { snap_point(p) } else { p };
-                    let snap_d = |dx: i32, dy: i32| if grid_snap { snap_delta(dx, dy) } else { (dx, dy) };
+                    let grid_step = (*grid_step_opt).max(1) as i32;
+                    let wheel_zoom = *scroll_zoom_opt;
+                    let snap_pt = |p: Point| if grid_snap { snap_point_step(p, grid_step) } else { p };
+                    let snap_d = |dx: i32, dy: i32| {
+                        if grid_snap { snap_delta_step(dx, dy, grid_step) } else { (dx, dy) }
+                    };
 
                     if doc_opt.is_none() {
                         if palette_drag.is_some()
@@ -4709,14 +4976,15 @@ impl App {
                         zoom: view.zoom,
                     };
 
-                    // Scroll / pinch zoom at pointer.
+                    // Scroll / pinch zoom at pointer (wheel zoom can be disabled
+                    // in Settings; trackpad pinch always remains available).
                     let pointer = response.hover_pos().or(response.interact_pointer_pos());
                     if response.hovered() {
                         let scroll = ui.input(|i| i.smooth_scroll_delta.y);
                         let zoom_delta = ui.input(|i| i.zoom_delta());
                         let factor = if zoom_delta != 1.0 {
                             zoom_delta
-                        } else if scroll != 0.0 {
+                        } else if scroll != 0.0 && wheel_zoom {
                             (scroll * 0.0016).exp()
                         } else {
                             1.0
@@ -4733,8 +5001,9 @@ impl App {
                         }
                     }
 
-                    // Start dragging: selected wire endpoint (detach/reattach) or Alt+drag
-                    // any wire endpoint, component body, wire segment, or pin-drag wiring.
+                    // Start dragging: selected wire endpoint (detach/reattach) or
+                    // Alt+drag any wire endpoint, component body, wire segment, or
+                    // pin-drag wiring. Wire endpoints win over bodies underneath.
                     if response.drag_started_by(egui::PointerButton::Primary) {
                         *wire_context_menu = None;
                         let origin = ui
@@ -5065,9 +5334,13 @@ impl App {
                         }
                     }
 
-                    // Panning: middle mouse, or Space + primary drag.
+                    // Panning: hold the right mouse button and drag anywhere on the
+                    // sheet; middle-button drag and Space+primary drag remain as
+                    // alternative navigation gestures.
                     let space_down = ui.input(|i| i.key_down(egui::Key::Space));
-                    if response.dragged_by(egui::PointerButton::Middle)
+                    let right_pan = response.dragged_by(egui::PointerButton::Secondary);
+                    if right_pan
+                        || response.dragged_by(egui::PointerButton::Middle)
                         || (space_down
                             && response.dragged_by(egui::PointerButton::Primary)
                             && drag.is_none()
@@ -5080,12 +5353,14 @@ impl App {
                         let d = response.drag_delta();
                         view.center -= d / view.zoom;
                         xf.center = view.center;
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
                     }
 
                     // Pointer world position for the status bar.
                     *cursor_world = pointer.map(|p| xf.world(p));
 
-                    // Hit testing.
+                    // Hit testing: topmost component first, then wires, pins and
+                    // dynamic-gate growth zones for the active tool.
                     let mut hovered_comp: Option<usize> = None;
                     let mut hovered_wire: Option<usize> = None;
                     let mut hovered_pin: Option<(Endpoint, Vec2)> = None;
@@ -5373,8 +5648,10 @@ impl App {
                     }
 
                     // ---- drawing ----
+                    // Optional drafting grid first, then components and wires in
+                    // sheet order, followed by selection/hover overlays.
                     if *show_grid {
-                        draw_grid(&painter, rect, &xf);
+                        draw_grid(&painter, rect, &xf, *grid_step_opt as f32);
                     }
                     let clip = rect.expand(80.0);
                     let pctx = PainterCtx {
@@ -5676,9 +5953,11 @@ impl App {
         }
         if do_grid {
             self.show_grid = !self.show_grid;
+            self.save_settings();
         }
         if do_left {
             self.left_open = !self.left_open;
+            self.save_settings();
         }
 
         // Update default status text (tool hints / file summary) unless a hover
@@ -5715,14 +5994,17 @@ impl App {
         self.show_help(ctx);
 
         // ── EWB-style instrument windows ──
+        // Drawn after dialogs so they float over the canvas; each window owns
+        // its own open/position/size state inside the UI structs.
         self.show_wordgen(ctx);
         self.show_logic_analyzer(ctx);
         self.show_oscilloscope(ctx);
         self.show_function_gen(ctx);
         self.show_multimeter(ctx);
 
-        // ── unsaved-changes confirmation ──
+        // ── unsaved-changes / delete confirmation dialogs ──
         self.show_unsaved_dialog(ctx);
+        self.show_delete_confirm(ctx);
 
         // ── error window ──
         if let Some(err) = self.error.clone() {
@@ -5756,7 +6038,7 @@ impl App {
         let lang = self.lang;
         let mode = self.control_mode;
         if self.tool != Tool::Select {
-            self.status = tool_hint(lang, mode, self.tool);
+            self.status = tool_hint(lang, mode, self.tool, self.grid_step);
         } else if self.status.starts_with("Placing ")
             || self.status.starts_with("Wire:")
             || self.status.starts_with("Размещение ")
@@ -5764,7 +6046,7 @@ impl App {
             || self.status == "Drop an .ewb / .ecsch file here or press Open"
             || self.status == "Перетащите файл .ewb / .ecsch сюда или нажмите Открыть"
         {
-            self.status = tool_hint(lang, mode, Tool::Select);
+            self.status = tool_hint(lang, mode, Tool::Select, self.grid_step);
         }
     }
 
@@ -5775,12 +6057,13 @@ impl App {
             return None;
         }
         let picker = &mut self.picker;
+        let (picker_size, picker_min) = fit_window_for_ctx(ctx, [900.0, 580.0], [720.0, 460.0]);
         egui::Window::new(tr(lang, "Open schematic", "Открыть схему"))
             .collapsible(false)
             .resizable(true)
-            .default_size([900.0, 580.0])
-            .min_width(720.0)
-            .min_height(460.0)
+            .default_size(picker_size)
+            .min_width(picker_min.x)
+            .min_height(picker_min.y)
             .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
                 let activated =
@@ -6188,7 +6471,9 @@ impl App {
                 );
             });
         if action != 0 {
-            if self.doc.is_some() {
+            if action == 4 && self.confirm_delete {
+                self.pending_delete = Some(DeleteRequest::Wire(menu.wire));
+            } else if self.doc.is_some() {
                 self.push_undo();
                 let mut msg = String::new();
                 if let Some(doc) = &mut self.doc {
@@ -6256,11 +6541,13 @@ impl App {
                 show_traces,
                 ..
             } = &mut *sim;
+            let (sim_size, sim_min) = fit_window_for_ctx(ctx, [780.0, 640.0], [520.0, 420.0]);
             egui::Window::new(tr(lang, "Simulation", "Симуляция"))
                 .open(&mut open)
                 .collapsible(false)
                 .resizable(true)
-                .default_size([780.0, 640.0])
+                .default_size(sim_size)
+                .min_size(sim_min)
                 .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
                 .show(ctx, |ui| {
                     ui.horizontal(|ui| {
@@ -6524,6 +6811,8 @@ impl App {
         }
     }
 
+    /// Oscilloscope window with compact timebase/trigger/channel controls and a
+    /// cursor-readout plot drawn from the last transient capture.
     fn show_oscilloscope(&mut self, ctx: &egui::Context) {
         if !self.oscilloscope.open {
             return;
@@ -6541,6 +6830,7 @@ impl App {
                     .map(|c| c.ref_id.clone())
             })
             .unwrap_or_else(|| "Oscilloscope".to_string());
+        let (osc_size, osc_min) = fit_window_for_ctx(ctx, [430.0, 300.0], [350.0, 230.0]);
         egui::Window::new(format!(
             "{} · {elem_name}",
             tr(lang, "Oscilloscope", "Осциллограф")
@@ -6549,7 +6839,8 @@ impl App {
         .open(&mut open)
         .collapsible(false)
         .resizable(true)
-        .default_size([680.0, 520.0])
+        .default_size(osc_size)
+        .min_size(osc_min)
         .default_pos(pos2(260.0, 330.0))
         .show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
@@ -6682,6 +6973,8 @@ impl App {
         }
     }
 
+    /// Function Generator window; edits are written back into the component's
+    /// `values` array immediately and therefore persist in `.ecsch`.
     fn show_function_gen(&mut self, ctx: &egui::Context) {
         if !self.function_gen.open {
             return;
@@ -6699,6 +6992,7 @@ impl App {
                     .map(|c| c.ref_id.clone())
             })
             .unwrap_or_else(|| "Function Generator".to_string());
+        let (fg_size, fg_min) = fit_window_for_ctx(ctx, [290.0, 220.0], [260.0, 190.0]);
         egui::Window::new(format!(
             "{} · {elem_name}",
             tr(lang, "Function Generator", "Генератор сигналов")
@@ -6707,7 +7001,8 @@ impl App {
         .open(&mut open)
         .collapsible(false)
         .resizable(true)
-        .default_size([400.0, 300.0])
+        .default_size(fg_size)
+        .min_size(fg_min)
         .default_pos(pos2(560.0, 360.0))
         .show(ctx, |ui| {
             ui.label(RichText::new(tr(lang, "Waveform", "Форма сигнала")).size(12.0).color(MUTED));
@@ -6763,7 +7058,7 @@ impl App {
             ui.add_space(6.0);
             // Small live waveform preview.
             let width = ui.available_width().max(220.0);
-            let (rect, _) = ui.allocate_exact_size(vec2(width, 110.0), Sense::hover());
+            let (rect, _) = ui.allocate_exact_size(vec2(width, 52.0), Sense::hover());
             let painter = ui.painter_at(rect);
             painter.rect_filled(rect, CornerRadius::same(8), Color32::from_rgb(8, 16, 26));
             painter.rect_stroke(
@@ -6803,10 +7098,10 @@ impl App {
             ui.label(
                 RichText::new(tr(
                     lang,
-                    "COM is the centre pin; + and − are the right and left pins. Changes update the schematic immediately and are saved in .ecsch.",
-                    "COM — средний вывод; + и − — правый и левый. Изменения сразу применяются к схеме и сохраняются в .ecsch.",
+                    "COM = centre · + right · − left · saved in .ecsch",
+                    "COM = центр · + справа · − слева · сохраняется в .ecsch",
                 ))
-                .size(11.0)
+                .size(10.0)
                 .color(MUTED),
             );
         });
@@ -6823,6 +7118,8 @@ impl App {
         }
     }
 
+    /// MultiMeter window: switches voltage/current/resistance modes and runs the
+    /// corresponding measurement when mode or inputs change.
     fn show_multimeter(&mut self, ctx: &egui::Context) {
         if !self.multimeter.open {
             return;
@@ -6842,6 +7139,7 @@ impl App {
                     .map(|c| c.ref_id.clone())
             })
             .unwrap_or_else(|| "MultiMeter".to_string());
+        let (mm_size, mm_min) = fit_window_for_ctx(ctx, [290.0, 220.0], [250.0, 180.0]);
         egui::Window::new(format!(
             "{} · {elem_name}",
             tr(lang, "MultiMeter", "Мультиметр")
@@ -6850,7 +7148,8 @@ impl App {
         .open(&mut open)
         .collapsible(false)
         .resizable(true)
-        .default_size([420.0, 360.0])
+        .default_size(mm_size)
+        .min_size(mm_min)
         .default_pos(pos2(600.0, 320.0))
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
@@ -6920,7 +7219,7 @@ impl App {
                 .inner_margin(Margin::symmetric(18, 16))
                 .show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
-                    ui.set_min_height(82.0);
+                    ui.set_min_height(54.0);
                     if let Some(err) = &mm.error {
                         ui.label(
                             RichText::new(format!("{}: {err}", tr(lang, "Measure failed", "Ошибка измерения")))
@@ -6936,7 +7235,7 @@ impl App {
                             ui.label(
                                 RichText::new(text)
                                     .monospace()
-                                    .size(34.0)
+                                    .size(26.0)
                                     .strong()
                                     .color(Color32::from_rgb(103, 232, 249)),
                             );
@@ -6964,10 +7263,10 @@ impl App {
             ui.label(
                 RichText::new(tr(
                     lang,
-                    "Voltage mode does not load the circuit. Current mode inserts an ideal ammeter in series; Resistance zeroes independent sources and applies a 1 A test current.",
-                    "Режим напряжения не нагружает схему. Режим тока включает идеальный амперметр последовательно; сопротивление обнуляет независимые источники и подаёт ток 1 А.",
+                    "V: no load · A: series ammeter · Ω: 1 A test current",
+                    "В: без нагрузки · А: амперметр последовательно · Ω: тестовый ток 1 А",
                 ))
-                .size(10.5)
+                .size(10.0)
                 .color(MUTED),
             );
         });
@@ -6993,6 +7292,10 @@ impl App {
         }
     }
 
+    /// Word Generator window. Uses the custom dark titlebar/resize handles and
+    /// a compact responsive layout: the word buffer stays on the left, controls
+    /// on the right scroll only when the window is made very small, and the
+    /// 16 output LEDs sit in a fixed bottom strip.
     fn show_wordgen(&mut self, ctx: &egui::Context) {
         if !self.wordgen.open {
             return;
@@ -7031,10 +7334,13 @@ impl App {
         let mut data_changed = false;
         let mut freq_changed = false;
 
+        let screen_rect = ctx.screen_rect();
+        let (default_size, min_size) =
+            fit_window_for_ctx(ctx, WG_DEFAULT_SIZE, WG_MIN_SIZE);
         if auto_pos {
-            let screen = ctx.input(|i| i.screen_rect());
-            let dw = WG_DEFAULT_SIZE[0];
-            let dh = WG_DEFAULT_SIZE[1];
+            let screen = screen_rect;
+            let dw = default_size.x;
+            let dh = default_size.y;
             pos = Pos2::new(
                 (screen.width() * 0.12)
                     .max(16.0)
@@ -7050,9 +7356,10 @@ impl App {
         let mut size = if self.wordgen.last_size.x >= 1.0 {
             self.wordgen.last_size
         } else {
-            vec2(WG_DEFAULT_SIZE[0], WG_DEFAULT_SIZE[1])
+            default_size
         };
-        let min_size = vec2(WG_MIN_SIZE[0], WG_MIN_SIZE[1]);
+        size = clamp_window_size_to_screen(screen_rect.size(), size, min_size);
+        pos = clamp_window_pos_to_screen(screen_rect, pos, size);
         let mut handle_rect = Rect::from_min_size(pos, size);
         let win_resp = egui::Window::new("ewb_wordgen")
             .title_bar(false)
@@ -7076,10 +7383,10 @@ impl App {
                     modern_window_body(ui, |ui| {
                         let avail_w = ui.available_width();
                         let avail_h = ui.available_height();
-                        let bottom_reserved = 112.0;
-                        let left_w = (avail_w * 0.25).clamp(110.0, 170.0);
-                        let card_h = (avail_h - bottom_reserved).max(190.0);
-                        let list_box_h = (card_h - 46.0).max(120.0);
+                        let bottom_reserved = 48.0;
+                        let left_w = (avail_w * 0.27).clamp(96.0, 140.0);
+                        let card_h = (avail_h - bottom_reserved).max(170.0);
+                        let list_box_h = (card_h - 46.0).max(80.0);
                         let rows = ((((list_box_h - 6.0) / 18.0).floor()) as usize).max(4);
                         list_rows = rows;
                         let max_scroll = 65536usize.saturating_sub(rows) as u16;
@@ -7093,7 +7400,7 @@ impl App {
                                 .inner_margin(Margin::same(10))
                                 .show(ui, |ui| {
                                     ui.vertical(|ui| {
-                                    ui.set_width(left_w - 22.0);
+                                    ui.set_width(left_w - 20.0);
                                     ui.set_min_height(card_h - 20.0);
                                     ui.label(
                                         RichText::new("WORDS")
@@ -7364,347 +7671,330 @@ impl App {
                                     });
                                 });
 
-                            ui.add_space(10.0);
+                            ui.add_space(4.0);
 
-                            // ── right: controls ──
+                            // ── right: compact controls with scroll at small sizes ──
                             ui.vertical(|ui| {
-                                let right_w = (ui.available_width() - 12.0).max(80.0);
+                                let right_w = ui.available_width().max(80.0);
                                 ui.set_width(right_w);
+                                ScrollArea::vertical()
+                                    .id_salt("wg_controls_scroll")
+                                    .auto_shrink([false, true])
+                                    .max_height(card_h)
+                                    .show(ui, |ui| {
+                                        ui.set_width((right_w - 8.0).max(80.0));
 
-                                modern_card(ui, "Address", |ui| {
-                                    let inner_w = ui.available_width();
-                                    let field_w = 72.0_f32;
-                                    let btn_w = (inner_w - 56.0 - (field_w + 16.0) - 16.0)
-                                        .clamp(80.0, 160.0);
-                                    ui.horizontal_top(|ui| {
-                                        ui.vertical(|ui| {
-                                            ui.spacing_mut().item_spacing = vec2(8.0, 4.0);
-                                            ui.horizontal(|ui| {
-                                                ui.add_sized(
-                                                    [56.0, 26.0],
-                                                    egui::Label::new(
-                                                        RichText::new("Edit")
-                                                            .size(11.5)
-                                                            .color(MUTED),
-                                                    ),
-                                                );
-                                                if ewb_edit_field(ui, &mut edit_text, field_w)
-                                                    .changed()
-                                                {
-                                                    edit_text = edit_text
-                                                        .chars()
-                                                        .filter(|c| c.is_ascii_hexdigit())
-                                                        .take(4)
-                                                        .collect::<String>()
-                                                        .to_ascii_uppercase();
-                                                    if let Ok(v) =
-                                                        u16::from_str_radix(&edit_text, 16)
+                                        modern_card(ui, "Address", |ui| {
+                                            let inner_w = ui.available_width();
+                                            let label_w = 43.0_f32;
+                                            let field_w = ((inner_w - 8.0) / 2.0 - label_w - 8.0)
+                                                .clamp(36.0, 72.0);
+                                            ui.vertical(|ui| {
+                                                ui.spacing_mut().item_spacing = vec2(4.0, 2.0);
+                                                ui.horizontal(|ui| {
+                                                    ui.spacing_mut().item_spacing = vec2(4.0, 2.0);
+                                                    ui.add_sized(
+                                                        [label_w, 26.0],
+                                                        egui::Label::new(
+                                                            RichText::new("Edit").size(11.0).color(MUTED),
+                                                        ),
+                                                    );
+                                                    if ewb_edit_field(ui, &mut edit_text, field_w).changed() {
+                                                        edit_text = edit_text
+                                                            .chars()
+                                                            .filter(|c| c.is_ascii_hexdigit())
+                                                            .take(4)
+                                                            .collect::<String>()
+                                                            .to_ascii_uppercase();
+                                                        if let Ok(v) = u16::from_str_radix(&edit_text, 16) {
+                                                            address_edit = v;
+                                                            list_scroll = ensure_row_visible(
+                                                                list_scroll,
+                                                                address_edit,
+                                                                rows,
+                                                            );
+                                                        }
+                                                    }
+                                                    ui.add_space(2.0);
+                                                    ui.add_sized(
+                                                        [label_w, 26.0],
+                                                        egui::Label::new(
+                                                            RichText::new("Initial").size(11.0).color(MUTED),
+                                                        ),
+                                                    );
+                                                    if ewb_edit_field(ui, &mut initial_text, field_w).changed() {
+                                                        initial_text = initial_text
+                                                            .chars()
+                                                            .filter(|c| c.is_ascii_hexdigit())
+                                                            .take(4)
+                                                            .collect::<String>()
+                                                            .to_ascii_uppercase();
+                                                        if let Ok(v) = u16::from_str_radix(&initial_text, 16) {
+                                                            initial = v;
+                                                        }
+                                                    }
+                                                });
+                                                ui.horizontal(|ui| {
+                                                    ui.spacing_mut().item_spacing = vec2(4.0, 2.0);
+                                                    ui.add_sized(
+                                                        [label_w, 26.0],
+                                                        egui::Label::new(
+                                                            RichText::new("Current").size(11.0).color(MUTED),
+                                                        ),
+                                                    );
+                                                    if ewb_static_field(
+                                                        ui,
+                                                        &format!("{current_addr:04X}"),
+                                                        field_w,
+                                                    )
+                                                    .clicked()
                                                     {
-                                                        address_edit = v;
+                                                        address_edit = current_addr;
+                                                        edit_text = format!("{address_edit:04X}");
                                                         list_scroll = ensure_row_visible(
                                                             list_scroll,
                                                             address_edit,
                                                             rows,
                                                         );
                                                     }
-                                                }
+                                                    ui.add_space(2.0);
+                                                    ui.add_sized(
+                                                        [label_w, 26.0],
+                                                        egui::Label::new(
+                                                            RichText::new("Final").size(11.0).color(MUTED),
+                                                        ),
+                                                    );
+                                                    if ewb_edit_field(ui, &mut final_text, field_w).changed() {
+                                                        final_text = final_text
+                                                            .chars()
+                                                            .filter(|c| c.is_ascii_hexdigit())
+                                                            .take(4)
+                                                            .collect::<String>()
+                                                            .to_ascii_uppercase();
+                                                        if let Ok(v) = u16::from_str_radix(&final_text, 16) {
+                                                            final_word = v;
+                                                        }
+                                                    }
+                                                });
                                             });
+                                            ui.add_space(3.0);
+                                            let btn_w = ((inner_w - 8.0) / 5.0).clamp(36.0, 72.0);
                                             ui.horizontal(|ui| {
-                                                ui.add_sized(
-                                                    [56.0, 26.0],
-                                                    egui::Label::new(
-                                                        RichText::new("Current")
-                                                            .size(11.5)
-                                                            .color(MUTED),
-                                                    ),
-                                                );
-                                                if ewb_static_field(
+                                                ui.spacing_mut().item_spacing = vec2(2.0, 4.0);
+                                                if ewb_button(ui, "Cycle", cycle, btn_w)
+                                                    .on_hover_text("Toggle periodic cycling")
+                                                    .clicked()
+                                                {
+                                                    cycle = !cycle;
+                                                    burst = false;
+                                                    if cycle {
+                                                        current_addr = initial;
+                                                        action = Some(4);
+                                                    } else {
+                                                        action = Some(5);
+                                                    }
+                                                }
+                                                if modern_primary_button(ui, "Burst", btn_w)
+                                                    .on_hover_text("Run Initial..Final once")
+                                                    .clicked()
+                                                {
+                                                    burst = true;
+                                                    cycle = false;
+                                                    action = Some(2);
+                                                }
+                                                if ewb_button(ui, "Step", false, btn_w)
+                                                    .on_hover_text("Advance one address")
+                                                    .clicked()
+                                                {
+                                                    action = Some(1);
+                                                }
+                                                if ewb_button(
                                                     ui,
-                                                    &format!("{current_addr:04X}"),
-                                                    field_w,
+                                                    "Breakpt",
+                                                    breakpoint.is_some(),
+                                                    btn_w,
                                                 )
+                                                .on_hover_text("Toggle breakpoint at Current address")
                                                 .clicked()
                                                 {
-                                                    address_edit = current_addr;
-                                                    edit_text = format!("{address_edit:04X}");
-                                                    list_scroll = ensure_row_visible(
-                                                        list_scroll,
-                                                        address_edit,
-                                                        rows,
-                                                    );
+                                                    breakpoint = if breakpoint.is_some() {
+                                                        None
+                                                    } else {
+                                                        Some(current_addr)
+                                                    };
                                                 }
-                                            });
-                                            ui.horizontal(|ui| {
-                                                ui.add_sized(
-                                                    [56.0, 26.0],
-                                                    egui::Label::new(
-                                                        RichText::new("Initial")
-                                                            .size(11.5)
-                                                            .color(MUTED),
-                                                    ),
-                                                );
-                                                if ewb_edit_field(ui, &mut initial_text, field_w)
-                                                    .changed()
+                                                if ewb_button(ui, "Pattern", pattern_open, btn_w)
+                                                    .on_hover_text("Open 16-bit word buffer presets")
+                                                    .clicked()
                                                 {
-                                                    initial_text = initial_text
-                                                        .chars()
-                                                        .filter(|c| c.is_ascii_hexdigit())
-                                                        .take(4)
-                                                        .collect::<String>()
-                                                        .to_ascii_uppercase();
-                                                    if let Ok(v) =
-                                                        u16::from_str_radix(&initial_text, 16)
-                                                    {
-                                                        initial = v;
-                                                    }
-                                                }
-                                            });
-                                            ui.horizontal(|ui| {
-                                                ui.add_sized(
-                                                    [56.0, 26.0],
-                                                    egui::Label::new(
-                                                        RichText::new("Final")
-                                                            .size(11.5)
-                                                            .color(MUTED),
-                                                    ),
-                                                );
-                                                if ewb_edit_field(ui, &mut final_text, field_w)
-                                                    .changed()
-                                                {
-                                                    final_text = final_text
-                                                        .chars()
-                                                        .filter(|c| c.is_ascii_hexdigit())
-                                                        .take(4)
-                                                        .collect::<String>()
-                                                        .to_ascii_uppercase();
-                                                    if let Ok(v) =
-                                                        u16::from_str_radix(&final_text, 16)
-                                                    {
-                                                        final_word = v;
+                                                    pattern_open = !pattern_open;
+                                                    if pattern_pos.x < 0.0 {
+                                                        pattern_pos = pos + vec2(34.0, 34.0);
                                                     }
                                                 }
                                             });
                                         });
-                                        ui.add_space(8.0);
-                                        ui.vertical(|ui| {
-                                            ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
-                                            if ewb_button(ui, "Cycle", cycle, btn_w).clicked() {
-                                                cycle = !cycle;
-                                                burst = false;
-                                                if cycle {
-                                                    current_addr = initial;
-                                                    action = Some(4);
-                                                } else {
-                                                    action = Some(5);
+
+                                        ui.add_space(3.0);
+                                        modern_card(ui, "Options", |ui| {
+                                            ui.vertical(|ui| {
+                                                ui.spacing_mut().item_spacing = vec2(4.0, 2.0);
+                                                ui.horizontal(|ui| {
+                                                    ui.spacing_mut().item_spacing = vec2(3.0, 4.0);
+                                                    if ewb_button(ui, "Internal", !external_trigger, 48.0)
+                                                        .clicked()
+                                                    {
+                                                        external_trigger = false;
+                                                    }
+                                                    if ewb_button(ui, "External", external_trigger, 48.0)
+                                                        .clicked()
+                                                    {
+                                                        external_trigger = true;
+                                                    }
+                                                    if ewb_wave_button(
+                                                        ui,
+                                                        true,
+                                                        trigger_enabled && trigger_rising,
+                                                    )
+                                                    .on_hover_text("Rising edge trigger")
+                                                    .clicked()
+                                                    {
+                                                        trigger_enabled = true;
+                                                        trigger_rising = true;
+                                                    }
+                                                    if ewb_wave_button(
+                                                        ui,
+                                                        false,
+                                                        trigger_enabled && !trigger_rising,
+                                                    )
+                                                    .on_hover_text("Falling edge trigger")
+                                                    .clicked()
+                                                    {
+                                                        trigger_enabled = true;
+                                                        trigger_rising = false;
+                                                    }
+                                                    if ewb_radio(ui, trigger_enabled)
+                                                        .on_hover_text("Trigger enabled")
+                                                        .clicked()
+                                                    {
+                                                        trigger_enabled = !trigger_enabled;
+                                                    }
+                                                });
+                                                ui.horizontal(|ui| {
+                                                    ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+                                                    if ewb_edit_field(ui, &mut freq_text, 36.0).changed() {
+                                                        freq_text = freq_text
+                                                            .chars()
+                                                            .filter(|c| c.is_ascii_digit() || *c == '.')
+                                                            .take(8)
+                                                            .collect();
+                                                        if let Ok(v) = freq_text.parse::<f64>() {
+                                                            let new_hz = v * 1000.0;
+                                                            if v > 0.0 && (new_hz - freq_hz).abs() > 1e-9 {
+                                                                freq_hz = new_hz;
+                                                                freq_changed = true;
+                                                            }
+                                                        }
+                                                    }
+                                                    if let Some(d) = ewb_spin(ui) {
+                                                        let cur = freq_text
+                                                            .parse::<f64>()
+                                                            .unwrap_or((freq_hz / 1000.0).max(0.001));
+                                                        let v = (cur + d as f64).max(0.001);
+                                                        freq_text = format!("{:.6}", v)
+                                                            .trim_end_matches('0')
+                                                            .trim_end_matches('.')
+                                                            .to_string();
+                                                        freq_hz = v * 1000.0;
+                                                        freq_changed = true;
+                                                    }
+                                                    ui.label(RichText::new("kHz").size(10.0).color(MUTED));
+                                                    ui.add_space(2.0);
+                                                    ui.label(RichText::new("Data ready").size(10.0).color(MUTED));
+                                                    if ewb_radio(ui, data_ready).clicked() {
+                                                        data_ready = !data_ready;
+                                                    }
+                                                });
+                                            });
+                                        });
+
+                                        ui.add_space(3.0);
+                                        modern_card(ui, "Word value", |ui| {
+                                            let edit_word = word_of(address_edit, &data);
+                                            ui.spacing_mut().item_spacing = vec2(4.0, 2.0);
+                                            ui.horizontal(|ui| {
+                                                ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+                                                ui.add_sized(
+                                                    [40.0, 26.0],
+                                                    egui::Label::new(
+                                                        RichText::new("ASCII").size(10.5).color(MUTED),
+                                                    ),
+                                                );
+                                                let ascii_resp = ewb_edit_field(ui, &mut ascii_text, 26.0);
+                                                if ascii_resp.changed() {
+                                                    ascii_text = ascii_text
+                                                        .chars()
+                                                        .filter(|c| c.is_ascii_hexdigit())
+                                                        .take(2)
+                                                        .collect::<String>()
+                                                        .to_ascii_uppercase();
+                                                    if let Ok(v) = u8::from_str_radix(&ascii_text, 16) {
+                                                        let nw = (edit_word & 0xFF00) | v as u16;
+                                                        if nw == 0 {
+                                                            data.remove(&address_edit);
+                                                        } else {
+                                                            data.insert(address_edit, nw);
+                                                        }
+                                                        word_edited = true;
+                                                    }
                                                 }
-                                            }
-                                            if modern_primary_button(ui, "Burst", btn_w).clicked()
-                                            {
-                                                burst = true;
-                                                cycle = false;
-                                                action = Some(2);
-                                            }
-                                            if ewb_button(ui, "Step", false, btn_w).clicked() {
-                                                action = Some(1);
-                                            }
-                                            if ewb_button(
-                                                ui,
-                                                "Breakpoint",
-                                                breakpoint.is_some(),
-                                                btn_w,
-                                            )
-                                            .clicked()
-                                            {
-                                                breakpoint = if breakpoint.is_some() {
-                                                    None
-                                                } else {
-                                                    Some(current_addr)
-                                                };
-                                            }
-                                            if ewb_button(
-                                                ui,
-                                                "Pattern...",
-                                                pattern_open,
-                                                btn_w,
-                                            )
-                                            .clicked()
-                                            {
-                                                pattern_open = !pattern_open;
-                                                if pattern_pos.x < 0.0 {
-                                                    pattern_pos = pos + vec2(34.0, 34.0);
+                                                let canonical = format!(
+                                                    "{:02X}",
+                                                    word_of(address_edit, &data) & 0xFF
+                                                );
+                                                if !ascii_resp.has_focus() && ascii_text != canonical {
+                                                    ascii_text = canonical;
                                                 }
-                                            }
+                                                ui.label(RichText::new("hex low byte").size(10.0).color(MUTED));
+                                            });
+                                            ui.horizontal(|ui| {
+                                                ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+                                                ui.add_sized(
+                                                    [40.0, 26.0],
+                                                    egui::Label::new(
+                                                        RichText::new("Binary").size(10.5).color(MUTED),
+                                                    ),
+                                                );
+                                                let bin_w =
+                                                    (ui.available_width() - 2.0).clamp(120.0, 220.0);
+                                                if let Some(nw) = ewb_binary_field(ui, edit_word, bin_w) {
+                                                    if nw == 0 {
+                                                        data.remove(&address_edit);
+                                                    } else {
+                                                        data.insert(address_edit, nw);
+                                                    }
+                                                    word_edited = true;
+                                                }
+                                            });
                                         });
                                     });
-                                });
-                                ui.add_space(8.0);
-                                modern_card(ui, "Trigger", |ui| {
-                                    ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
-                                        if ewb_button(ui, "Internal", !external_trigger, 72.0)
-                                            .clicked()
-                                        {
-                                            external_trigger = false;
-                                        }
-                                        if ewb_button(ui, "External", external_trigger, 72.0)
-                                            .clicked()
-                                        {
-                                            external_trigger = true;
-                                        }
-                                        if ewb_wave_button(
-                                            ui,
-                                            true,
-                                            trigger_enabled && trigger_rising,
-                                        )
-                                        .on_hover_text("Rising edge trigger")
-                                        .clicked()
-                                        {
-                                            trigger_enabled = true;
-                                            trigger_rising = true;
-                                        }
-                                        if ewb_wave_button(
-                                            ui,
-                                            false,
-                                            trigger_enabled && !trigger_rising,
-                                        )
-                                        .on_hover_text("Falling edge trigger")
-                                        .clicked()
-                                        {
-                                            trigger_enabled = true;
-                                            trigger_rising = false;
-                                        }
-                                        ui.add_space(2.0);
-                                        if ewb_radio(ui, trigger_enabled)
-                                            .on_hover_text("Trigger enabled")
-                                            .clicked()
-                                        {
-                                            trigger_enabled = !trigger_enabled;
-                                        }
-                                    });
-                                });
-                                ui.add_space(8.0);
-                                modern_card(ui, "Frequency", |ui| {
-                                    ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
-                                        if ewb_edit_field(ui, &mut freq_text, 42.0).changed() {
-                                            freq_text = freq_text
-                                                .chars()
-                                                .filter(|c| c.is_ascii_digit() || *c == '.')
-                                                .take(8)
-                                                .collect();
-                                            if let Ok(v) = freq_text.parse::<f64>() {
-                                                let new_hz = v * 1000.0;
-                                                if v > 0.0 && (new_hz - freq_hz).abs() > 1e-9 {
-                                                    freq_hz = new_hz;
-                                                    freq_changed = true;
-                                                }
-                                            }
-                                        }
-                                        if let Some(d) = ewb_spin(ui) {
-                                            let cur = freq_text
-                                                .parse::<f64>()
-                                                .unwrap_or((freq_hz / 1000.0).max(0.001));
-                                            let v = (cur + d as f64).max(0.001);
-                                            freq_text = format!("{:.6}", v)
-                                                .trim_end_matches('0')
-                                                .trim_end_matches('.')
-                                                .to_string();
-                                            freq_hz = v * 1000.0;
-                                            freq_changed = true;
-                                        }
-                                        ui.label(
-                                            RichText::new("kHz").size(10.5).color(MUTED),
-                                        );
-                                        ui.add_space(8.0);
-                                        ui.label(
-                                            RichText::new("Data ready").size(10.5).color(MUTED),
-                                        );
-                                        if ewb_radio(ui, data_ready).clicked() {
-                                            data_ready = !data_ready;
-                                        }
-                                    });
-                                });
-                                ui.add_space(8.0);
-                                modern_card(ui, "Word value", |ui| {
-                                    let edit_word = word_of(address_edit, &data);
-                                    ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
-                                        ui.add_sized(
-                                            [44.0, 26.0],
-                                            egui::Label::new(
-                                                RichText::new("ASCII").size(11.0).color(MUTED),
-                                            ),
-                                        );
-                                        let ascii_resp =
-                                            ewb_edit_field(ui, &mut ascii_text, 26.0);
-                                        if ascii_resp.changed() {
-                                            ascii_text = ascii_text
-                                                .chars()
-                                                .filter(|c| c.is_ascii_hexdigit())
-                                                .take(2)
-                                                .collect::<String>()
-                                                .to_ascii_uppercase();
-                                            if let Ok(v) = u8::from_str_radix(&ascii_text, 16) {
-                                                let nw = (edit_word & 0xFF00) | v as u16;
-                                                if nw == 0 {
-                                                    data.remove(&address_edit);
-                                                } else {
-                                                    data.insert(address_edit, nw);
-                                                }
-                                                word_edited = true;
-                                            }
-                                        }
-                                        let canonical = format!(
-                                            "{:02X}",
-                                            word_of(address_edit, &data) & 0xFF
-                                        );
-                                        if !ascii_resp.has_focus() && ascii_text != canonical {
-                                            ascii_text = canonical;
-                                        }
-                                        ui.label(
-                                            RichText::new("low byte · hex").size(10.0).color(MUTED),
-                                        );
-                                    });
-                                    ui.add_space(4.0);
-                                    ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
-                                        ui.add_sized(
-                                            [44.0, 26.0],
-                                            egui::Label::new(
-                                                RichText::new("Binary").size(11.0).color(MUTED),
-                                            ),
-                                        );
-                                        let bin_w =
-                                            (ui.available_width() - 2.0).clamp(150.0, 320.0);
-                                        if let Some(nw) =
-                                            ewb_binary_field(ui, edit_word, bin_w)
-                                        {
-                                            if nw == 0 {
-                                                data.remove(&address_edit);
-                                            } else {
-                                                data.insert(address_edit, nw);
-                                            }
-                                            word_edited = true;
-                                        }
-                                    });
-                                });
                             });
                         });
 
                         // ── bottom: output LEDs + hint ──
-                        ui.add_space(8.0);
+                        ui.add_space(4.0);
                         let edit_word = word_of(address_edit, &data);
                         let mut led_click: Option<u16> = None;
                         Frame::default()
                             .fill(CARD_BG)
                             .stroke(Stroke::new(1.0_f32, BORDER))
                             .corner_radius(10)
-                            .inner_margin(Margin::symmetric(10, 6))
+                            .inner_margin(Margin::symmetric(8, 4))
                             .show(ui, |ui| {
-                                ui.set_width(avail_w - 26.0);
+                                ui.set_width(avail_w - 20.0);
                                 ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
-                                    let total = 16.0 * 18.0 + 15.0 * 4.0;
+                                    ui.spacing_mut().item_spacing = vec2(2.0, 4.0);
+                                    let total = 16.0 * 18.0 + 15.0 * 2.0;
                                     let pad = ((ui.available_width() - total) * 0.5).max(0.0);
                                     ui.add_space(pad);
                                     for bit in (0..16u16).rev() {
@@ -7727,18 +8017,20 @@ impl App {
                             }
                             word_edited = true;
                         }
-                        ui.add_space(4.0);
+                        ui.add_space(2.0);
                         ui.label(
                             RichText::new(
-                                "Click a LED or binary bit to toggle · ASCII edits the low byte · Step / Burst / Cycle run Initial..Final",
+                                "Click LED / bit to toggle · Step / Burst / Cycle run Initial..Final",
                             )
-                            .size(10.5)
+                            .size(10.0)
                             .color(MUTED),
                         );
                     });
                 });
                 if window_resize_handles(ui, root_rect, "wordgen", &mut pos, &mut size, min_size) {
                     auto_pos = false;
+                    pos = clamp_window_pos_to_screen(screen_rect, pos, size);
+                    size = clamp_window_size_to_screen(screen_rect.size(), size, min_size);
                 }
             });
         let _ = (&titlebar_dragged, &win_resp);
@@ -7752,13 +8044,15 @@ impl App {
             }
             let mut preset: Option<u8> = None;
             let mut scroll_to_edit = false;
+            let (pattern_size, pattern_min) =
+                fit_window_for_ctx(ctx, [280.0, 300.0], [250.0, 240.0]);
             let resp = egui::Window::new("Patterns — Word Generator")
                 .id(egui::Id::new("ewb_wordgen_pattern"))
                 .open(&mut still_open)
                 .collapsible(false)
                 .resizable(true)
-                .default_size([380.0, 480.0])
-                .min_size([320.0, 360.0])
+                .default_size(pattern_size)
+                .min_size(pattern_min)
                 .default_pos(pattern_pos)
                 .show(ctx, |ui| {
                     modern_scope(ui, |ui| {
@@ -7969,6 +8263,9 @@ impl App {
         }
     }
 
+    /// Logic Analyzer window: waveform plot on top, transport/cursors and
+    /// clock/trigger controls below. Default size is deliberately compact;
+    /// resizing grows the plot area first.
     fn show_logic_analyzer(&mut self, ctx: &egui::Context) {
         if !self.logic_analyzer.open {
             return;
@@ -7996,10 +8293,13 @@ impl App {
         let mut chan_scroll = self.logic_analyzer.chan_scroll;
         let connected = self.logic_analyzer.connected;
 
+        let screen_rect = ctx.screen_rect();
+        let (default_size, min_size) =
+            fit_window_for_ctx(ctx, LA_DEFAULT_SIZE, LA_MIN_SIZE);
         if auto_pos {
-            let screen = ctx.input(|i| i.screen_rect());
-            let dw = LA_DEFAULT_SIZE[0];
-            let dh = LA_DEFAULT_SIZE[1];
+            let screen = screen_rect;
+            let dw = default_size.x;
+            let dh = default_size.y;
             pos = Pos2::new(
                 (screen.width() - dw - 20.0).max(16.0),
                 (screen.height() - dh - 18.0).max(56.0),
@@ -8009,16 +8309,11 @@ impl App {
         let mut titlebar_dragged = false;
         let mut size = if self.logic_analyzer.last_size.x >= 1.0 {
             self.logic_analyzer.last_size
-        } else if std::env::var_os("EC_LA_SMALL").is_some() {
-            vec2(LA_DEFAULT_SIZE[0], 478.0)
         } else {
-            vec2(LA_DEFAULT_SIZE[0], LA_DEFAULT_SIZE[1])
+            default_size
         };
-        let min_size = if std::env::var_os("EC_LA_SMALL").is_some() {
-            vec2(LA_MIN_SIZE[0], 460.0)
-        } else {
-            vec2(LA_MIN_SIZE[0], LA_MIN_SIZE[1])
-        };
+        size = clamp_window_size_to_screen(screen_rect.size(), size, min_size);
+        pos = clamp_window_pos_to_screen(screen_rect, pos, size);
         let mut handle_rect = Rect::from_min_size(pos, size);
         let win_resp = egui::Window::new("ewb_logic_analyzer")
             .title_bar(false)
@@ -8042,7 +8337,7 @@ impl App {
                     modern_window_body(ui, |ui| {
                         let avail_w = ui.available_width();
                         let avail_h = ui.available_height();
-                        let grid_card_h = (avail_h - 212.0).max(160.0);
+                        let grid_card_h = (avail_h - 148.0).max(92.0);
                         // ── waveform card ──
                         Frame::default()
                             .fill(CARD_BG)
@@ -8087,7 +8382,7 @@ impl App {
                                 });
                                 ui.add_space(4.0);
                                 let plot_w = ui.available_width();
-                                let plot_h = (grid_card_h - 20.0 - 22.0).max(120.0);
+                                let plot_h = (grid_card_h - 20.0 - 22.0).max(48.0);
                                 let (rect, response) = ui.allocate_exact_size(
                                     vec2(plot_w, plot_h),
                                     Sense::click_and_drag(),
@@ -8429,7 +8724,7 @@ impl App {
                                 });
                             });
 
-                        ui.add_space(8.0);
+                        ui.add_space(4.0);
                         let idx1 = if n > 0 {
                             (t1.round() as usize).min(n - 1)
                         } else {
@@ -8464,13 +8759,13 @@ impl App {
                             modern_card(ui, "Transport", |ui| {
                                 ui.horizontal(|ui| {
                                     ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
-                                    if ewb_button(ui, "Stop", false, 52.0).clicked() {
+                                    if ewb_button(ui, "Stop", false, 40.0).clicked() {
                                         action = Some(1);
                                     }
-                                    if ewb_button(ui, "Reset", false, 52.0).clicked() {
+                                    if ewb_button(ui, "Reset", false, 40.0).clicked() {
                                         action = Some(2);
                                     }
-                                    if modern_primary_button(ui, "Run", 52.0).clicked() {
+                                    if modern_primary_button(ui, "Run", 40.0).clicked() {
                                         action = Some(3);
                                     }
                                 });
@@ -8482,46 +8777,46 @@ impl App {
                                     ui.label(
                                         RichText::new("T1")
                                             .monospace()
-                                            .size(11.0)
+                                            .size(10.5)
                                             .strong()
                                             .color(CURSOR_RED),
                                     );
-                                    ewb_static_field(ui, &format!("{t1_s:.4} s"), 56.0);
-                                    ewb_static_field(ui, &format!("{:04X}", word_at_idx(idx1)), 30.0);
-                                    ui.add_space(6.0);
+                                    ewb_static_field(ui, &format!("{t1_s:.4} s"), 44.0);
+                                    ewb_static_field(ui, &format!("{:04X}", word_at_idx(idx1)), 24.0);
+                                    ui.add_space(3.0);
                                     ui.label(
                                         RichText::new("T2")
                                             .monospace()
-                                            .size(11.0)
+                                            .size(10.5)
                                             .strong()
                                             .color(CURSOR_BLUE),
                                     );
-                                    ewb_static_field(ui, &format!("{t2_s:.4} s"), 56.0);
-                                    ewb_static_field(ui, &format!("{:04X}", word_at_idx(idx2)), 30.0);
+                                    ewb_static_field(ui, &format!("{t2_s:.4} s"), 44.0);
+                                    ewb_static_field(ui, &format!("{:04X}", word_at_idx(idx2)), 24.0);
                                 });
                                 ui.horizontal(|ui| {
                                     ui.label(
                                         RichText::new("ΔT")
                                             .monospace()
-                                            .size(11.0)
+                                            .size(10.5)
                                             .color(MUTED),
                                     );
-                                    ewb_static_field(ui, &format!("{dt_s:.4} s"), 56.0);
+                                    ewb_static_field(ui, &format!("{dt_s:.4} s"), 44.0);
                                     ui.label(
-                                        RichText::new("Word readout = 16 channels at cursor")
-                                            .size(10.0)
+                                        RichText::new("16 ch word")
+                                            .size(9.5)
                                             .color(MUTED),
                                     );
                                 });
                             });
                         });
-                        ui.add_space(8.0);
+                        ui.add_space(4.0);
                         // Row 2: scale + clock + trigger.
                         ui.horizontal_top(|ui| {
                             modern_card(ui, "Clocks / division", |ui| {
                                 ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
-                                    if ewb_edit_field(ui, &mut cpd_text, 26.0).changed() {
+                                    ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+                                    if ewb_edit_field(ui, &mut cpd_text, 22.0).changed() {
                                         cpd_text = cpd_text
                                             .chars()
                                             .filter(|c| c.is_ascii_digit())
@@ -8541,19 +8836,20 @@ impl App {
                             ui.add_space(2.0);
                             modern_card(ui, "Clock", |ui| {
                                 ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
-                                    if ewb_button(ui, "Set...", false, 52.0).clicked() {
+                                    ui.spacing_mut().item_spacing = vec2(3.0, 4.0);
+                                    if ewb_button(ui, "Set", false, 34.0)
+                                        .on_hover_text("Clock settings")
+                                        .clicked()
+                                    {
                                         show_clock_set = true;
                                     }
-                                    ui.label(
-                                        RichText::new("External").size(10.5).color(MUTED),
-                                    );
+                                    ui.label(RichText::new("Ext").size(10.0).color(MUTED))
+                                        .on_hover_text("External clock");
                                     if ewb_radio(ui, clock_external).clicked() {
                                         clock_external = !clock_external;
                                     }
-                                    ui.label(
-                                        RichText::new("Qualifier").size(10.5).color(MUTED),
-                                    );
+                                    ui.label(RichText::new("Qual").size(10.0).color(MUTED))
+                                        .on_hover_text("Clock qualifier");
                                     if ewb_radio(ui, clock_qualifier).clicked() {
                                         clock_qualifier = !clock_qualifier;
                                     }
@@ -8562,13 +8858,15 @@ impl App {
                             ui.add_space(2.0);
                             modern_card(ui, "Trigger", |ui| {
                                 ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
-                                    if ewb_button(ui, "Set...", false, 52.0).clicked() {
+                                    ui.spacing_mut().item_spacing = vec2(3.0, 4.0);
+                                    if ewb_button(ui, "Set", false, 34.0)
+                                        .on_hover_text("Trigger settings")
+                                        .clicked()
+                                    {
                                         show_trigger_set = true;
                                     }
-                                    ui.label(
-                                        RichText::new("Qualifier").size(10.5).color(MUTED),
-                                    );
+                                    ui.label(RichText::new("Qual").size(10.0).color(MUTED))
+                                        .on_hover_text("Trigger qualifier");
                                     if ewb_radio(ui, trigger_qualifier).clicked() {
                                         trigger_qualifier = !trigger_qualifier;
                                     }
@@ -8579,6 +8877,8 @@ impl App {
                 });
                 if window_resize_handles(ui, root_rect, "logic_analyzer", &mut pos, &mut size, min_size) {
                     auto_pos = false;
+                    pos = clamp_window_pos_to_screen(screen_rect, pos, size);
+                    size = clamp_window_size_to_screen(screen_rect.size(), size, min_size);
                 }
             });
         let _ = (&titlebar_dragged, &win_resp);
@@ -8651,13 +8951,14 @@ impl App {
         let mut period_text = self.logic_analyzer.clock_period_text.clone();
         let mut clock_ch_text = self.logic_analyzer.clock_channel_text.clone();
         let mut qual_ch_text = self.logic_analyzer.qualifier_channel_text.clone();
+        let (clock_size, clock_min) = fit_window_for_ctx(ctx, [290.0, 190.0], [260.0, 170.0]);
         egui::Window::new("Clock settings — Logic Analyzer")
             .id(egui::Id::new("ewb_la_clock_set"))
             .open(&mut win_open)
             .collapsible(false)
             .resizable(true)
-            .default_size([370.0, 250.0])
-            .min_size([330.0, 220.0])
+            .default_size(clock_size)
+            .min_size(clock_min)
             .default_pos(self.logic_analyzer.pos + vec2(40.0, 30.0))
             .show(ctx, |ui| {
                 modern_scope(ui, |ui| {
@@ -8738,13 +9039,15 @@ impl App {
         let mut pattern = self.logic_analyzer.trigger_pattern.clone();
         let mut rising = self.logic_analyzer.trigger_rising;
         let mut trig_ch_text = self.logic_analyzer.trigger_channel_text.clone();
+        let (trigger_size, trigger_min) =
+            fit_window_for_ctx(ctx, [330.0, 210.0], [300.0, 190.0]);
         egui::Window::new("Trigger settings — Logic Analyzer")
             .id(egui::Id::new("ewb_la_trigger_set"))
             .open(&mut win_open)
             .collapsible(false)
             .resizable(true)
-            .default_size([440.0, 300.0])
-            .min_size([400.0, 260.0])
+            .default_size(trigger_size)
+            .min_size(trigger_min)
             .default_pos(self.logic_analyzer.pos + vec2(40.0, 30.0))
             .show(ctx, |ui| {
                 modern_scope(ui, |ui| {
@@ -9028,13 +9331,15 @@ impl App {
         let lang = self.lang;
         let mut changed = false;
         let mut close_clicked = false;
+        let (settings_size, settings_min) =
+            fit_window_for_ctx(ctx, [580.0, 720.0], [500.0, 560.0]);
         egui::Window::new(tr(lang, "Settings", "Настройки"))
             .id(egui::Id::new("ec_settings"))
             .open(&mut open)
             .collapsible(false)
             .resizable(true)
-            .default_size([540.0, 610.0])
-            .min_size([460.0, 520.0])
+            .default_size(settings_size)
+            .min_size(settings_min)
             .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
                 ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
@@ -9095,9 +9400,82 @@ impl App {
                     ui.horizontal(|ui| {
                         ui.add_sized(
                             [170.0, 22.0],
-                            egui::Label::new(RichText::new(tr(lang, "Snap to 10-unit grid", "Привязка к сетке 10")).size(12.0).color(TEXT)),
+                            egui::Label::new(RichText::new(tr(lang, "Snap to editing grid", "Привязка к сетке редактирования")).size(12.0).color(TEXT)),
                         );
                         if ui.checkbox(&mut self.grid_snap, "").changed() {
+                            changed = true;
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.add_sized(
+                            [170.0, 24.0],
+                            egui::Label::new(RichText::new(tr(lang, "Grid step", "Шаг сетки")).size(12.0).color(TEXT)),
+                        );
+                        for step in GRID_STEP_CHOICES {
+                            let selected = self.grid_step == step;
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new(step.to_string())
+                                            .size(12.0)
+                                            .color(if selected { ACCENT } else { TEXT }),
+                                    )
+                                    .fill(if selected { ACCENT_DIM } else { PANEL_HI })
+                                    .stroke(Stroke::new(1.0_f32, if selected { ACCENT } else { BORDER }))
+                                    .corner_radius(6)
+                                    .min_size(vec2(44.0, 24.0)),
+                                )
+                                .clicked()
+                                && !selected
+                            {
+                                self.grid_step = step;
+                                self.settings_error = None;
+                                changed = true;
+                            }
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.add_sized(
+                            [170.0, 22.0],
+                            egui::Label::new(RichText::new(tr(lang, "Mouse wheel zoom", "Масштаб колесом мыши")).size(12.0).color(TEXT)),
+                        );
+                        if ui.checkbox(&mut self.scroll_zoom, "").changed() {
+                            changed = true;
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.add_sized(
+                            [170.0, 22.0],
+                            egui::Label::new(RichText::new(tr(lang, "Fit view on open", "Вписывать схему при открытии")).size(12.0).color(TEXT)),
+                        );
+                        if ui.checkbox(&mut self.fit_on_open, "").changed() {
+                            changed = true;
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.add_sized(
+                            [170.0, 22.0],
+                            egui::Label::new(RichText::new(tr(lang, "Auto-open instrument windows", "Автооткрытие окон приборов")).size(12.0).color(TEXT)),
+                        );
+                        if ui.checkbox(&mut self.auto_open_instruments, "").changed() {
+                            changed = true;
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.add_sized(
+                            [170.0, 22.0],
+                            egui::Label::new(RichText::new(tr(lang, "Show status bar", "Показывать строку состояния")).size(12.0).color(TEXT)),
+                        );
+                        if ui.checkbox(&mut self.show_status_bar, "").changed() {
+                            changed = true;
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.add_sized(
+                            [170.0, 22.0],
+                            egui::Label::new(RichText::new(tr(lang, "Show browser panel", "Показывать панель браузера")).size(12.0).color(TEXT)),
+                        );
+                        if ui.checkbox(&mut self.left_open, "").changed() {
                             changed = true;
                         }
                     });
@@ -9132,7 +9510,7 @@ impl App {
                         {
                             self.control_mode = ControlMode::Separate;
                             if self.tool == Tool::Select {
-                                self.status = tool_hint(lang, self.control_mode, Tool::Select);
+                                self.status = tool_hint(lang, self.control_mode, Tool::Select, self.grid_step);
                             }
                             changed = true;
                         }
@@ -9157,7 +9535,7 @@ impl App {
                                 self.tool = Tool::Select;
                                 self.wire_start = None;
                             }
-                            self.status = tool_hint(lang, self.control_mode, Tool::Select);
+                            self.status = tool_hint(lang, self.control_mode, Tool::Select, self.grid_step);
                             changed = true;
                         }
                     });
@@ -9275,6 +9653,40 @@ impl App {
                     );
                     ui.add_space(10.0);
                     ui.separator();
+                    ui.add_space(8.0);
+
+                    // ── Deletion safety ──
+                    ui.label(
+                        RichText::new(tr(lang, "SAFETY", "БЕЗОПАСНОСТЬ"))
+                            .size(10.0)
+                            .strong()
+                            .color(MUTED),
+                    );
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.add_sized(
+                            [170.0, 22.0],
+                            egui::Label::new(
+                                RichText::new(tr(lang, "Confirm deletion", "Подтверждать удаление"))
+                                    .size(12.0)
+                                    .color(TEXT),
+                            ),
+                        );
+                        if ui.checkbox(&mut self.confirm_delete, "").changed() {
+                            changed = true;
+                        }
+                    });
+                    ui.label(
+                        RichText::new(tr(
+                            lang,
+                            "When enabled, deleting components or wires (Del, Shift+Del, Delete wire) asks for confirmation first.",
+                            "Если включено, удаление компонентов и проводов (Del, Shift+Del, «Удалить провод») сначала запрашивает подтверждение.",
+                        ))
+                        .size(10.5)
+                        .color(MUTED),
+                    );
+                    ui.add_space(10.0);
+                    ui.separator();
                     ui.add_space(6.0);
                     if let Some(path) = settings::config_path() {
                         ui.label(
@@ -9353,11 +9765,13 @@ impl App {
         }
         let lang = self.lang;
         let mut open = self.help_open;
+        let (help_size, help_min) = fit_window_for_ctx(ctx, [640.0, 600.0], [420.0, 360.0]);
         egui::Window::new(tr(lang, "ElectricCraft — quick guide", "ElectricCraft — краткая справка"))
             .open(&mut open)
             .collapsible(false)
             .resizable(true)
-            .default_size([640.0, 600.0])
+            .default_size(help_size)
+            .min_size(help_min)
             .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
                 ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
@@ -9365,18 +9779,18 @@ impl App {
                     let editor_lines: &[&str] = if lang == Lang::Ru {
                         &[
                             "• Палитра сверху: выбери группу, затем компонент → клик по листу ставит его (R — поворот призрака, Esc/ПКМ — выход).",
-                            "• Select: клик — выбор; Shift+клик — добавить/убрать элемент из выделения; протяжка по пустому листу — рамка выделения (Shift+рамка добавляет), Ctrl+A — выделить всё; перетаскивание выбранного компонента двигает всю группу по сетке 10, стрелки — сдвиг, R — поворот, Del — удалить группу. Панорама — средняя кнопка мыши или Space+протяжка.",
+                            "• Select: клик — выбор; Shift+клик — добавить/убрать элемент из выделения; протяжка по пустому листу — рамка выделения (Shift+рамка добавляет), Ctrl+A — выделить всё; перетаскивание выбранного компонента двигает всю группу по шагу сетки из настроек, стрелки — сдвиг, R — поворот, Del — удалить группу. Панорама — удерживайте правую кнопку мыши и тяните (также средняя кнопка или Space+протяжка).",
                             "• Перетаскивание сегмента провода — развести/обойти провода (шаг 10).",
                             "• Wire (W): клик по выводу первого компонента, затем по выводу второго — ИЛИ нажмите на вывод, удерживайте кнопку, протяните ко второму выводу и отпустите (в комбинированном режиме это работает и из Выбора).",
                             "• Отсоединить провод, не удаляя его: выделите провод и потяните кружок на его конце с вывода (или Alt+перетащите любой конец) — свободный конец можно перетащить на другой вывод; либо ПКМ по проводу → «Отсоединить от …». Shift+Del удаляет компонент, оставляя его провода отсоединёнными.",
                             "• Двойной клик по компоненту в Select — свойства (Reference, номинал, единицы, Model).",
                             "• Компактная верхняя панель: файл/вид/приборы в первой строке, инструменты и палитра во второй; группа палитры выбирается выпадающим списком. Наведи на элемент палитры — всплывает подсказка с его изображением; элемент можно перетащить мышью прямо на лист или кликнуть и поставить кликом. Левая панель Browser сворачивается кнопкой ◀ и разворачивается узкой полосой ▶ (или клавишей B).",
-                            "• Двойной клик по Word Generator или Logic Analyzer открывает современные тёмные приборные окна (перетаскиваются за заголовок, изменяются по размеру за правый нижний угол, любой край или угол). Word Generator: паттерн из .ewb загружается в список слов, двойной клик по строке открывает встроенное редактирование слова (ввод 10 → 0010, ABC → 0ABC); поля Edit/Initial/Final/Frequency редактируются, LED-биты и биты в Binary/ASCII меняют слово по адресу Edit, Pattern... показывает буфер слов и пресеты (Clear/Up/Down/Shift); Step/Burst/Cycle/Breakpoint реально прогоняют последовательность.",
+                            "• Двойной клик по Word Generator или Logic Analyzer открывает компактные современные тёмные приборные окна (перетаскиваются за заголовок, изменяются по размеру за правый нижний угол, любой край или угол). Word Generator: паттерн из .ewb загружается в список слов, двойной клик по строке открывает встроенное редактирование слова (ввод 10 → 0010, ABC → 0ABC); поля Edit/Initial/Final/Frequency редактируются, LED-биты и биты в Binary/ASCII меняют слово по адресу Edit, Pattern... показывает буфер слов и пресеты (Clear/Up/Down/Shift); Step/Burst/Cycle/Breakpoint реально прогоняют последовательность.",
                             "• Двойной клик по Function Generator, MultiMeter или Oscilloscope открывает их рабочие окна: генератор (синус/прямоугольник/треугольник, амплитуда, частота, DC-смещение; COM — средний вывод, + правый, − левый), мультиметр (напряжение/ток/сопротивление, DC или AC RMS) и осциллограф (4 канала, dt/tstop, синхронизация по фронту/спаду, курсор по наведению).",
                             "• Logic Analyzer: масштаб Clocks per division редактируется и сжимает/растягивает диаграммы; показываются только подключённые каналы, при переполнении — вертикальная прокрутка; курсоры T1/T2 перетаскиваются и показывают время и слово канала; Clock Set задаёт период/канал, External/Qualifier управляют захватом; Trigger Set задаёт шаблон и фронт, Run/Reset/Stop работают; переключатель Scrollbar скрывает/показывает синюю горизонтальную полосу прокрутки.",
                             "• Палитра Digital: Not, AND, NAND, OR, NOR, XOR, XNOR, ProbeR, ProbeB, Volt — по одному динамическому элементу на тип. Наведи Wire на корпус вентиля — появится призрак нового входа; кликни по нему или перетащи провод на корпус — добавится вход (AND → AND3 → AND4…, максимум 10 входов), выводы перенумеруются, провода сохранятся.",
                             "• Верхний правый угол — переключатель питания схемы (⏻ ON/OFF): ON активирует схему и запускает моделирование по выбранному режиму (чисто цифровая схема автоматически получает Digital), OFF останавливает расчёт и гасит индикаторы/Logic Analyzer.",
-                            "• Settings: язык интерфейса (English / Русский), режим управления схемой — Раздельный (Выбор двигает, Провод соединяет) или Комбинированный (в режиме Выбор можно перетаскивать корпуса и кликать вывод→вывод для прокладки проводов), стиль символов EWB / non-GOST или GOST, сетка и привязка к сетке; сохраняется в файл настроек.",
+                            "• Settings: язык интерфейса (English / Русский), режим управления схемой — Раздельный (Выбор двигает, Провод соединяет) или Комбинированный (в режиме Выбор можно перетаскивать корпуса и кликать вывод→вывод для прокладки проводов), стиль символов EWB / non-GOST или GOST, сетка/привязка/шаг сетки, масштаб колесом, вписывание при открытии, автооткрытие окон приборов, строка состояния и подтверждение удаления; всё сохраняется в файл настроек.",
                             "• Выделенный компонент подсвечивается красным контуром без заливки, как в EWB; служебные NODE-маркеры скрыты. Провода рисуются поверх корпусов и входят прямо в кружки-выводы приборов.",
                             "• Индикаторы ProbeR/ProbeB загораются только когда на входе логическая 1.",
                             "• Двойной клик по проводу — палитра цветов: 10 базовых + Custom (любой цвет); перетаскивание сегмента провода — изменение трассы.",
@@ -9386,18 +9800,18 @@ impl App {
                     } else {
                         &[
                             "• Palette at the top: pick a group, then a component → click the sheet to place it (R rotates the ghost, Esc/right-click cancels).",
-                            "• Select: click to pick; Shift+click adds/removes items; drag on empty sheet for a rubber-band selection (Shift+drag adds), Ctrl+A selects all; dragging a selected component moves the whole group on the 10-unit grid, arrows nudge, R rotates, Del deletes the group. Pan with the middle mouse button or Space+drag.",
+                            "• Select: click to pick; Shift+click adds/removes items; drag on empty sheet for a rubber-band selection (Shift+drag adds), Ctrl+A selects all; dragging a selected component moves the whole group on the configured grid step, arrows nudge, R rotates, Del deletes the group. Pan by holding the right mouse button and dragging (also middle mouse or Space+drag).",
                             "• Drag a wire segment to reroute it (10-unit step).",
                             "• Wire (W): click the first component pin, then the second pin — OR press and hold on a pin, drag to the second pin and release (also works from Select in combined mode).",
                             "• Detach a wire without deleting it: select the wire and drag its endpoint circle off the pin (or Alt+drag any end) — drag the free end onto another pin to reattach; or right-click a wire → Detach from …. Shift+Del deletes a component but keeps its wires as detached wires.",
                             "• Double-click a component in Select mode for properties (Reference, value, units, Model).",
                             "• Compact two-row toolbar: file/view/instruments in the first row, tools and palette in the second; choose the palette group from the dropdown. Hover a palette item for a rendered symbol preview; drag it onto the sheet or click to place. The left Browser panel collapses with ◀ and reopens with the narrow ▶ strip (or B).",
-                            "• Double-click Word Generator or Logic Analyzer to open modern dark instrument windows (drag by the title bar, resize from any edge/corner or the painted bottom-right grip). Word Generator: the .ewb pattern loads into the word buffer, double-click a row to edit inline (10 → 0010, ABC → 0ABC); Edit/Initial/Final/Frequency fields are editable, LED and Binary/ASCII bits change the word at Edit, Pattern... shows the 16-bit buffer and presets (Clear/Up/Down/Shift); Step/Burst/Cycle/Breakpoint actually run the sequence.",
+                            "• Double-click Word Generator or Logic Analyzer to open compact modern dark instrument windows (drag by the title bar, resize from any edge/corner or the painted bottom-right grip). Word Generator: the .ewb pattern loads into the word buffer, double-click a row to edit inline (10 → 0010, ABC → 0ABC); Edit/Initial/Final/Frequency fields are editable, LED and Binary/ASCII bits change the word at Edit, Pattern... shows the 16-bit buffer and presets (Clear/Up/Down/Shift); Step/Burst/Cycle/Breakpoint actually run the sequence.",
                             "• Double-click Function Generator, MultiMeter or Oscilloscope to open their working windows: generator (sine/square/triangle, amplitude, frequency, DC offset; COM is the centre pin, + right, − left), multimeter (voltage/current/resistance, DC or AC RMS) and oscilloscope (4 channels, dt/tstop, rising/falling trigger, hover cursor readout).",
                             "• Logic Analyzer: Clocks per division is editable and rescales the traces; only wired channels are shown, with vertical scrolling on overflow; T1/T2 cursors are draggable and show time/channel word; Clock Set configures period/channel, External/Qualifier control capture; Trigger Set configures pattern/edge, Run/Reset/Stop work; the Scrollbar toggle shows/hides the blue horizontal scroll strip.",
                             "• Digital palette: Not, AND, NAND, OR, NOR, XOR, XNOR, ProbeR, ProbeB, Volt — one dynamic element per type. Hover Wire over a gate body to see a new-input ghost; click it, or drop a dragged wire on the body, to add an input (AND → AND3 → AND4…, up to 10 inputs), renumbering pins and preserving wires.",
                             "• Top-right power switch (⏻ ON/OFF): ON activates the schematic and runs the selected simulation mode (purely digital sheets switch to Digital automatically); OFF stops simulation and clears lit probes/Logic Analyzer outputs.",
-                            "• Settings: interface language (English / Русский), schematic control mode — Separate (Select moves, Wire connects) or Combined (in Select mode drag bodies and click pin→pin to wire), symbol style EWB / non-GOST or GOST, grid and grid snapping; saved to the settings file.",
+                            "• Settings: interface language (English / Русский), schematic control mode — Separate (Select moves, Wire connects) or Combined (in Select mode drag bodies and click pin→pin to wire), symbol style EWB / non-GOST or GOST, grid/grid snapping/grid step, mouse-wheel zoom, fit on open, auto-open instrument windows, status bar and delete confirmation; all saved to the settings file.",
                             "• A selected component is highlighted with a red outline, no fill, like EWB; internal NODE markers are hidden. Wires are drawn above bodies and enter instrument terminal circles directly.",
                             "• ProbeR/ProbeB indicators light only when their input is logic 1.",
                             "• Double-click a wire for the color palette: 10 basic colors + Custom (any RGB); drag a wire segment to reroute it.",
@@ -9448,8 +9862,8 @@ impl App {
                     ui.label(
                         RichText::new(tr(
                             lang,
-                            "Zoom — mouse wheel toward cursor; pan — middle mouse button or Space+drag; Fit/F — fit, Grid/G — grid, Browser/B — component panel.",
-                            "Масштаб — колесо мыши к курсору; панорама — средняя кнопка мыши или Space+протяжка; Fit/F — вписать, Grid/G — сетка, Browser/B — панель компонентов.",
+                            "Zoom — mouse wheel toward cursor; pan — hold the right mouse button and drag (also middle mouse button or Space+drag); Fit/F — fit, Grid/G — grid, Browser/B — component panel.",
+                            "Масштаб — колесо мыши к курсору; панорама — удерживайте правую кнопку мыши и тяните (также средняя кнопка или Space+протяжка); Fit/F — вписать, Grid/G — сетка, Browser/B — панель компонентов.",
                         ))
                         .size(11.5)
                         .color(MUTED),
@@ -9459,18 +9873,93 @@ impl App {
         self.help_open = open;
     }
 
+    /// Optional confirmation dialog for deleting the selected items or a wire.
+    fn show_delete_confirm(&mut self, ctx: &egui::Context) {
+        let Some(req) = self.pending_delete else { return };
+        let lang = self.lang;
+        let mut chosen: Option<u8> = None;
+        let detail = match req {
+            DeleteRequest::Selection { keep_wires } => {
+                let comps = self.selected_components().len();
+                let wires = self.selected_wires().len();
+                let base = format!(
+                    "{}: {} {}, {} {}?",
+                    tr(lang, "Delete selection", "Удалить выделение"),
+                    comps,
+                    tr(lang, "component(s)", "компонент(ов)"),
+                    wires,
+                    tr(lang, "wire(s)", "провод(ов)"),
+                );
+                if keep_wires {
+                    format!(
+                        "{base}\n{}",
+                        tr(
+                            lang,
+                            "Attached wires will stay as detached wires.",
+                            "Подключённые провода останутся отсоединёнными.",
+                        )
+                    )
+                } else {
+                    base
+                }
+            }
+            DeleteRequest::Wire(wi) => format!(
+                "{} #{}?",
+                tr(lang, "Delete wire", "Удалить провод"),
+                wi + 1
+            ),
+        };
+        egui::Window::new(tr(lang, "Confirm deletion", "Подтвердить удаление"))
+            .id(egui::Id::new("ec_confirm_delete"))
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.label(RichText::new(&detail).size(12.5).color(TEXT));
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new(format!("  {}  ", tr(lang, "Delete", "Удалить")))
+                                    .color(Color32::from_rgb(40, 8, 12)),
+                            )
+                            .fill(ERR_RED)
+                            .stroke(Stroke::NONE)
+                            .corner_radius(6),
+                        )
+                        .clicked()
+                    {
+                        chosen = Some(1);
+                    }
+                    if ui.button(tr(lang, "Cancel", "Отмена")).clicked() {
+                        chosen = Some(2);
+                    }
+                });
+            });
+        match chosen {
+            Some(1) => self.confirm_pending_delete(),
+            Some(2) => self.pending_delete = None,
+            _ => {}
+        }
+    }
+
+    /// Custom Save/Export dialog: embedded file browser, format switch,
+    /// overwrite confirmation and Enter-to-confirm in the filename field.
     fn show_save_dialog(&mut self, ctx: &egui::Context) {
         let lang = self.lang;
         let Some(mut sd) = self.save_dialog.take() else { return };
         let mut keep_open = true;
         let mut save_clicked = false;
+        let mut enter_save = false;
         let mut saved_ok = false;
+        let (save_size, save_min) = fit_window_for_ctx(ctx, [920.0, 640.0], [740.0, 520.0]);
         egui::Window::new(tr(lang, "Save schematic", "Сохранить схему"))
             .collapsible(false)
             .resizable(true)
-            .default_size([920.0, 640.0])
-            .min_width(740.0)
-            .min_height(520.0)
+            .default_size(save_size)
+            .min_width(save_min.x)
+            .min_height(save_min.y)
             .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
@@ -9553,6 +10042,9 @@ impl App {
                     if fresp.changed() {
                         sd.overwrite_prompt = false;
                     }
+                    if fresp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        enter_save = true;
+                    }
                     if let Ok(target) = save_target_path(&sd) {
                         ui.label(
                             RichText::new(tr(lang, "Target:", "Куда:"))
@@ -9604,6 +10096,9 @@ impl App {
                         )
                         .clicked()
                     {
+                        save_clicked = save_dialog_button_pressed(&mut sd);
+                    }
+                    if enter_save {
                         save_clicked = save_dialog_button_pressed(&mut sd);
                     }
                     if sd.overwrite_prompt {
@@ -10477,6 +10972,8 @@ fn unit_combo(ui: &mut Ui, id: &str, code: &mut i64, options: &[(&str, i64)]) {
 }
 
 // ─────────────────────── modern instrument windows ───────────────────────
+// Shared chrome for the custom Word Generator / Logic Analyzer frames and the
+// compact helper widgets (cards, LEDs, bit fields, buttons) used by instruments.
 
 const CARD_BG: Color32 = Color32::from_rgb(28, 33, 43);
 const FIELD_BG: Color32 = Color32::from_rgb(15, 19, 26);
@@ -10490,10 +10987,41 @@ const PLOT_GRID: Color32 = Color32::from_rgb(38, 46, 60);
 const TRACE_CYAN: Color32 = Color32::from_rgb(56, 189, 248);
 const CURSOR_RED: Color32 = Color32::from_rgb(251, 113, 133);
 const CURSOR_BLUE: Color32 = Color32::from_rgb(96, 165, 250);
-const WG_DEFAULT_SIZE: [f32; 2] = [500.0, 600.0];
-const WG_MIN_SIZE: [f32; 2] = [470.0, 540.0];
-const LA_DEFAULT_SIZE: [f32; 2] = [690.0, 560.0];
-const LA_MIN_SIZE: [f32; 2] = [600.0, 470.0];
+const WG_DEFAULT_SIZE: [f32; 2] = [380.0, 400.0];
+const WG_MIN_SIZE: [f32; 2] = [340.0, 330.0];
+const LA_DEFAULT_SIZE: [f32; 2] = [440.0, 340.0];
+const LA_MIN_SIZE: [f32; 2] = [420.0, 300.0];
+
+/// Fit a logical-point window size to the available viewport. Eguis screen_rect
+/// and pointer coordinates are in logical points, so this keeps tool windows
+/// proportional and usable on high-DPI (150%/200%) and small displays alike.
+fn fit_window_size_to_screen(screen: Vec2, desired: [f32; 2], min: [f32; 2]) -> (Vec2, Vec2) {
+    let margin = 12.0f32;
+    let max_w = (screen.x - margin * 2.0).max(180.0);
+    let max_h = (screen.y - margin * 2.0).max(120.0);
+    let size = vec2(desired[0].min(max_w), desired[1].min(max_h));
+    let min_size = vec2(min[0].min(size.x), min[1].min(size.y));
+    (size, min_size)
+}
+
+fn fit_window_for_ctx(ctx: &egui::Context, desired: [f32; 2], min: [f32; 2]) -> (Vec2, Vec2) {
+    fit_window_size_to_screen(ctx.screen_rect().size(), desired, min)
+}
+
+fn clamp_window_size_to_screen(screen: Vec2, size: Vec2, min_size: Vec2) -> Vec2 {
+    let margin = 8.0f32;
+    let max_w = (screen.x - margin * 2.0).max(min_size.x);
+    let max_h = (screen.y - margin * 2.0).max(min_size.y);
+    vec2(size.x.clamp(min_size.x, max_w), size.y.clamp(min_size.y, max_h))
+}
+
+fn clamp_window_pos_to_screen(screen: Rect, pos: Pos2, size: Vec2) -> Pos2 {
+    let min_x = screen.left() + 4.0;
+    let min_y = screen.top() + 4.0;
+    let max_x = (screen.right() - size.x - 4.0).max(min_x);
+    let max_y = (screen.bottom() - size.y - 4.0).max(min_y);
+    Pos2::new(pos.x.clamp(min_x, max_x), pos.y.clamp(min_y, max_y))
+}
 
 fn modern_scope<R>(ui: &mut Ui, f: impl FnOnce(&mut Ui) -> R) -> R {
     ui.scope(|ui| {
@@ -10518,9 +11046,9 @@ fn modern_scope<R>(ui: &mut Ui, f: impl FnOnce(&mut Ui) -> R) -> R {
         v.selection.stroke = Stroke::new(1.0_f32, ACCENT);
         v.window_stroke = Stroke::new(1.0_f32, BORDER);
         v.window_corner_radius = CornerRadius::same(10);
-        ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
-        ui.spacing_mut().button_padding = vec2(10.0, 4.0);
-        ui.spacing_mut().interact_size.y = 24.0;
+        ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
+        ui.spacing_mut().button_padding = vec2(8.0, 3.0);
+        ui.spacing_mut().interact_size.y = 22.0;
         f(ui)
     })
     .inner
@@ -10550,7 +11078,7 @@ fn modern_titlebar(
     open: &mut bool,
 ) -> bool {
     let width = ui.available_width().max(200.0);
-    let (rect, _) = ui.allocate_exact_size(vec2(width, 42.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 36.0), Sense::hover());
     let drag_id = ui.id().with(("modern_title_drag", title));
     let resp = ui.interact(rect, drag_id, Sense::click_and_drag());
     let dragged = resp.dragged();
@@ -10579,8 +11107,8 @@ fn modern_titlebar(
     );
     // Accent instrument icon.
     let icon = Rect::from_min_size(
-        pos2(rect.left() + 14.0, rect.center().y - 11.0),
-        vec2(22.0, 22.0),
+        pos2(rect.left() + 12.0, rect.center().y - 9.0),
+        vec2(18.0, 18.0),
     );
     p.rect_filled(icon, 6.0, ACCENT_DIM);
     p.rect_stroke(
@@ -10600,7 +11128,7 @@ fn modern_titlebar(
     p.add(Shape::line(wave, Stroke::new(1.5_f32, ACCENT)));
     // Title text.
     let title_pos = pos2(icon.right() + 10.0, rect.center().y - 1.0);
-    let galley = p.layout_no_wrap(title.to_string(), FontId::proportional(14.5), TEXT);
+    let galley = p.layout_no_wrap(title.to_string(), FontId::proportional(13.5), TEXT);
     let tw = galley.size().x;
     let th = galley.size().y;
     p.galley(pos2(title_pos.x, rect.center().y - th / 2.0 - 1.0), galley, TEXT);
@@ -10631,8 +11159,8 @@ fn modern_titlebar(
     }
     // Close button.
     let xr = Rect::from_min_size(
-        pos2(rect.right() - 38.0, rect.center().y - 13.0),
-        vec2(26.0, 26.0),
+        pos2(rect.right() - 34.0, rect.center().y - 11.0),
+        vec2(22.0, 22.0),
     );
     let xresp = ui.interact(
         xr,
@@ -10667,7 +11195,8 @@ fn modern_titlebar(
     dragged
 }
 
-/// Interactive resize handles placed on top of a fixed-size window.
+/// Interactive resize handles placed on top of a fixed-size window (edges and
+/// all four corners). Returns true when the user changed the size this frame.
 /// Bit flags: 1=left, 2=right, 4=top, 8=bottom. Returns true if resized.
 fn window_resize_handles(
     ui: &mut Ui,
@@ -10677,8 +11206,11 @@ fn window_resize_handles(
     size: &mut Vec2,
     min: Vec2,
 ) -> bool {
-    let edge = 6.0_f32;
-    let corner = 24.0_f32;
+    let ppp = ui.ctx().pixels_per_point().clamp(0.5, 4.0);
+    // Keep the grab zones comfortable in physical pixels on 100% displays and
+    // proportional (not huge) on 200%/300% HiDPI displays.
+    let edge = 6.0_f32.max(8.0 / ppp).clamp(5.0, 10.0);
+    let corner = 24.0_f32.max(32.0 / ppp).clamp(20.0, 32.0);
     let x0 = rect.left();
     let x1 = rect.right();
     let y0 = rect.top();
@@ -10735,13 +11267,14 @@ fn window_resize_handles(
 }
 
 /// Body wrapper for modern instrument windows: fills the window, pads content
-/// and paints a bottom-right resize grip.
+/// and paints a bottom-right resize grip. Kept compact so instrument content
+/// gets maximum room in the smaller default sizes.
 fn modern_window_body<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     // Remember the true outer body rect so the grip is painted right at the
     // window corner (inside the native resize hit area).
     let outer = ui.available_rect_before_wrap();
     let r = Frame::default()
-        .inner_margin(Margin::same(14))
+        .inner_margin(Margin::same(10))
         .show(ui, |ui| {
             let avail = ui.available_size();
             ui.set_min_size(avail);
@@ -10771,7 +11304,7 @@ fn modern_card<R>(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui) -> R) -> R
         .fill(CARD_BG)
         .stroke(Stroke::new(1.0_f32, BORDER))
         .corner_radius(10)
-        .inner_margin(Margin::same(10))
+        .inner_margin(Margin::same(8))
         .show(ui, |ui| {
             ui.vertical(|ui| {
                 if !title.is_empty() {
@@ -10781,7 +11314,7 @@ fn modern_card<R>(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui) -> R) -> R
                             .strong()
                             .color(MUTED),
                     );
-                    ui.add_space(2.0);
+                    ui.add_space(1.0);
                 }
                 add(ui)
             })
@@ -11202,13 +11735,15 @@ fn draw_empty_state(
     chosen
 }
 
-fn draw_grid(painter: &egui::Painter, rect: Rect, xf: &Xf) {
+/// Paint minor/major drafting grid lines using the configured grid step
+/// (major lines every fifth step) when they remain legible at the current zoom.
+fn draw_grid(painter: &egui::Painter, rect: Rect, xf: &Xf, step: f32) {
     let tl = xf.world(rect.left_top());
     let br = xf.world(rect.right_bottom());
     let (x0, x1) = (tl.x.min(br.x), tl.x.max(br.x));
     let (y0, y1) = (tl.y.min(br.y), tl.y.max(br.y));
-    let minor = 10.0f32;
-    let major = 50.0f32;
+    let minor = step.max(1.0);
+    let major = minor * 5.0;
     if minor * xf.zoom >= 6.5 {
         draw_grid_lines(painter, rect, xf, x0, x1, y0, y1, minor, GRID_MINOR, 1.0);
     }
@@ -11471,8 +12006,9 @@ fn main() -> eframe::Result {
             .map(PathBuf::from)
     };
     let mut viewport = egui::ViewportBuilder::default()
-        .with_inner_size([1280.0, 760.0])
-        .with_min_inner_size([940.0, 600.0])
+        .with_inner_size([1240.0, 740.0])
+        .with_min_inner_size([780.0, 500.0])
+        .with_app_id("io.github.turbososka304.electriccraft")
         .with_title("ElectricCraft — EWB schematic studio");
     if let Some(icon) = load_window_icon() {
         viewport = viewport.with_icon(icon);
@@ -11640,7 +12176,7 @@ mod tests {
         let pos = rect.center() + Vec2::new(160.0, -140.0);
         let xf = xf_of(&app);
         let w = xf.world(pos);
-        let expected = snap_point(Point::new(w.x.round() as i32, w.y.round() as i32));
+        let expected = snap_point_step(Point::new(w.x.round() as i32, w.y.round() as i32), app.grid_step as i32);
         click(&ctx, &mut app, pos);
 
         {
@@ -11828,7 +12364,7 @@ mod tests {
 
         let new_pos = app.doc.as_ref().unwrap().schematic.components[15].position;
         let wd = xf.world(end) - xf.world(start);
-        let (sdx, sdy) = snap_delta(wd.x.round() as i32, wd.y.round() as i32);
+        let (sdx, sdy) = snap_delta_step(wd.x.round() as i32, wd.y.round() as i32, app.grid_step as i32);
         let _ = zoom;
         assert_eq!(new_pos, r1_pos.offset(sdx, sdy), "component should move by snapped drag delta");
         assert!(sdx != 0 || sdy != 0);
@@ -12354,23 +12890,22 @@ mod tests {
             frame(ctx, app, vec![Event::Text(text.into())], ctrl);
             frame_plain(ctx, app);
         };
-        // Word Generator window auto-pos in a 1200x800 test viewport is (144, 176).
-        let wg = Pos2::new(144.0, 176.0);
+        let wg = app.wordgen.pos;
         // Type a new Edit address: 0002 selects address 2 (word 0001 in the lab).
-        replace_text(&ctx, &mut app, wg + vec2(262.0, 107.0), "0002", ctrl);
+        replace_text(&ctx, &mut app, wg + vec2(201.0, 90.0), "0002", ctrl);
         assert_eq!(app.wordgen.address_edit, 2);
         assert_eq!(app.wordgen.edit_text, "0002");
         assert_eq!(app.wordgen.word_at(2), 0x0001);
         // Click the leftmost LED (bit 15): the word at address 2 must change.
-        let led_pos = wg + vec2(84.0, 563.0);
+        let led_pos = wg + vec2(40.0, 369.0);
         click(&ctx, &mut app, led_pos);
         assert_eq!(app.wordgen.word_at(2), 0x8001, "LED click toggles its bit");
         // Edit the ASCII byte for the same address (low byte 01 -> 0A).
-        replace_text(&ctx, &mut app, wg + vec2(230.0, 470.0), "0A", ctrl);
+        replace_text(&ctx, &mut app, wg + vec2(196.0, 316.0), "0A", ctrl);
         assert_eq!(app.wordgen.word_at(2), 0x800A, "ASCII field edits the word low byte");
         // Inline editing in the WORDS buffer list: double-click row address 2,
         // type "ABC" (without leading zero) and confirm; value becomes 0ABC.
-        double_click(&ctx, &mut app, wg + vec2(70.0, 139.5));
+        double_click(&ctx, &mut app, wg + vec2(54.0, 127.0));
         frame_plain(&ctx, &mut app);
         frame_plain(&ctx, &mut app);
         assert_eq!(app.wordgen.inline_addr, Some(2), "double-click opens inline word editor");
@@ -12384,10 +12919,9 @@ mod tests {
         // Word Generator first so clicks reach the Logic Analyzer underneath.
         app.wordgen.open = false;
         frame_plain(&ctx, &mut app);
-        // Logic Analyzer auto-pos in 1200x800 is (490, 222).
-        let la = Pos2::new(490.0, 222.0);
+        let la = app.logic_analyzer.pos;
         // Clocks per division field: type 1 instead of the imported 3.
-        replace_text(&ctx, &mut app, la + vec2(47.0, 518.0), "1", ctrl);
+        replace_text(&ctx, &mut app, la + vec2(43.0, 325.0), "1", ctrl);
         assert_eq!(app.logic_analyzer.clocks_per_div, 1);
         assert_eq!(app.logic_analyzer.cpd_text, "1");
         frame_plain(&ctx, &mut app);
@@ -12565,7 +13099,7 @@ mod tests {
         let a0 = ctx.memory(|m| m.area_rect(la_id)).expect("LA rect");
         let lav0 = Rect::from_min_size(app.logic_analyzer.pos, app.logic_analyzer.last_size);
         let start = pos2(lav0.right() - 4.0, lav0.bottom() - 4.0);
-        let end = start + vec2(-60.0, 50.0);
+        let end = start + vec2(-40.0, 50.0);
         frame(&ctx, &mut app, vec![Event::PointerMoved(start)], egui::Modifiers::NONE);
         frame(&ctx, &mut app, vec![pointer_btn(start, true)], egui::Modifiers::NONE);
         frame(&ctx, &mut app, vec![Event::PointerMoved(start + vec2(-20.0, 15.0))], egui::Modifiers::NONE);
@@ -12576,7 +13110,7 @@ mod tests {
         }
         let a1 = ctx.memory(|m| m.area_rect(la_id)).expect("LA rect after resize");
         assert!(
-            a1.height() > a0.height() + 25.0 && a1.width() < a0.width() - 25.0,
+            a1.height() > a0.height() + 25.0 && a1.width() < a0.width() - 15.0,
             "Logic Analyzer should resize: before {a0:?} after {a1:?}"
         );
     }
@@ -12969,6 +13503,13 @@ mod tests {
             control_mode: ControlMode::Combined,
             show_grid: true,
             grid_snap: false,
+            grid_step: 20,
+            scroll_zoom: false,
+            fit_on_open: false,
+            auto_open_instruments: false,
+            show_status_bar: false,
+            left_panel_open: false,
+            confirm_delete: true,
             recent_files: Vec::new(),
         };
         app.apply_settings(&s);
@@ -12976,6 +13517,13 @@ mod tests {
         assert!(app.gost_style);
         assert!(app.show_grid);
         assert!(!app.grid_snap);
+        assert_eq!(app.grid_step, 20);
+        assert!(!app.scroll_zoom);
+        assert!(!app.fit_on_open);
+        assert!(!app.auto_open_instruments);
+        assert!(!app.show_status_bar);
+        assert!(!app.left_open);
+        assert!(app.confirm_delete);
         assert!(app.status.contains("Открыть"), "status is localised: {}", app.status);
         let cur = app.current_settings();
         assert_eq!(cur.language, Lang::Ru);
@@ -12983,6 +13531,13 @@ mod tests {
         assert_eq!(cur.control_mode, ControlMode::Combined);
         assert!(cur.show_grid);
         assert!(!cur.grid_snap);
+        assert_eq!(cur.grid_step, 20);
+        assert!(!cur.scroll_zoom);
+        assert!(!cur.fit_on_open);
+        assert!(!cur.auto_open_instruments);
+        assert!(!cur.show_status_bar);
+        assert!(!cur.left_panel_open);
+        assert!(cur.confirm_delete);
         app.settings_open = true;
         for _ in 0..2 {
             frame_plain(&ctx, &mut app);
@@ -12991,7 +13546,336 @@ mod tests {
         app.apply_settings(&AppSettings::default());
         assert_eq!(app.lang, Lang::En);
         assert!(!app.gost_style);
+        assert_eq!(app.grid_step, 10);
+        assert!(app.show_status_bar);
         frame_plain(&ctx, &mut app);
+
+        // Grid step drives placement snapping and arrow-key nudging.
+        app.settings_open = false;
+        app.new_blank();
+        app.grid_step = 20;
+        app.grid_snap = true;
+        for _ in 0..3 {
+            frame_plain(&ctx, &mut app);
+        }
+        app.tool = Tool::Place(PaletteItem::Builtin(1));
+        let rect = app.canvas_rect.unwrap();
+        let pos = rect.center() + vec2(73.0, -37.0);
+        let xf = xf_of(&app);
+        let w = xf.world(pos);
+        let expected = snap_point_step(Point::new(w.x.round() as i32, w.y.round() as i32), 20);
+        click(&ctx, &mut app, pos);
+        {
+            let doc = app.doc.as_ref().unwrap();
+            let c = doc.schematic.components.last().unwrap();
+            assert_eq!(c.position, expected, "placement uses configured grid step");
+            assert_eq!(c.position.x % 20, 0);
+            assert_eq!(c.position.y % 20, 0);
+        }
+        let before_nudge = app.doc.as_ref().unwrap().schematic.components[0].position;
+        app.selection = Some(Selection::Component(0));
+        app.additional_selection.clear();
+        frame(
+            &ctx,
+            &mut app,
+            vec![key_ev(egui::Key::ArrowRight, egui::Modifiers::NONE)],
+            egui::Modifiers::NONE,
+        );
+        let after_nudge = app.doc.as_ref().unwrap().schematic.components[0].position;
+        assert_eq!(after_nudge.x, before_nudge.x + 20, "nudge follows grid step");
+        assert_eq!(after_nudge.y, before_nudge.y);
+    }
+
+    #[test]
+    fn window_sizing_adapts_to_screen_size_and_dpi() {
+        // A 1920x1080 monitor at 200% scaling is only 960x540 logical points;
+        // a 700x500 app viewport must not be overflowed by dialogs or tools.
+        let (size, min_size) =
+            fit_window_size_to_screen(Vec2::new(700.0, 500.0), [900.0, 580.0], [720.0, 460.0]);
+        assert_eq!(size, Vec2::new(676.0, 476.0));
+        assert_eq!(min_size, Vec2::new(676.0, 460.0));
+        assert!(size.x <= 700.0 - 24.0 && size.y <= 500.0 - 24.0);
+        assert!(min_size.x <= size.x && min_size.y <= size.y);
+
+        // A small logical screen shrinks the Word Generator proportionally and
+        // keeps the minimum bounds within the fitted size.
+        let (wg_size, wg_min) =
+            fit_window_size_to_screen(Vec2::new(640.0, 360.0), WG_DEFAULT_SIZE, WG_MIN_SIZE);
+        assert_eq!(wg_size, Vec2::new(380.0, 336.0));
+        assert_eq!(wg_min, Vec2::new(340.0, 330.0));
+        let clamped = clamp_window_size_to_screen(Vec2::new(640.0, 360.0), Vec2::new(380.0, 480.0), wg_min);
+        assert_eq!(clamped, Vec2::new(380.0, 344.0));
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 360.0));
+        let pos = clamp_window_pos_to_screen(screen, pos2(500.0, 300.0), clamped);
+        assert!(pos.x + clamped.x <= 640.0 - 4.0 + 0.01);
+        assert!(pos.y + clamped.y <= 360.0 - 4.0 + 0.01);
+
+        // Very high DPI resize handles keep a physical-sized corridor while
+        // logical coordinates stay consistent.
+        let ctx = test_ctx();
+        let mut app = App::fresh(None);
+        app.new_blank();
+        {
+            let doc = app.doc.as_mut().unwrap();
+            doc.schematic.add_instrument(6, Point::new(0, 0));
+            doc.nets = doc.schematic.nets();
+        }
+        for _ in 0..3 {
+            frame_plain(&ctx, &mut app);
+        }
+        app.open_wordgen(0);
+        for _ in 0..3 {
+            frame_plain(&ctx, &mut app);
+        }
+        assert_eq!(app.wordgen.last_size, Vec2::new(WG_DEFAULT_SIZE[0], WG_DEFAULT_SIZE[1]));
+    }
+
+    #[test]
+    fn compact_instrument_windows_render_and_keep_min_bounds() {
+        let ctx = test_ctx();
+        let mut app = App::fresh(None);
+        app.new_blank();
+        {
+            let doc = app.doc.as_mut().unwrap();
+            doc.schematic.add_instrument(6, Point::new(0, 0));
+            doc.schematic.add_instrument(7, Point::new(200, 0));
+            doc.nets = doc.schematic.nets();
+        }
+        for _ in 0..3 {
+            frame_plain(&ctx, &mut app);
+        }
+        app.open_wordgen(0);
+        app.logic_analyzer.open = true;
+        app.logic_analyzer.element = Some(1);
+        for _ in 0..4 {
+            frame_plain(&ctx, &mut app);
+        }
+        assert_eq!(app.wordgen.last_size, Vec2::new(WG_DEFAULT_SIZE[0], WG_DEFAULT_SIZE[1]));
+        assert!(app.wordgen.last_size.x <= 380.0 && app.wordgen.last_size.y <= 400.0);
+        assert!(app.wordgen.list_rows >= 10);
+        // The Logic Analyzer is underneath, but it still has a compact rect.
+        assert!(WG_DEFAULT_SIZE[0] <= 380.0 && WG_DEFAULT_SIZE[1] <= 400.0);
+        assert!(LA_DEFAULT_SIZE[0] <= 440.0 && LA_DEFAULT_SIZE[1] <= 340.0);
+        assert!(WG_MIN_SIZE[0] < WG_DEFAULT_SIZE[0]);
+        assert!(WG_MIN_SIZE[1] < WG_DEFAULT_SIZE[1]);
+        assert!(LA_MIN_SIZE[0] < LA_DEFAULT_SIZE[0]);
+        assert!(LA_MIN_SIZE[1] < LA_DEFAULT_SIZE[1]);
+        app.wordgen.open = false;
+        for _ in 0..3 {
+            frame_plain(&ctx, &mut app);
+        }
+        assert_eq!(app.logic_analyzer.last_size, Vec2::new(LA_DEFAULT_SIZE[0], LA_DEFAULT_SIZE[1]));
+        // Smaller secondary instrument windows also render without panicking.
+        for (idx, part) in [(2, 2u32), (3, 3), (4, 4)] {
+            let id = app.doc.as_mut().unwrap().schematic.add_instrument(part, Point::new(idx as i32 * 100, 100));
+            match part {
+                2 => app.open_function_gen(id),
+                3 => app.open_multimeter(id),
+                _ => app.open_oscilloscope(id),
+            }
+            frame_plain(&ctx, &mut app);
+        }
+    }
+
+    #[test]
+    fn settings_fit_status_bar_and_auto_open_behaviour() {
+        let ctx = test_ctx();
+        let mut app = App::fresh(None);
+        app.new_blank();
+        for _ in 0..3 {
+            frame_plain(&ctx, &mut app);
+        }
+        let with_bar = app.canvas_rect.unwrap().height();
+        app.show_status_bar = false;
+        frame_plain(&ctx, &mut app);
+        let without_bar = app.canvas_rect.unwrap().height();
+        assert!(
+            without_bar > with_bar + 5.0,
+            "hiding the status bar enlarges the canvas: {with_bar} -> {without_bar}"
+        );
+
+        // fit_on_open=false leaves the default view instead of auto-fitting.
+        app.fit_on_open = false;
+        app.auto_open_instruments = false;
+        let dir = std::env::temp_dir().join(format!("ec_settings_behaviour_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut sch = Schematic::default();
+        sch.add_instrument(6, Point::new(0, 0));
+        sch.add_instrument(7, Point::new(120, 0));
+        let path = dir.join("instruments.ecsch");
+        project::save_project(&path, &sch, "").unwrap();
+        app.load_path(&path);
+        assert!(!app.auto_fit, "fit_on_open=false disables auto fit");
+        assert!(!app.wordgen.open && !app.logic_analyzer.open, "auto-open disabled");
+        app.auto_open_instruments = true;
+        app.fit_on_open = true;
+        app.load_path(&path);
+        assert!(app.auto_fit, "fit_on_open=true restores auto fit");
+        assert!(app.wordgen.open && app.logic_analyzer.open, "instruments auto-open");
+        for _ in 0..3 {
+            frame_plain(&ctx, &mut app);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn delete_confirmation_setting_guards_deletions() {
+        let ctx = test_ctx();
+        let mut app = App::fresh(None);
+        app.new_blank();
+        {
+            let doc = app.doc.as_mut().unwrap();
+            let a = doc.schematic.add_builtin(1, Point::new(0, 0), 0);
+            let b = doc.schematic.add_builtin(1, Point::new(120, 0), 0);
+            doc.schematic.add_wire(
+                Endpoint { element: a, pin: 1 },
+                Endpoint { element: b, pin: 0 },
+            );
+            doc.nets = doc.schematic.nets();
+        }
+        for _ in 0..3 {
+            frame_plain(&ctx, &mut app);
+        }
+        app.confirm_delete = true;
+        app.selection = Some(Selection::Component(0));
+        app.additional_selection.clear();
+        frame(
+            &ctx,
+            &mut app,
+            vec![key_ev(egui::Key::Delete, egui::Modifiers::NONE)],
+            egui::Modifiers::NONE,
+        );
+        assert!(app.pending_delete.is_some(), "delete asks for confirmation");
+        assert_eq!(app.doc.as_ref().unwrap().schematic.components.len(), 2);
+        frame(
+            &ctx,
+            &mut app,
+            vec![key_ev(egui::Key::Escape, egui::Modifiers::NONE)],
+            egui::Modifiers::NONE,
+        );
+        assert!(app.pending_delete.is_none(), "Esc cancels delete confirmation");
+        assert_eq!(app.doc.as_ref().unwrap().schematic.components.len(), 2);
+        frame(
+            &ctx,
+            &mut app,
+            vec![key_ev(egui::Key::Delete, egui::Modifiers::NONE)],
+            egui::Modifiers::NONE,
+        );
+        assert!(app.pending_delete.is_some());
+        app.confirm_pending_delete();
+        assert_eq!(app.doc.as_ref().unwrap().schematic.components.len(), 1);
+        assert!(app.doc.as_ref().unwrap().schematic.wires.is_empty());
+
+        // Wire deletion from the context menu also respects the setting.
+        app.pending_delete = Some(DeleteRequest::Wire(0));
+        app.confirm_pending_delete();
+        assert!(app.pending_delete.is_none());
+        // Disabling the setting skips the prompt and deletes immediately.
+        app.confirm_delete = false;
+        app.pending_delete = None;
+        let before = app.doc.as_ref().unwrap().schematic.components.len();
+        app.selection = Some(Selection::Component(0));
+        app.request_delete_selection(false);
+        assert_eq!(
+            app.doc.as_ref().unwrap().schematic.components.len(),
+            before - 1
+        );
+    }
+
+    #[test]
+    fn right_mouse_drag_pans_canvas_without_opening_menu() {
+        let ctx = test_ctx();
+        let mut app = App::fresh(None);
+        app.new_blank();
+        {
+            let doc = app.doc.as_mut().unwrap();
+            let a = doc.schematic.add_builtin(1, Point::new(0, 0), 0);
+            let b = doc.schematic.add_builtin(1, Point::new(120, 0), 0);
+            doc.schematic.add_wire(
+                Endpoint { element: a, pin: 1 },
+                Endpoint { element: b, pin: 0 },
+            );
+            doc.nets = doc.schematic.nets();
+        }
+        for _ in 0..4 {
+            frame_plain(&ctx, &mut app);
+        }
+        let before = app.view.center;
+        let canvas = app.canvas_rect.unwrap();
+        let start = canvas.center();
+        let end = start + vec2(90.0, -50.0);
+        let secondary = |pos: Pos2, pressed: bool| Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&ctx, &mut app, vec![Event::PointerMoved(start)], egui::Modifiers::NONE);
+        frame(&ctx, &mut app, vec![secondary(start, true)], egui::Modifiers::NONE);
+        frame(&ctx, &mut app, vec![Event::PointerMoved(start + vec2(30.0, -15.0))], egui::Modifiers::NONE);
+        frame(&ctx, &mut app, vec![Event::PointerMoved(end)], egui::Modifiers::NONE);
+        frame(&ctx, &mut app, vec![secondary(end, false)], egui::Modifiers::NONE);
+        frame_plain(&ctx, &mut app);
+        let delta = app.view.center - before;
+        assert!(
+            delta.length() > 5.0,
+            "right-button drag should pan the canvas, delta={delta:?}"
+        );
+        assert!(delta.x < 0.0 && delta.y > 0.0, "view follows inverse pointer drag: {delta:?}");
+        assert!(app.wire_context_menu.is_none(), "drag must not open wire menu");
+    }
+
+    #[test]
+    fn export_ewb_is_copy_and_preserves_project_path() {
+        let ctx = test_ctx();
+        let mut app = App::fresh(None);
+        let dir = std::env::temp_dir().join(format!("ec_export_copy_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        app.new_blank();
+        app.doc.as_mut().unwrap().schematic.add_builtin(1, Point::new(0, 0), 0);
+        app.mark_changed();
+        let mut sd = SaveDialog {
+            browser: FileBrowser::new(dir.clone()),
+            filename: "project".into(),
+            format: SaveFormat::Ecsch,
+            error: None,
+            overwrite_prompt: false,
+        };
+        let project_path = app.perform_save(&sd).unwrap();
+        assert_eq!(app.doc.as_ref().unwrap().path, project_path);
+        assert!(!app.doc.as_ref().unwrap().modified);
+
+        // Edit, then export .ewb: export must not steal the project path/flags.
+        app.push_undo();
+        app.doc.as_mut().unwrap().schematic.add_builtin(1, Point::new(140, 0), 0);
+        app.mark_changed();
+        assert!(app.doc.as_ref().unwrap().modified);
+        sd.format = SaveFormat::Ewb;
+        sd.filename = "export".into();
+        let ewb_path = app.perform_save(&sd).unwrap();
+        assert!(ewb_path.is_file());
+        let doc = app.doc.as_ref().unwrap();
+        assert_eq!(doc.path, project_path, "export keeps the current project path");
+        assert!(doc.modified, "exporting a copy does not clear unsaved changes");
+        assert!(!doc.is_new);
+        assert_eq!(doc.encryption_type, None);
+
+        // Ctrl+S / quick save still writes the edited project in place.
+        app.save_quick();
+        assert!(!app.doc.as_ref().unwrap().modified);
+        let (reloaded, _) = project::load_project(&project_path).unwrap();
+        assert_eq!(reloaded.components.len(), 2);
+        // Atomic writes leave no temporary sibling files behind.
+        let leftovers: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "leftover temp files: {leftovers:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = &ctx;
     }
 
     #[test]
@@ -13892,5 +14776,7 @@ mod tests {
         assert!(app.save_dialog.is_some());
         let _ = std::fs::remove_dir_all(&root);
     }
+
+
 
 }
